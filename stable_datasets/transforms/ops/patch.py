@@ -28,8 +28,9 @@ class PatchMask(Op):
     grid is ``(T / t, H / ph, W / pw)`` and ``S`` unique sorted tubelet indices (``(g_t * Gh + row) * Gw + col``)
     are kept per sample, giving ``(S, C * t * ph * pw)`` tokens in Conv3d ``PatchEmbed`` ``(c, t, ph, pw)`` order
     (``(S, C, t, ph, pw)`` with ``flatten=False``). The clip length is only known at apply time, so the indices
-    are drawn from a per-sample seed the first time they are needed (identical on CPU, CUDA and JAX); the decoder
-    is not narrowed, and ``ColorJitter(contrast_pivot="view")`` is not supported in front of it.
+    are drawn from a per-sample seed the first time they are needed (identical on CPU, CUDA and JAX); the Planner
+    draws them before planning the reads, so a video store fetches and decodes only the frames and blocks the kept
+    tubelets touch, and ``ColorJitter(contrast_pivot="view")`` is not supported in front of it.
     """
 
     patch_size: int | tuple[int, int] = 16
@@ -135,12 +136,14 @@ class PatchMask(Op):
         return np.broadcast_to(np.array([s, ph * pw], dtype=np.int64), (len(shapes), 2)).copy()
 
     def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
-        if self.is_tubelet:
+        if self.is_tubelet and "patch_idx" not in params:
             return Regions.full(shapes)
         ph, pw = self._patch_hw()
         idx = params["patch_idx"]
         n, s = idx.shape
         gw = shapes[:, 1] // pw
+        if self.is_tubelet:
+            idx = idx % (gw * (shapes[:, 0] // ph))[:, None]
         prow = idx // gw[:, None]
         pcol = idx % gw[:, None]
         y0 = prow * ph

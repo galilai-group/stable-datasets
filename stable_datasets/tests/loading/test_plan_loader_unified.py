@@ -248,18 +248,18 @@ def test_video_store_storage_loader_yields_clip_tensors(tmp_path):
         writer.release()
         video_paths.append(str(p))
 
-    vs = VideoStorage(format="jpeg", quality=85)
+    vs = VideoStorage(codec="jpeg", quality=85)
     features = Features(
         {"video": Video(storage="jpeg", allowed_extensions=(".avi", ".mp4"), settings=vs), "label": Value("int64")}
     )
     rows = [{"video": p, "label": i} for i, p in enumerate(video_paths)]
     ds = _make_lance_dataset(tmp_path, features, rows, storage=vs)
 
-    loader = ds.loader(3, frames=4, stride=1, transforms=Resize(32, source="video"), shuffle=False, seed=0)
+    loader = ds.loader(2, frames=4, stride=1, transforms=Resize(32, source="video"), shuffle=False, seed=0)
     assert isinstance(loader, PlanLoader)
     batch = next(iter(loader))
-    assert batch["video"].shape == (3, 4, 3, 32, 32)
-    assert batch["label"].shape == (3,)
+    assert batch["video"].shape == (2, 4, 3, 32, 32)
+    assert sorted(batch["label"].tolist()) == [0, 1]
 
 
 @pytest.mark.parametrize("world_size", [1, 2, 4])

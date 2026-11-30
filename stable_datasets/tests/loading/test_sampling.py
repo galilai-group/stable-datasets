@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from stable_datasets.loading import ClassBalanced, SamplingIndex, Uniform, Weighted, clip_windows
+from stable_datasets.loading import ClassBalanced, ClipWindows, SamplingIndex, Uniform, Weighted
 
 
 def test_weighted_follows_weights():
@@ -24,10 +24,39 @@ def test_uniform_is_seeded():
     assert np.array_equal(a, Uniform().draw(np.random.default_rng(5), index, 50)) and a.max() < 10
 
 
-def test_clip_windows():
-    index = clip_windows([10, 3, 7], frames=4, stride=2)  # a window spans 7 frames
+def test_clip_windows_strided_every_start():
+    index = ClipWindows(frames=4, stride=2, mode="strided", hop=1).index([10, 3, 7])  # a window spans 7 frames
     assert np.bincount(index.record, minlength=3).tolist() == [4, 0, 1]
     assert index.box.tolist() == [[0, 7], [1, 8], [2, 9], [3, 10], [0, 7]]
+
+
+def test_clip_windows_modes():
+    lengths = [20, 5, 9]
+    strided = ClipWindows(frames=4, mode="strided").index(lengths)  # back to back: 5 windows, 1, 2
+    assert strided.record.tolist() == [0] * 5 + [1] + [2] * 2
+    assert strided.box[:, 0].tolist() == [0, 4, 8, 12, 16, 0, 0, 4]
+    uniform = ClipWindows(frames=4, stride=2, mode="uniform", clips=3).index(lengths)  # span 7: video 1 is too short
+    assert uniform.record.tolist() == [0] * 3 + [2] * 3 and uniform.box[:, 0].tolist() == [0, 6, 13, 0, 1, 2]
+    centre = ClipWindows(frames=4, mode="uniform").index([10])
+    assert centre.box.tolist() == [[3, 7]]
+    rand = ClipWindows(frames=4, stride=2).index(lengths)
+    assert rand.box is None and rand.record.tolist() == [0, 2]
+
+
+def test_clip_windows_start_is_seeded_and_fits():
+    w = ClipWindows(frames=4, stride=2)
+    lo, hi = np.zeros(200, np.int64), np.full(200, 10, np.int64)
+    start = w.start(np.random.default_rng(1), lo, hi)
+    assert np.array_equal(start, w.start(np.random.default_rng(1), lo, hi))
+    assert start.min() == 0 and start.max() == 3 and w.frame_ids(start[:2]).shape == (2, 4)
+    assert w.start(np.random.default_rng(1), np.array([5]), np.array([12])).tolist() == [5]  # exactly one window
+
+
+def test_clip_windows_errors():
+    with pytest.raises(ValueError, match="no video has"):
+        ClipWindows(frames=8).index([3, 4])
+    with pytest.raises(ValueError, match="mode"):
+        ClipWindows(frames=2, mode="all")
 
 
 def test_bad_indexes_and_samplers():

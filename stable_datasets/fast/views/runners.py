@@ -267,6 +267,8 @@ def _unpack_source_for_canvas(source: Any, base_boxes: np.ndarray | None = None,
         raw = source.canvas
         t = torch.from_numpy(raw) if isinstance(raw, np.ndarray) else raw
         ly0, lx0, vh, vw, origins = canvas_geometry(source, base_boxes) if geometry else (None,) * 5
+        if t.ndim == 5:
+            return t, ly0, lx0, vh, vw, int(t.shape[1]), True, origins, True
         return t, ly0, lx0, vh, vw, 1, False, origins, True
 
     t = source if isinstance(source, torch.Tensor) else torch.as_tensor(source)

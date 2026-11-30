@@ -23,7 +23,7 @@ from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice, Regi
 from ..transforms.compiler import CompiledPipeline
 from ..transforms.node import Combinator
 from ._rng import draw_params
-from .sampling import Sampler, SamplingIndex, Uniform
+from .sampling import ClipWindows, Sampler, SamplingIndex, Uniform
 
 
 def _chain_draw(chain: Any, rng: Any, shapes: np.ndarray) -> Any:
@@ -47,6 +47,47 @@ def _chain_regions(chain: Any, params: Any, shapes: np.ndarray) -> Regions:
         return chain.regions(params, Regions.full(out_s), shapes)
     # Fallback for custom chain objects implementing .region(params)
     return Regions.from_boxes(chain.region(params))
+
+
+def _find_tubelet(chain: Any, params: Any):
+    from ..transforms import PatchMask
+
+    if isinstance(chain, CompiledPipeline):
+        return _find_tubelet(chain.transform, params)
+    if isinstance(chain, PatchMask):
+        return (chain, params) if chain.is_tubelet else None
+    if isinstance(chain, Compose):
+        for op, p in zip(chain.ops, params):
+            if isinstance(op, PatchMask) and op.is_tubelet:
+                return op, p
+    return None
+
+
+def _lift_clip(spatial: Regions, clip: np.ndarray, tubelet, stride: int) -> Regions:
+    """Spatial ``Regions`` of each clip as (frame, y, x) ``Regions`` of its video: the boxes on every frame of the
+    clip, or, when ``spatial`` is exactly the footprints of a tubelet ``PatchMask``'s kept tubelets, each footprint
+    only on the frames of its tubelet."""
+    n, frames = clip.shape
+    counts = spatial.counts()
+    box, sid = spatial.boxes, spatial.sample_ids()
+    if tubelet is not None and len(box) and np.all(counts == tubelet[0].shape[1]):
+        idx, tt, grid = tubelet
+        group = (idx // (int(grid[0]) * int(grid[1]))).reshape(-1)
+        at = (group[:, None] * tt + np.arange(tt)[None, :]).reshape(-1)
+        rep = np.repeat(np.arange(len(box)), tt)
+        f = clip[sid[rep], at]
+        out_counts = counts * tt
+    elif stride == 1 and len(box):
+        lo, hi = clip[sid, 0], clip[sid, -1] + 1
+        b = np.stack([lo, box[:, 0], box[:, 1], hi, box[:, 2], box[:, 3]], 1)
+        return Regions(b, spatial.offsets, kind="union")
+    else:
+        rep = np.repeat(np.arange(len(box)), frames)
+        f = clip[sid[rep], np.tile(np.arange(frames), len(box))]
+        out_counts = counts * frames
+    b = box[rep]
+    b = np.stack([f, b[:, 0], b[:, 1], f + 1, b[:, 2], b[:, 3]], 1) if len(f) else np.zeros((0, 6), np.int64)
+    return Regions(b, np.concatenate([[0], np.cumsum(out_counts)]), kind="union")
 
 
 def _chain_apply(chain: Any, x: Any, params: Any, i: int, origin: np.ndarray) -> Any:
@@ -211,7 +252,8 @@ class Plan:
     coordinates), params (drawn inside base), boxes (the enclosing region read, record coordinates), units (CSR unit
     ids). Per piece (each sample's header, then each unit): piece_sample, piece_unit (-1 for a header), fid, offset,
     size. reads: the coalesced reads covering every piece. regions: exact multi-box CSR ``Regions`` in record
-    coordinates that produced ``units``."""
+    coordinates that produced ``units``. A codec with leading axes (``lead_dims``: video's frames) has ``lead`` of
+    them first in ``base`` and ``boxes``, and ``clip`` (n, frames): the frame numbers each sample's clip is."""
 
     rows: np.ndarray
     record: np.ndarray
@@ -227,6 +269,8 @@ class Plan:
     size: np.ndarray
     reads: Coalesced
     regions: Regions | None = None
+    lead: int = 0
+    clip: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -253,13 +297,27 @@ class Plan:
             empty,
             Coalesced(empty, empty, empty, empty, empty),
             None,
+            self.lead,
+            self.clip,
         )
+
+    @property
+    def spatial_base(self) -> np.ndarray:
+        """``base`` without the leading axes: the box the chain draws inside."""
+        nd = self.base.shape[1] // 2
+        return np.concatenate([self.base[:, self.lead : nd], self.base[:, nd + self.lead :]], 1)
+
+    @property
+    def spatial_boxes(self) -> np.ndarray:
+        """``boxes`` without the leading axes."""
+        nd = self.boxes.shape[1] // 2
+        return np.concatenate([self.boxes[:, self.lead : nd], self.boxes[:, nd + self.lead :]], 1)
 
     @property
     def origin(self) -> np.ndarray:
         """Where each sample's region starts inside its base box: the chain's ``origin``."""
         nd = self.base.shape[1] // 2
-        return self.boxes[:, :nd] - self.base[:, :nd]
+        return self.boxes[:, self.lead : nd] - self.base[:, self.lead : nd]
 
 
 # Bytes two ranges of one file may lie apart and still be read as one. A restart-coded unit (a JPEG MCU segment) ends
@@ -281,11 +339,15 @@ class Planner:
         sampler: Sampler | None = None,
         gap: int = COALESCE_GAP,
         full_decode: bool = False,
+        windows: ClipWindows | None = None,
     ):
         self.codec, self.records, self.chain = codec, records, chain
         self.full_decode = bool(full_decode)
+        self.windows = windows
+        if int(getattr(codec, "lead_dims", 0)) and windows is None:
+            raise ValueError(f"{type(codec).__name__} samples clips: pass windows=ClipWindows(frames, stride)")
         self.index = index if index is not None else SamplingIndex.whole(len(records))
-        self.sampler = sampler or Uniform()
+        self.sampler = sampler if sampler is not None else Uniform()
         self.gap = int(gap)
 
     def plan(
@@ -307,10 +369,14 @@ class Planner:
         record = np.asarray(self.index.record, np.int64)[rows]
         full = codec.shapes(rec.meta, record)
         nd = full.shape[1]
-        base = self.index.boxes(rows, full)
+        lead = int(getattr(codec, "lead_dims", 0))
+        base = self._base(rng if draw_rngs is None else draw_rngs.counter, rows, full, lead)
         base = np.concatenate([np.clip(base[:, :nd], 0, full), np.clip(base[:, nd:], 0, full)], 1)
-        base_shapes = base[:, nd:] - base[:, :nd]
+        sd = nd - lead
+        base_shapes = base[:, nd + lead :] - base[:, lead:nd]
         params = _chain_draw(self.chain, rng if draw_rngs is None else draw_rngs, base_shapes)
+        clip = None if not lead else self.windows.frame_ids(base[:, 0])
+        tubelet = self._tubelet(params, clip.shape[1]) if lead and not full_decode else None
         if full_decode:
             local_regions = Regions.full(base_shapes)
         else:
@@ -328,10 +394,12 @@ class Planner:
                 if np.any(per_sample_d > 1):
                     pad = per_sample_d[local_regions.sample_ids()][:, None]
                     b = local_regions.boxes.copy()
-                    b[:, :nd] -= pad
-                    b[:, nd:] += pad
+                    b[:, :sd] -= pad
+                    b[:, sd:] += pad
                     local_regions = Regions(b, local_regions.offsets, kind=local_regions.kind).clip(base_shapes)
-        record_regions = local_regions.translate(base[:, :nd]).clip(full)
+        record_regions = local_regions.translate(base[:, lead:nd]).clip(full[:, lead:])
+        if lead:
+            record_regions = _lift_clip(record_regions, clip, tubelet, self.windows.stride)
         boxes = record_regions.bounding_boxes(full)
         units = codec.cover(rec.meta, record, record_regions)
         ustart, usize = codec.unit_ranges(rec.meta, rec.ragged, rec.ragged_off, record, units)
@@ -359,7 +427,36 @@ class Planner:
             size,
             coalesce(fid, offset, size, self.gap),
             record_regions,
+            lead,
+            clip,
         )
+
+    def _base(self, rng, rows, full, lead):
+        """Each row's sampling box in record coordinates; for clips, the window the sampler placed."""
+        if not lead:
+            return self.index.boxes(rows, full)
+        nd = full.shape[1]
+        base = np.concatenate([np.zeros_like(full), full], 1)
+        if self.index.box is not None:
+            box = np.asarray(self.index.box, np.int64)[rows]
+            if box.shape[1] == 2 * nd:
+                base = box.copy()
+            elif box.shape[1] == 2 * lead:
+                base[:, :lead], base[:, nd : nd + lead] = box[:, :lead], box[:, lead:]
+            else:
+                raise ValueError(f"a clip index box has {box.shape[1]} columns, expected {2 * lead} or {2 * nd}")
+        start = self.windows.start(rng, base[:, 0], base[:, nd])
+        base[:, 0], base[:, nd] = start, start + self.windows.span
+        return base
+
+    def _tubelet(self, params, frames):
+        """The chain's tubelet ``PatchMask`` with its kept tubelets drawn for clips of ``frames`` frames, else None."""
+        found = _find_tubelet(self.chain, params)
+        if found is None:
+            return None
+        op, p = found
+        idx = op.tubelet_indices(p, frames)
+        return idx, int(op.tubelet_size), p["_grid_hw"]
 
 
 def fetch(plan: Plan, source) -> tuple[np.ndarray, np.ndarray]:
@@ -389,11 +486,15 @@ def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
     header = buf[piece_start[head_piece] : piece_start[head_piece] + plan.size[head_piece]]
     pieces = [buf[piece_start[p] : piece_start[p] + plan.size[p]] for p in units]
     r = int(plan.record[i])
-    x = planner.codec.decode_units(header, pieces, plan.piece_unit[units], planner.records.row(r), plan.boxes[i])
+    codec, row = planner.codec, planner.records.row(r)
+    if plan.lead:
+        x = codec.decode_units(header, pieces, plan.piece_unit[units], row, plan.boxes[i], frames=plan.clip[i])
+        return torch.from_numpy(np.ascontiguousarray(x)).permute(0, 3, 1, 2)
+    x = codec.decode_units(header, pieces, plan.piece_unit[units], row, plan.boxes[i])
     if isinstance(x, Mapping):
         return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in x.items()}
     t = torch.from_numpy(np.ascontiguousarray(x))
-    return t.permute(2, 0, 1) if planner.codec.channels_last else t[None]
+    return t.permute(2, 0, 1) if codec.channels_last else t[None]
 
 
 def prepare_decode(plan: Plan, planner: Planner, buf: np.ndarray, piece_start: np.ndarray, decode_fast: Any) -> Any:
@@ -425,8 +526,10 @@ def decode_plan_canvas(
         extra = {} if prepared is None else {"prepared": prepared}
         canvas = decode_fast.entry.fn(plan, planner, buf, piece_start, device=device, **extra)
         dct_scales = canvas.dct_scales
-        eff_origin = canvas.scaled_origin_in_base(plan.base)
-        eff_params = rescale_params_for_dct(planner.chain, plan.params, dct_scales, canvas.full_shapes, plan.base)
+        eff_origin = canvas.scaled_origin_in_base(plan.spatial_base)
+        eff_params = rescale_params_for_dct(
+            planner.chain, plan.params, dct_scales, canvas.full_shapes, plan.spatial_base
+        )
         return canvas, None, eff_params, eff_origin, dct_scales
 
     decoded = [decode_sample(plan, planner, buf, piece_start, i) for i in range(n)]

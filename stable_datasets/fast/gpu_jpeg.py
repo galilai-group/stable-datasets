@@ -1195,7 +1195,7 @@ class DecodedCanvas:
     ``token_footprints``, and per-sample reduced-size DCT scales ``(1, 2, 4, 8)``.
     """
 
-    canvas: Any  # np.ndarray (CPU) or torch.Tensor (CUDA), shape (B, H_max, W_max, C) uint8
+    canvas: Any  # np.ndarray (CPU) or torch.Tensor (CUDA), shape (B, H_max, W_max, C) uint8; a video clip batch (B, T, ...)
     origins: np.ndarray  # (B, 2) int64 MCU-aligned canvas origin (y0, x0) in scaled record coords
     boxes: np.ndarray  # (B, 4) int64 enclosing requested box (y0, x0, y1, x1) in scaled record coords
     channels: np.ndarray  # (B,) int64 actual channel count per sample (1 or 3)
@@ -1213,19 +1213,20 @@ class DecodedCanvas:
         return self.boxes[:, :2] - base_lo_s
 
     def to_numpy_slice(self, i: int) -> np.ndarray:
-        """Extract sample ``i``'s valid region as a ``(h_s, w_s, ch)`` uint8 numpy array."""
+        """Extract sample ``i``'s valid region as a ``(h_s, w_s, ch)`` (video: ``(T, h_s, w_s, ch)``) uint8 numpy array."""
         ly0 = int(self.boxes[i, 0] - self.origins[i, 0])
         lx0 = int(self.boxes[i, 1] - self.origins[i, 1])
         ly1 = int(self.boxes[i, 2] - self.origins[i, 0])
         lx1 = int(self.boxes[i, 3] - self.origins[i, 1])
         ch = int(self.channels[i])
-        sl = self.canvas[i, ly0:ly1, lx0:lx1, :ch]
+        sl = self.canvas[i][..., ly0:ly1, lx0:lx1, :ch]
         if isinstance(sl, np.ndarray):
             return sl
         return sl.detach().cpu().numpy()
 
     def slice_sample(self, i: int):
-        """Extract sample ``i``'s valid region as a ``(ch, h_s, w_s)`` uint8 torch tensor on the canvas device."""
+        """Extract sample ``i``'s valid region as a ``(ch, h_s, w_s)`` (video: ``(T, ch, h_s, w_s)``) uint8 torch tensor
+        on the canvas device."""
         import torch
 
         ly0 = int(self.boxes[i, 0] - self.origins[i, 0])
@@ -1233,10 +1234,10 @@ class DecodedCanvas:
         ly1 = int(self.boxes[i, 2] - self.origins[i, 0])
         lx1 = int(self.boxes[i, 3] - self.origins[i, 1])
         ch = int(self.channels[i])
-        sl = self.canvas[i, ly0:ly1, lx0:lx1, :ch]
+        sl = self.canvas[i][..., ly0:ly1, lx0:lx1, :ch]
         if isinstance(sl, np.ndarray):
-            return torch.from_numpy(np.ascontiguousarray(sl)).permute(2, 0, 1)
-        return sl.permute(2, 0, 1)
+            sl = torch.from_numpy(np.ascontiguousarray(sl))
+        return sl.movedim(-1, -3)
 
 
 @dataclass(frozen=True)

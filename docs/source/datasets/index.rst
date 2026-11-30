@@ -180,6 +180,7 @@ Available Datasets
 
    something_something_v2
    clevrer
+   kinetics
 
 .. toctree::
    :maxdepth: 1

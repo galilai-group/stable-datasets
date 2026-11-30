@@ -10,6 +10,7 @@ from .engine import AnalyzeStats, LoaderExplainReport, PlanLoader, build_batch, 
 from .plan import Plan, Planner, Records, decode_sample, fetch, fetch_and_decode
 from .sampling import (
     ClassBalanced,
+    ClipWindows,
     EpochSampler,
     Foreground,
     Sampler,
@@ -17,7 +18,6 @@ from .sampling import (
     Tissue,
     Uniform,
     Weighted,
-    clip_windows,
     coerce_sampler,
 )
 
@@ -25,6 +25,7 @@ from .sampling import (
 __all__ = [
     "AnalyzeStats",
     "ClassBalanced",
+    "ClipWindows",
     "EpochSampler",
     "Foreground",
     "LoaderExplainReport",
@@ -39,7 +40,6 @@ __all__ = [
     "Weighted",
     "build_batch",
     "build_dataset_batch",
-    "clip_windows",
     "coerce_sampler",
     "collate_samples",
     "collate_values",

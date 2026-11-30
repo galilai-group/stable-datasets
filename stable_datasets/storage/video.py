@@ -21,27 +21,42 @@ if TYPE_CHECKING:
 class VideoStorage(Storage):
     """How a dataset stores its videos when it is built, for fast clip reads.
 
-    ``format="mp4"`` (the default) keeps one H.264 MP4 per video, re-encoded so that every ``keyint``-th frame is a
-    keyframe a clip can start on with no earlier frame decoded, every video coded at one size (``canvas``; portrait
-    videos transposed, readers return each video as it was) and decodable on the GPU (``fast.gpu_h264``) as well as
-    by ffmpeg or NVDEC. ``format="jpeg"`` keeps every frame as a JPEG with a restart marker after each MCU, so any
-    part of a frame decodes alone (partial decoding: the token loader).
+        ds = Kinetics400(split="train", storage=VideoStorage(fps=7.5, short_edge=384))
+        loader = ds.loader(64, frames=16, stride=1, transforms=Compose(RandomResizedCrop(224), Flip()), workers=8)
+
+    ``codec="h264"`` (alias ``"mp4"``, the default) keeps one H.264 MP4 per video, re-encoded so that every
+    ``keyint``-th frame is a keyframe a clip can start on with no earlier frame decoded, every video coded at one
+    size (``canvas``; portrait videos transposed, readers return each video as it was) and decodable on the GPU
+    (``fast.gpu_h264``) as well as by ffmpeg or NVDEC. ``codec="jpeg"`` (alias ``"restart-jpeg"``) keeps every frame
+    as a JPEG with a restart marker after each MCU, so any part of a frame decodes alone: a sparse spatial and
+    temporal region (a tubelet ``PatchMask``) decodes only the frames and blocks it touches.
+
+    ``loader`` reads the store through the planner (``Planner`` + ``H264`` / ``JpegFrames``): a batch is clips, ``frames``
+    frames ``stride`` apart placed by a :class:`~stable_datasets.loading.ClipWindows` (random by default), planned
+    as byte ranges (an MP4 clip reads the GOPs it touches; a JPEG clip the MCUs), then decoded by the ``FAST``
+    decode and view paths or the reference decoders. The first ``loader`` call indexes the store once into
+    ``_clips.*`` files next to it (a JPEG store's frames are also packed into one file: the same bytes again).
 
     Which to choose, measured on an H100 with Kinetics-400 at 7.5 fps, 384 px short edge (the whole-frame loader
     alone, 224 x 224 clips of 16 frames): MP4 stores are ~half the size of JPEG ones at
     the same frame rate (about the size of the source MP4s) and load 4,131 clips/s (GPU and CPU decoding) against
     3,369 for JPEG; JPEG stores allow partial decoding, any frame stride when loading, and decode faster on the CPU
-    alone. A size check never switches the format: it is what is asked for.
+    alone. A size check never switches the codec: it is what is asked for.
 
-    fps, short_edge: frames kept per second (the clip stride is fixed then, for MP4) and the short edge in pixels
-    (None: the source's). crf, keyint, canvas: MP4's libx264 quality, frames between keyframes, coded size ("auto":
+    fps, short_edge: frames kept per second (the clip stride is fixed then, for H.264) and the short edge in pixels
+    (None: the source's). crf, keyint, canvas: H.264's libx264 quality, frames between keyframes, coded size ("auto":
     16:9 at the short edge; (H, W); None: each video's own). quality: JPEG's.
     """
 
     layout = "video-store"
-    aliases = {"mp4": {"format": "mp4"}, "jpeg": {"format": "jpeg"}}
+    aliases = {
+        "mp4": {"codec": "h264"},
+        "h264": {"codec": "h264"},
+        "jpeg": {"codec": "jpeg"},
+        "restart-jpeg": {"codec": "jpeg"},
+    }
 
-    format: str = "mp4"
+    codec: str = "h264"
     fps: float | None = None
     short_edge: int | None = None
     crf: int = 18
@@ -50,12 +65,18 @@ class VideoStorage(Storage):
     quality: int = 90
 
     def __post_init__(self):
-        if self.format not in ("mp4", "jpeg"):
-            raise ValueError(f"VideoStorage.format must be 'mp4' or 'jpeg', got {self.format!r}.")
+        from ..codecs.video import normalize_codec
+
+        object.__setattr__(self, "codec", normalize_codec(self.codec))
         if self.keyint < 1 or self.crf < 0:
             raise ValueError("VideoStorage needs keyint >= 1 and crf >= 0.")
         if isinstance(self.canvas, list):
             object.__setattr__(self, "canvas", tuple(self.canvas))
+
+    @property
+    def format(self) -> str:
+        """The store format name (``Video(storage=...)``, the build's ``--format``): ``"mp4"`` or ``"jpeg"``."""
+        return "mp4" if self.codec == "h264" else "jpeg"
 
     @classmethod
     def from_features(cls, features: Features) -> VideoStorage | None:
@@ -99,41 +120,74 @@ class VideoStorage(Storage):
         dataset,
         batch_size: int,
         *,
-        frames: int | None = None,
-        stride: int | None = None,
+        frames: int = 16,
+        stride: int = 1,
+        windows=None,
+        transforms=None,
+        shuffle: bool = False,
+        seed: int = 0,
+        epoch: int = 0,
+        sampler=None,
+        rank: int | None = None,
+        world_size: int | None = None,
+        drop_last: bool = False,
+        label: str | None = "label",
         **kwargs,
     ):
-        """Return a unified :class:`~stable_datasets.loading.PlanLoader` yielding decoded video clip batches."""
-        from ..features.video import Video
-        from ..loading import PlanLoader
-        from ..schema import VideoDecodeConfig
+        """A :class:`~stable_datasets.loading.PlanLoader` of clips through the planner. Batches hold the clip (key: the
+        video column; ``(B, frames, C, H, W)``, or ``(B, frames, H, W, C)`` with ``layout="NHWC"``), ``label`` (a numeric
+        per-video field of that name, if the store has one) and the video ``record``. ``windows``: a
+        :class:`~stable_datasets.loading.ClipWindows` (default: random clips of ``frames`` frames ``stride`` apart);
+        ``transforms``: a pipeline of :mod:`stable_datasets.transforms`, whose spatial and tubelet ``PatchMask`` ops
+        narrow what is decoded; ``sampler`` draws index rows (default an ``EpochSampler``: each video, or each
+        fixed window, once per epoch). The rest are :class:`PlanLoader` arguments."""
+        import numpy as np
 
-        video_col = next((k for k, f in dataset.features.items() if isinstance(f, Video)), None)
-        ds = dataset
-        if video_col is not None:
-            cur_cfg = ds._video_decode_config
-            if cur_cfg is not None:
-                upd = {}
-                if frames is not None:
-                    upd["num_frames"] = int(frames)
-                if stride is not None:
-                    upd["frame_stride"] = int(stride)
-                if upd:
-                    ds = ds.set_video_decode(cur_cfg, **upd)
-            else:
-                num_frames = int(frames) if frames is not None else int(getattr(ds._backend, "window_length", 1))
-                frame_stride = int(stride) if stride is not None else int(getattr(ds._backend, "frame_skip", 0)) + 1
-                cfg = VideoDecodeConfig(
-                    column=video_col,
-                    num_frames=num_frames,
-                    frame_stride=frame_stride,
-                    layout="TCHW",
-                    dtype="float32",
-                    scale="zero_one",
-                    output="torch",
-                )
-                if ds._indices is None:
-                    ds = ds.set_video_decode(cfg)
-                else:
-                    ds = ds._shallow_copy(_video_decode_config=cfg)
-        return PlanLoader.from_dataset(ds, batch_size, **kwargs)
+        from ..codecs import get
+        from ..loading import ClipWindows, PlanLoader, Planner, SamplingIndex, coerce_sampler
+        from ..sources import LocalSource
+        from ._video_records import clip_records
+
+        backend = dataset._backend
+        if dataset._cache_dir is None:
+            raise ValueError("VideoStorage.loader needs a dataset read from a store on local disk")
+        codec = "h264" if backend.format == "mp4" else "jpeg"
+        records = clip_records(dataset._cache_dir, backend.store_path, codec)
+        videos = np.arange(len(records)) if dataset._indices is None else np.unique(backend._vid[dataset._indices])
+        labels = None
+        if label is not None:
+            found = [v.get("metadata", {}).get(label) for v in backend._videos]
+            if all(isinstance(x, int | float) and not isinstance(x, bool) for x in found):
+                labels = np.asarray(found)
+        windows = windows or ClipWindows(frames, stride)
+        drawn = windows.index(records.meta["T"][videos], label=None if labels is None else labels[videos])
+        index = SamplingIndex(videos[drawn.record], box=drawn.box, label=drawn.label, weight=drawn.weight)
+        resolved = coerce_sampler(
+            sampler,
+            num_samples=len(index),
+            shuffle=shuffle,
+            seed=seed,
+            epoch=epoch,
+            rank=rank,
+            world_size=world_size,
+            drop_last=drop_last,
+        )
+        chain = dataset._transform if transforms is None else transforms
+        planner = Planner(
+            get("h264" if codec == "h264" else "video-jpeg"),
+            records,
+            chain,
+            index=index,
+            sampler=resolved,
+            windows=windows,
+        )
+        return PlanLoader(
+            planner,
+            LocalSource(records.files),
+            batch_size,
+            seed=seed,
+            epoch=epoch,
+            key=backend._column,
+            drop_last=drop_last,
+            **kwargs,
+        )

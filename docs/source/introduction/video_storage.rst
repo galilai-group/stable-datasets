@@ -11,7 +11,7 @@ picks it:
 
     ds = SomethingSomethingV2(split="train", storage="mp4")                    # the defaults
     ds = SomethingSomethingV2(split="train", storage=VideoStorage(fps=7.5, short_edge=384))
-    ds = SomethingSomethingV2(split="train", storage=VideoStorage(format="jpeg", fps=15))
+    ds = SomethingSomethingV2(split="train", storage=VideoStorage(codec="jpeg", fps=15))
 
     clips = ds.set_video_decode(num_frames=16, resize=224)   # each sample: a 16-frame window
 
@@ -53,3 +53,40 @@ Each video is re-encoded once, when the dataset is built, so that reading a clip
 - **crf** 18 by default (about 40 dB PSNR against the kept frames; ``crf=14``: ~41 dB, ~1.5x the bytes).
 
 JPEG stores keep every frame as a JPEG with a restart marker after each MCU for partial decoding.
+
+Clip loaders
+------------
+
+``ds.loader(batch_size, frames=16, ...)`` on a video store plans each batch of clips through the same
+``Planner`` / ``PlanLoader`` / ``FAST`` stack as images. Windows come from ``ClipWindows``:
+
+.. code-block:: python
+
+    from stable_datasets.loading import ClipWindows
+    from stable_datasets.transforms import Compose, PatchMask, RandomResizedCrop
+
+    loader = ds.loader(
+        64,
+        frames=16,
+        stride=2,
+        transforms=Compose(RandomResizedCrop((224, 224)), PatchMask(patch_size=16, tubelet_size=2, num_keep=98)),
+        shuffle=True,
+    )
+    windows = ClipWindows(16, stride=2, mode="uniform", clips=4)       # 4 evenly spaced clips per video
+    loader = ds.loader(64, windows=windows)   # `windows=` overrides frames/stride; the default sampler is an EpochSampler
+
+- ``mode="random"`` (default) draws a start frame per visit; ``"uniform"`` and ``"strided"`` (every ``hop``
+  frames) give ``clips`` fixed windows per video, one sampling row each, so an ``EpochSampler`` covers every window
+  once per epoch.
+- ``codec="mp4"`` reads GOP-aligned byte ranges: a window seeks to the nearest keyframe and fetches only the GOPs it
+  needs (``_clips.h264.npz`` indexes the stored blobs, no copy). ``codec="jpeg"`` packs every frame's restart-coded
+  scan data in ``_clips.jpeg.bin``, so a window reads its frames, and a ``PatchMask(tubelet_size=t)`` loader fetches
+  and decodes only the frames and MCU blocks the kept tubelets touch.
+- FAST entries: ``video.h264_cpu_av`` (PyAV; bit-exact planes, pure-Python fallback without PyAV),
+  ``video.h264_gpu_triton`` (Triton decode plus torch RGB, within +-1 of the reference), ``video.jpeg_cpu_canvas`` and
+  ``video.jpeg_gpu_canvas`` (restart-JPEG canvas decode). The Site-2 view is the existing ``video.dense_clips`` /
+  ``video.sparse_patches`` fused path. ``reference=True`` bypasses every FAST path; missing dependencies or a CPU-only
+  host fall back to the reference decode.
+- The reference RGB conversion is ``yuv420_to_rgb`` (BT.601, limited range, centered bilinear chroma).
+- Not in the planner path yet: NVDEC / torchcodec decode. The Triton entries are covered host-side only (no GPU in
+  CI).

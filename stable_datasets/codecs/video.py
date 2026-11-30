@@ -1,11 +1,16 @@
-"""Video prep: a short-GOP, downscaled MP4 (or a restart-JPEG frame list) from a source video.
+"""Video: the prep that writes a clip store's bytes, and the planner codecs that read them.
 
     VideoPrep.prepare("clip.mkv", short_edge=256, fps=8, keyint=4)       # MP4 bytes, a keyframe every 4 frames
-    VideoPrep.prepare("clip.mkv", format="jpeg", short_edge=256)         # one restart-coded JPEG per frame
+    VideoPrep.prepare("clip.mkv", codec="jpeg", short_edge=256)          # one restart-coded JPEG per frame
 
 The options are those of :class:`~stable_datasets.storage.VideoStorage`, which builds a whole dataset's video store
 the same way (``storage()``); ``__call__`` runs one video through that builder's encoder. Needs a video decoder
 (``torchcodec`` or ``decord``) and, for MP4, ``ffmpeg``.
+
+``H264`` and ``JpegFrames`` are the codecs of those stores. A record is a whole video and a sampled region is a clip:
+a codec with ``lead_dims = 1`` has shapes ``(frames, height, width)`` and units that are frames (``H264``: each frame
+with the frames of its GOP before it, since a frame needs its keyframe; ``JpegFrames``: each MCU of each frame, so a
+sparse spatial and temporal region decodes only the frames and blocks it touches).
 """
 
 from __future__ import annotations
@@ -15,19 +20,25 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
+from .base import Units, cover_grid_or_regions, grid_cover_regions, ragged_unit_ranges
 from .prepare import Prep
+
+
+CODECS = {"h264": "h264", "mp4": "h264", "jpeg": "jpeg", "restart-jpeg": "jpeg", "jpeg-frames": "jpeg"}
 
 
 @dataclass(frozen=True)
 class VideoPrep(Prep):
-    """format: ``"mp4"`` or ``"jpeg"``. fps: frames kept per second. short_edge: the short edge in pixels. keyint:
+    """codec: ``"h264"`` (or ``"mp4"``) or ``"jpeg"`` (or ``"restart-jpeg"``). fps: frames kept per second. short_edge: the short edge in pixels. keyint:
     frames between MP4 keyframes. crf: libx264 quality (MP4). quality: JPEG quality (``"jpeg"``). canvas: the MP4's
     coded size (``"auto"``: 16:9 at the short edge; (H, W); None: each video's own)."""
 
     feature = "Video"
     stored_format = "raw"
 
-    format: str = "mp4"
+    codec: str = "h264"
     fps: float | None = None
     short_edge: int | None = None
     keyint: int = 4
@@ -36,6 +47,7 @@ class VideoPrep(Prep):
     canvas: str | tuple[int, int] | None = "auto"
 
     def __post_init__(self):
+        object.__setattr__(self, "codec", normalize_codec(self.codec))
         if isinstance(self.canvas, list):
             object.__setattr__(self, "canvas", tuple(self.canvas))
         if self.fps is not None and not self.fps > 0:
@@ -51,7 +63,7 @@ class VideoPrep(Prep):
         from ..storage.video import VideoStorage
 
         return VideoStorage(
-            format=self.format,
+            codec=self.codec,
             fps=self.fps,
             short_edge=self.short_edge,
             crf=self.crf,
@@ -68,14 +80,24 @@ class VideoPrep(Prep):
         mp4 = {"crf": self.crf, "keyint": self.keyint, "canvas": list(canvas) if canvas else None}
         with tempfile.TemporaryDirectory() as tmp:
             path = str(raw) if isinstance(raw, str | Path) else _write(tmp, raw)
-            task = (0, path, self.short_edge, self.fps, self.quality, "auto", 1, mp4 if self.format == "mp4" else None)
+            task = (0, path, self.short_edge, self.fps, self.quality, "auto", 1, mp4 if self.codec == "h264" else None)
             _, out, error = encode_video(task)
         if error is not None:
             raise RuntimeError(f"preparing the video failed: {error}")
-        if self.format == "mp4":
+        if self.codec == "h264":
             return out[1]
         buf, off = out[0], out[1]
         return [buf[off[i] : off[i + 1]].tobytes() for i in range(len(off) - 1)]
+
+
+def normalize_codec(codec: str) -> str:
+    """``"h264"`` or ``"jpeg"`` from any of their spellings (``"mp4"``, ``"restart-jpeg"``)."""
+    try:
+        return CODECS[str(codec).lower()]
+    except KeyError:
+        raise ValueError(
+            f"video codec must be 'h264' (or 'mp4') or 'jpeg' (or 'restart-jpeg'), got {codec!r}"
+        ) from None
 
 
 def _write(tmp: str, data: bytes) -> str:
@@ -83,3 +105,215 @@ def _write(tmp: str, data: bytes) -> str:
     with open(path, "wb") as f:
         f.write(data)
     return path
+
+
+def _clip_box(box, frames):
+    """(frames, spatial box (y0, x0, y1, x1)) from a clip's (t0, y0, x0, t1, y1, x1) box."""
+    box = [int(v) for v in box]
+    return (np.arange(box[0], box[3], dtype=np.int64) if frames is None else np.asarray(frames, np.int64)), (
+        box[1],
+        box[2],
+        box[4],
+        box[5],
+    )
+
+
+def _chroma_taps(lo: int, hi: int, n: int):
+    pos = (np.arange(lo, hi, dtype=np.float32) + 0.5) / 2 - 0.5
+    i0 = np.floor(pos).astype(np.int64)
+    return np.clip(i0, 0, n - 1), np.clip(i0 + 1, 0, n - 1), (pos - i0).astype(np.float32)
+
+
+def yuv420_to_rgb(y: np.ndarray, u: np.ndarray, v: np.ndarray, box=None) -> np.ndarray:
+    """BT.601 limited-range RGB, ``(y1 - y0, x1 - x0, 3)`` uint8 of ``box = (y0, x0, y1, x1)`` (default: the whole
+    frame), from the planes of a 4:2:0 frame: ``y`` (h, w), ``u`` and ``v`` (ceil(h / 2), ceil(w / 2)). Chroma is
+    upsampled bilinearly at the pixel centres, with the edge sample repeated. The reference every video decoder is
+    checked against (the GPU one in float32: within one level); a pixel depends on the planes only around it, so
+    converting a box equals cropping the converted frame."""
+    h, w = y.shape
+    y0, x0, y1, x1 = (0, 0, h, w) if box is None else (int(b) for b in box)
+    r0, r1, fr = _chroma_taps(y0, y1, u.shape[0])
+    c0, c1, fc = _chroma_taps(x0, x1, u.shape[1])
+
+    def upsample(plane):
+        p = plane.astype(np.float32)
+        top = p[r0][:, c0] * (1 - fc) + p[r0][:, c1] * fc
+        bottom = p[r1][:, c0] * (1 - fc) + p[r1][:, c1] * fc
+        return top * (1 - fr)[:, None] + bottom * fr[:, None]
+
+    luma = (y[y0:y1, x0:x1].astype(np.float32) - 16) * 1.164
+    cb, cr = upsample(u) - 128, upsample(v) - 128
+    rgb = np.stack([luma + 1.596 * cr, luma - 0.392 * cb - 0.813 * cr, luma + 2.017 * cb], -1)
+    return np.clip(rgb + 0.5, 0, 255).astype(np.uint8)
+
+
+def decode_gops(header, pieces, ids, want=None):
+    """The (Y, U, V) planes (cropped to the display size) of the frames ``ids`` of an MP4, from its header bytes and
+    each frame's coded bytes, as ``{frame: (Y, U, V)}`` of the frames in ``want`` (default: all). ``ids`` ascend and
+    every run of consecutive ids starts on a keyframe (what ``H264.cover`` returns); pure-Python decoder."""
+    from . import h264
+
+    sps_nal, pps_nal, nal_len = h264.mp4_config(bytes(np.asarray(header, np.uint8)))
+    sps, pps = h264.parse_sps(h264.unescape(sps_nal)), h264.parse_pps(h264.unescape(pps_nal))
+    cl, cr, ct, cb = sps["crop"]
+    keep = None if want is None else {int(f) for f in want}
+    out, ref, last = {}, None, -2
+    for fid, piece in zip(ids, pieces):
+        data = np.asarray(piece, np.uint8).tobytes()
+        nals = [h264.unescape(n) for n in h264.sample_nals(data, 0, len(data), nal_len) if n[0] & 31 in (1, 5)]
+        if nals[0][0] & 31 == 5 or int(fid) != last + 1:
+            ref = None
+        ref = h264.decode_frame(nals, sps, pps, ref)
+        last = int(fid)
+        if keep is None or last in keep:
+            Y, U, V = ref
+            h, w = Y.shape
+            out[last] = (
+                Y[2 * ct : h - 2 * cb, 2 * cl : w - 2 * cr].astype(np.uint8),
+                U[ct : h // 2 - cb, cl : w // 2 - cr].astype(np.uint8),
+                V[ct : h // 2 - cb, cl : w // 2 - cr].astype(np.uint8),
+            )
+    return out
+
+
+class H264:
+    """The H.264 MP4 of a video store (``VideoStorage(codec="h264")``): a record is a video, its units are frames.
+
+    Per-record meta: T (frames), h, w (the valid region of the coded size, in coded orientation), transposed (the
+    store turned a portrait video on its side; readers turn it back), first (the byte where the first frame starts,
+    after the MP4's header) and keyint. ``ragged`` holds every frame's coded size back to back, so a frame's byte
+    range is a prefix sum; a frame needs the frames of its GOP before it, so ``cover`` names those too and a clip
+    reads a few GOPs, never the video.
+    """
+
+    name = "h264"
+    lead_dims = 1
+    channels_last = True
+
+    @staticmethod
+    def prepare(raw, **opts) -> bytes:
+        """``raw`` as the MP4 a store holds (see :class:`VideoPrep`)."""
+        return VideoPrep(codec="h264", **opts)(raw)
+
+    def decode_signature(self) -> tuple[str, ...]:
+        return ("clips",)
+
+    @staticmethod
+    def shapes(meta, record) -> np.ndarray:
+        record = np.asarray(record, np.int64)
+        T, h, w = (np.asarray(meta[k])[record].astype(np.int64) for k in ("T", "h", "w"))
+        turned = np.asarray(meta["transposed"])[record].astype(bool)
+        return np.stack([T, np.where(turned, w, h), np.where(turned, h, w)], 1)
+
+    @staticmethod
+    def cover(meta, record, boxes) -> Units:
+        """The frames a box ``(t0, y0, x0, t1, y1, x1)`` or multi-box ``Regions`` needs: each frame of it, with those
+        from its GOP's keyframe on."""
+        record = np.asarray(record, np.int64)
+        n = len(record)
+        b, off = (boxes.boxes, boxes.offsets) if hasattr(boxes, "boxes") else (np.asarray(boxes), np.arange(n + 1))
+        sample = np.repeat(np.arange(n), np.diff(off))
+        keyint = np.asarray(meta["keyint"])[record][sample]
+        used = b[:, 3] > b[:, 0]
+        span = np.stack([b[:, 0] // keyint * keyint, b[:, 3]], 1)[used]
+        offsets = np.concatenate([[0], np.cumsum(np.bincount(sample[used], minlength=n))])
+        T = np.asarray(meta["T"])[record].astype(np.int64)
+        return grid_cover_regions(T[:, None], np.ones((n, 1), np.int64), span, offsets)
+
+    @staticmethod
+    def header_size(meta, record) -> np.ndarray:
+        """The MP4's header (up to its first frame): all the sample table a decoder needs."""
+        return np.asarray(meta["first"], np.int64)[np.asarray(record, np.int64)]
+
+    @staticmethod
+    def unit_ranges(meta, ragged, ragged_off, record, units: Units) -> tuple[np.ndarray, np.ndarray]:
+        record = np.asarray(record, np.int64)
+        rel, size = ragged_unit_ranges(ragged, ragged_off, record, units)
+        return np.asarray(meta["first"], np.int64)[record[units.sample()]] + rel, size
+
+    @staticmethod
+    def decode_units(header, pieces, ids, meta_row, box, *, frames=None) -> np.ndarray:
+        """``frames`` (default: the box's frame range) of a record cropped to the spatial part of ``box``, from its
+        header and the frames ``ids`` names: ``(len(frames), y1 - y0, x1 - x0, 3)`` uint8, the reference decode.
+        Frames none of whose bytes were read are zeros."""
+        frames, (y0, x0, y1, x1) = _clip_box(box, frames)
+        planes = decode_gops(header, pieces, ids, frames)
+        h, w, turned = int(meta_row["h"]), int(meta_row["w"]), bool(meta_row["transposed"])
+        coded = (x0, y0, x1, y1) if turned else (y0, x0, y1, x1)
+        out = np.zeros((len(frames), y1 - y0, x1 - x0, 3), np.uint8)
+        for k, f in enumerate(frames):
+            if int(f) not in planes:
+                continue
+            Y, U, V = planes[int(f)]
+            rgb = yuv420_to_rgb(Y[:h, :w], U[: (h + 1) // 2, : (w + 1) // 2], V[: (h + 1) // 2, : (w + 1) // 2], coded)
+            out[k] = rgb.transpose(1, 0, 2) if turned else rgb
+        return out
+
+
+class JpegFrames:
+    """The restart-JPEG frames of a video store (``VideoStorage(codec="jpeg")``): a record is a video, its units are
+    the MCUs of its frames, so a region decodes only the frames and blocks it touches.
+
+    A record's bytes are the JPEG header every frame shares (``sos_end`` bytes), then each frame's scan data back to
+    back; ``ragged`` holds the length of every MCU segment of every frame (frame-major, raster MCU order). Per-record
+    meta: T, h, w, mcu_h, mcu_w, sos_end.
+    """
+
+    name = "video-jpeg"
+    lead_dims = 1
+    channels_last = True
+
+    @staticmethod
+    def prepare(raw, **opts) -> list[bytes]:
+        """``raw`` as the restart-JPEG frames a store holds (see :class:`VideoPrep`)."""
+        return VideoPrep(codec="jpeg", **opts)(raw)
+
+    def decode_signature(self) -> tuple[str, ...]:
+        return ("clips",)
+
+    @staticmethod
+    def shapes(meta, record) -> np.ndarray:
+        record = np.asarray(record, np.int64)
+        return np.stack([np.asarray(meta[k])[record] for k in ("T", "h", "w")], 1).astype(np.int64)
+
+    @staticmethod
+    def cover(meta, record, boxes) -> Units:
+        """The MCUs of each frame a box ``(t0, y0, x0, t1, y1, x1)`` or multi-box ``Regions`` overlaps, in
+        frame-major, raster order."""
+        record = np.asarray(record, np.int64)
+        shape = JpegFrames.shapes(meta, record)
+        unit = np.stack([np.ones(len(record), np.int64), meta["mcu_h"][record], meta["mcu_w"][record]], 1)
+        return cover_grid_or_regions(shape, unit, boxes)
+
+    @staticmethod
+    def header_size(meta, record) -> np.ndarray:
+        return np.asarray(meta["sos_end"], np.int64)[np.asarray(record, np.int64)]
+
+    @staticmethod
+    def unit_ranges(meta, ragged, ragged_off, record, units: Units) -> tuple[np.ndarray, np.ndarray]:
+        record = np.asarray(record, np.int64)
+        rel, size = ragged_unit_ranges(ragged, ragged_off, record, units, stride_pad=2)
+        return np.asarray(meta["sos_end"], np.int64)[record[units.sample()]] + rel, size
+
+    @staticmethod
+    def blocks(meta_row) -> int:
+        """MCUs per frame."""
+        return -(-int(meta_row["h"]) // int(meta_row["mcu_h"])) * -(-int(meta_row["w"]) // int(meta_row["mcu_w"]))
+
+    @staticmethod
+    def decode_units(header, pieces, ids, meta_row, box, *, frames=None) -> np.ndarray:
+        """``frames`` of a record cropped to the spatial part of ``box``: frames none of whose MCUs were read are
+        zeros. ``(len(frames), y1 - y0, x1 - x0, 3)`` uint8, the reference decode."""
+        from .jpeg import RestartJpeg
+
+        frames, (y0, x0, y1, x1) = _clip_box(box, frames)
+        ids = np.asarray(ids, np.int64)
+        per = JpegFrames.blocks(meta_row)
+        out = np.zeros((len(frames), y1 - y0, x1 - x0, 3), np.uint8)
+        for k, f in enumerate(frames):
+            mine = np.flatnonzero(ids // per == f)
+            if len(mine):
+                out[k] = RestartJpeg.decode_units(
+                    header, [pieces[j] for j in mine], ids[mine] % per, meta_row, (y0, x0, y1, x1)
+                )
+        return out

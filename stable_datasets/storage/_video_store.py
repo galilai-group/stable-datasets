@@ -93,7 +93,7 @@ def write_video_store_cache(
                 "schema_fingerprint": _features_fingerprint(features),
                 "store_format": vs.format,
                 "settings": {
-                    k: getattr(vs, k) for k in ("format", "fps", "short_edge", "crf", "keyint", "canvas", "quality")
+                    k: getattr(vs, k) for k in ("codec", "fps", "short_edge", "crf", "keyint", "canvas", "quality")
                 },
                 "video_column": video_column,
                 "n_videos": len(videos),

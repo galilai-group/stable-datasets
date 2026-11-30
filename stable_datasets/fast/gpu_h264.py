@@ -909,10 +909,19 @@ class Batch:
 def prepare(clips):
     """clips: [(mp4 bytes, first frame, frames)], each starting on a keyframe -> Batch. Checks the subset and that
     every slice is one macroblock row (what the GPU stages assume)."""
-    parts, info, ref_of, step = [], [], [], []
-    at, geom = 0, None
+    prepared = []
     for data, first, count in clips:
         sps_nal, pps_nal, nal_len, samples = h264.mp4_samples(data)
+        prepared.append((sps_nal, pps_nal, nal_len, [data[o : o + n] for o, n in samples[first : first + count]]))
+    return prepare_samples(prepared)
+
+
+def prepare_samples(clips):
+    """clips: [(SPS NAL, PPS NAL, NAL length size, [each frame's coded bytes])], each starting on a keyframe -> Batch,
+    as :func:`prepare` for frames already cut out of their MP4s."""
+    parts, info, ref_of, step = [], [], [], []
+    at, geom = 0, None
+    for sps_nal, pps_nal, nal_len, samples in clips:
         sps, pps = h264.parse_sps(h264.unescape(sps_nal)), h264.parse_pps(h264.unescape(pps_nal))
         g = (sps["mb_h"], sps["mb_w"], pps["chroma_qp_offset"], tuple(sps["crop"]))
         if geom is None:
@@ -920,12 +929,12 @@ def prepare(clips):
         elif g != geom:
             raise ValueError(f"a batch's videos must share one coded size and chroma offset: {g} != {geom}")
         H, W = sps["mb_h"], sps["mb_w"]
-        for k in range(first, first + count):
+        for k, sample in enumerate(samples):
             f = len(ref_of)
-            nals = [h264.unescape(n) for n in h264.sample_nals(data, *samples[k], nal_len) if n[0] & 31 in (1, 5)]
+            nals = [h264.unescape(n) for n in h264.sample_nals(sample, 0, len(sample), nal_len) if n[0] & 31 in (1, 5)]
             idr = nals[0][0] & 31 == 5
-            if k == first and not idr:
-                raise ValueError(f"clip starts at frame {first}, which is not a keyframe")
+            if k == 0 and not idr:
+                raise ValueError("a clip starts on a frame that is not a keyframe")
             ref_of.append(-1 if idr else f - 1)
             step.append(0 if idr else step[-1] + 1)
             headers = sorted(((h264.parse_slice_header(n, sps, pps), n) for n in nals), key=lambda x: x[0]["first_mb"])

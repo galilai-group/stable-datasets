@@ -92,10 +92,11 @@ def ensure_builtin_fast_paths() -> None:
     if _BUILTINS_LOADED:
         return
     _BUILTINS_LOADED = True
-    from . import audio, gpu_jpeg, text, timeseries, views, volume
+    from . import audio, gpu_jpeg, text, timeseries, video_decode, views, volume
     from . import jax as jax_fast
 
     gpu_jpeg.register_jpeg_fast_paths()
+    video_decode.register_video_fast_paths()
     views.register_view_fast_paths()
     audio.register_audio_fast_paths()
     timeseries.register_timeseries_fast_paths()

@@ -39,11 +39,11 @@ def _video_features(video):
         (_video_features(Video(storage="frames")), "tiny_default_train_9e6da54a52a5e80d"),
         (
             _video_features(Video(storage="mp4", settings=VideoStorage(fps=7.5, short_edge=96))),
-            "tiny_default_train_48ce8c06463fde3e",
+            "tiny_default_train_aea00f01ebd01c80",
         ),
         (
-            _video_features(Video(storage="jpeg", settings=VideoStorage(format="jpeg", quality=85))),
-            "tiny_default_train_06ee695734a7ad6c",
+            _video_features(Video(storage="jpeg", settings=VideoStorage(codec="jpeg", quality=85))),
+            "tiny_default_train_115d9c3ca8d49339",
         ),
     ],
 )
@@ -63,8 +63,8 @@ def test_builtin_layouts_resolve_by_name():
 def test_coerce_aliases():
     assert Storage.coerce("rows") == RowStorage()
     assert Storage.coerce("frames") == VideoFramesStorage()
-    assert Storage.coerce("mp4") == VideoStorage(format="mp4")
-    assert Storage.coerce("jpeg") == VideoStorage(format="jpeg")
+    assert Storage.coerce("mp4") == VideoStorage(codec="h264")
+    assert Storage.coerce("jpeg") == VideoStorage(codec="jpeg")
     vs = VideoStorage(fps=7.5)
     assert Storage.coerce(vs) is vs
     with pytest.raises(ValueError, match="Unknown storage"):
@@ -77,7 +77,7 @@ def test_storage_of_reads_what_features_declare():
     assert storage_of(ROWS) == RowStorage()
     assert storage_of(_video_features(Video())) == RowStorage()
     assert storage_of(_video_features(Video(storage="frames"))) == VideoFramesStorage()
-    vs = VideoStorage(format="jpeg", quality=80)
+    vs = VideoStorage(codec="jpeg", quality=80)
     assert storage_of(_video_features(Video(storage="jpeg", settings=vs))) == vs
 
 

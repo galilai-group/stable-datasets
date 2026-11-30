@@ -287,8 +287,8 @@ def _find(data, start, end, path):
     return None
 
 
-def mp4_samples(data):
-    """(SPS NAL, PPS NAL, NAL length size, [(offset, size)] per frame) of an MP4's first video track."""
+def _video_track(data):
+    """(sample table box range, SPS NAL, PPS NAL, NAL length size) of an MP4's first H.264 track."""
     moov = _find(data, 0, len(data), [b"moov"])
     for kind, a, b in _boxes(data, *moov):
         if kind != b"trak":
@@ -306,33 +306,44 @@ def mp4_samples(data):
         sps = bytes(c[p + 2 : p + 2 + n])
         p += 2 + n + 1
         n = int.from_bytes(c[p : p + 2], "big")
-        pps = bytes(c[p + 2 : p + 2 + n])
-        a2, _ = _find(data, *stbl, [b"stsz"])
-        fixed, count = int.from_bytes(data[a2 + 4 : a2 + 8], "big"), int.from_bytes(data[a2 + 8 : a2 + 12], "big")
-        sizes = (
-            [fixed] * count
-            if fixed
-            else [int.from_bytes(data[a2 + 12 + 4 * i : a2 + 16 + 4 * i], "big") for i in range(count)]
-        )
-        co = _find(data, *stbl, [b"stco"])
-        w = 4
-        if co is None:
-            co, w = _find(data, *stbl, [b"co64"]), 8
-        nchunks = int.from_bytes(data[co[0] + 4 : co[0] + 8], "big")
-        chunk_off = [int.from_bytes(data[co[0] + 8 + w * i : co[0] + 8 + w * (i + 1)], "big") for i in range(nchunks)]
-        a3, _ = _find(data, *stbl, [b"stsc"])
-        runs = [[int.from_bytes(data[a3 + 8 + 12 * i + 4 * k : a3 + 12 + 12 * i + 4 * k], "big") for k in range(3)]
-                for i in range(int.from_bytes(data[a3 + 4 : a3 + 8], "big"))]  # fmt: skip
-        samples, s = [], 0
-        for ci in range(nchunks):
-            per = [r[1] for r in runs if r[0] <= ci + 1][-1]
-            off = chunk_off[ci]
-            for _ in range(per):
-                samples.append((off, sizes[s]))
-                off += sizes[s]
-                s += 1
-        return sps, pps, nal_len, samples
+        return stbl, sps, bytes(c[p + 2 : p + 2 + n]), nal_len
     raise ValueError("no H.264 video track")
+
+
+def mp4_config(data):
+    """(SPS NAL, PPS NAL, NAL length size) from an MP4's header alone (the bytes before its first frame)."""
+    _, sps, pps, nal_len = _video_track(data)
+    return sps, pps, nal_len
+
+
+def mp4_samples(data):
+    """(SPS NAL, PPS NAL, NAL length size, [(offset, size)] per frame) of an MP4's first video track."""
+    stbl, sps, pps, nal_len = _video_track(data)
+    a2, _ = _find(data, *stbl, [b"stsz"])
+    fixed, count = int.from_bytes(data[a2 + 4 : a2 + 8], "big"), int.from_bytes(data[a2 + 8 : a2 + 12], "big")
+    sizes = (
+        [fixed] * count
+        if fixed
+        else [int.from_bytes(data[a2 + 12 + 4 * i : a2 + 16 + 4 * i], "big") for i in range(count)]
+    )
+    co = _find(data, *stbl, [b"stco"])
+    w = 4
+    if co is None:
+        co, w = _find(data, *stbl, [b"co64"]), 8
+    nchunks = int.from_bytes(data[co[0] + 4 : co[0] + 8], "big")
+    chunk_off = [int.from_bytes(data[co[0] + 8 + w * i : co[0] + 8 + w * (i + 1)], "big") for i in range(nchunks)]
+    a3, _ = _find(data, *stbl, [b"stsc"])
+    runs = [[int.from_bytes(data[a3 + 8 + 12 * i + 4 * k : a3 + 12 + 12 * i + 4 * k], "big") for k in range(3)]
+            for i in range(int.from_bytes(data[a3 + 4 : a3 + 8], "big"))]  # fmt: skip
+    samples, s = [], 0
+    for ci in range(nchunks):
+        per = [r[1] for r in runs if r[0] <= ci + 1][-1]
+        off = chunk_off[ci]
+        for _ in range(per):
+            samples.append((off, sizes[s]))
+            off += sizes[s]
+            s += 1
+    return sps, pps, nal_len, samples
 
 
 def sample_nals(data, off, size, nal_len):

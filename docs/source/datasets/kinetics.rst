@@ -1,0 +1,42 @@
+Kinetics
+========
+
+Overview
+--------
+
+**Kinetics** (400, 600, 700) is a large collection of human-action clips from YouTube. The videos are distributed by
+third-party mirrors, so the builder reads a local tree and needs ``data_dir``:
+
+.. code-block:: text
+
+    data_dir/
+      train/<class name>/<clip>.mp4
+      val/<class name>/<clip>.mp4
+      test/<class name>/<clip>.mp4      # optional
+
+Class ids are the sorted class-folder names across all present splits.
+
+Usage
+-----
+
+.. code-block:: python
+
+    from stable_datasets.schema import VideoStorage
+    from stable_datasets.video import Kinetics
+
+    ds = Kinetics(split="train", data_dir="/data/kinetics400", storage=VideoStorage(fps=7.5, short_edge=384))
+    loader = ds.loader(64, frames=16, shuffle=True)
+
+Fields: ``video``, ``label`` (int32), ``class_name``, ``video_id``. See :doc:`/introduction/video_storage`.
+
+Citation
+--------
+
+.. code-block:: bibtex
+
+    @article{kay2017kinetics,
+      title={The Kinetics Human Action Video Dataset},
+      author={Kay, Will and Carreira, Joao and others},
+      journal={arXiv preprint arXiv:1705.06950},
+      year={2017}
+    }

@@ -187,17 +187,78 @@ class Foreground(Sampler):
         return f"Foreground(classes={list(self.classes)}, p={self.p}, size={self.size})"
 
 
-def clip_windows(lengths, frames: int, stride: int = 1) -> SamplingIndex:
-    """Every window of ``frames`` frames, ``stride`` apart, of records of the given lengths: rows (record, box
-    (start, stop)), one per possible start, so Uniform draws a window uniformly among all windows. Records shorter
-    than a window have none."""
-    lengths = np.asarray(lengths, np.int64)
-    span = (frames - 1) * stride + 1
-    starts = np.maximum(lengths - span + 1, 0)
-    record = np.repeat(np.arange(len(lengths)), starts)
-    first = np.repeat(np.cumsum(starts) - starts, starts)
-    start = np.arange(int(starts.sum())) - first
-    return SamplingIndex(record, box=np.stack([start, start + span], 1))
+@dataclass(frozen=True)
+class ClipWindows:
+    """Where the clips of a video are: ``frames`` frames ``stride`` apart, a window spanning ``(frames - 1) * stride + 1``.
+
+    mode ``"random"``: a uniformly random start in the video, drawn when the sample is planned (the index has a row
+    per video). ``"uniform"``: ``clips`` windows evenly spread over the video (the centre window for 1), one index row
+    each. ``"strided"``: a window every ``hop`` frames (default: back to back, ``frames * stride``). The fixed modes
+    put the window in the index row's box, so any sampler (``EpochSampler`` for exactly one pass) draws them.
+    Videos shorter than a window have no rows.
+
+        windows = ClipWindows(frames=16, stride=4)                       # random clips
+        windows = ClipWindows(frames=16, stride=4, mode="uniform", clips=3)
+        index = windows.index(lengths)                                    # a SamplingIndex over the videos
+    """
+
+    frames: int
+    stride: int = 1
+    mode: str = "random"
+    clips: int = 1
+    hop: int | None = None
+
+    def __post_init__(self):
+        if self.frames < 1 or self.stride < 1 or self.clips < 1:
+            raise ValueError(f"frames, stride and clips must be >= 1, got {self.frames}, {self.stride}, {self.clips}")
+        if self.mode not in ("random", "uniform", "strided"):
+            raise ValueError(f"mode must be 'random', 'uniform' or 'strided', got {self.mode!r}")
+        if self.hop is not None and self.hop < 1:
+            raise ValueError(f"hop must be >= 1, got {self.hop}")
+
+    @property
+    def span(self) -> int:
+        return (self.frames - 1) * self.stride + 1
+
+    def index(self, lengths, *, label=None, weight=None) -> SamplingIndex:
+        """The sampling index of videos of the given lengths (frames): rows (record, box (start, stop) of the window)."""
+        lengths = np.asarray(lengths, np.int64)
+        room = lengths - self.span
+        if self.mode == "random":
+            record = np.flatnonzero(room >= 0)
+            box = None
+        else:
+            if self.mode == "uniform":
+                count = np.where(room >= 0, self.clips, 0)
+                k = np.concatenate([np.arange(c) for c in count]) if count.sum() else np.empty(0, np.int64)
+                record = np.repeat(np.arange(len(lengths)), count)
+                frac = k / (self.clips - 1) if self.clips > 1 else np.full(len(k), 0.5)
+                start = np.rint(frac * room[record]).astype(np.int64)
+            else:
+                hop = self.hop or self.frames * self.stride
+                count = np.where(room >= 0, room // hop + 1, 0)
+                record = np.repeat(np.arange(len(lengths)), count)
+                first = np.repeat(np.cumsum(count) - count, count)
+                start = (np.arange(int(count.sum())) - first) * hop
+            box = np.stack([start, start + self.span], 1)
+        if len(record) == 0:
+            raise ValueError(
+                f"no video has {self.span} frames, the span of a window of {self.frames} at stride {self.stride}"
+            )
+        label = None if label is None else np.asarray(label)[record]
+        weight = None if weight is None else np.asarray(weight)[record]
+        return SamplingIndex(record, box=box, label=label, weight=weight)
+
+    def start(self, rng: np.random.Generator, lo, hi) -> np.ndarray:
+        """Each window's first frame, inside the sampling box ``[lo, hi)`` of its video: ``lo`` when the box is exactly
+        a window, else uniformly random among the starts that fit."""
+        lo, hi = np.asarray(lo, np.int64), np.asarray(hi, np.int64)
+        room = np.maximum(hi - lo - self.span + 1, 1)
+        return lo + np.floor(rng.random(len(lo)) * room).astype(np.int64)
+
+    def frame_ids(self, start) -> np.ndarray:
+        """(n, frames) the frame numbers of windows starting at ``start``."""
+        return np.asarray(start, np.int64)[:, None] + self.stride * np.arange(self.frames, dtype=np.int64)[None, :]
 
 
 def _resolve_distributed(rank: int | None, world_size: int | None) -> tuple[int, int]:

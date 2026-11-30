@@ -85,6 +85,8 @@ def _select_site1_decode(planner: Planner | None, device: str, reference: bool) 
 
 def _infer_loader_modality(planner: Planner | None, dataset: Any, transform: Any) -> str | None:
     if planner is not None:
+        if getattr(planner.codec, "lead_dims", 0):
+            return "video"
         cname = str(getattr(planner.codec, "name", "")).lower()
         if "volume" in cname:
             return "vol3d"
@@ -484,7 +486,7 @@ def decode_batch_bytes(
             canvas,
             view_plan,
             eff_params,
-            base_boxes=plan.base,
+            base_boxes=plan.spatial_base,
             device=view_dev,
             layout=eff_layout,
             reference=reference,
@@ -1228,7 +1230,7 @@ def stage_codec_hybrid(
     p_suffix = eff_params[k:] if split else eff_params
 
     if canvas is not None and k == 0:
-        packed, base, origin = canvas, plan.base, eff_origin
+        packed, base, origin = canvas, plan.spatial_base, eff_origin
     else:
         if decoded is None:
             decoded = [canvas.slice_sample(i) for i in range(n)]
@@ -1236,7 +1238,7 @@ def stage_codec_hybrid(
             xs = [_chain_apply(hybrid.prefix, decoded[i], p_prefix, i, eff_origin[i]) for i in range(n)]
             base, origin, scales = np.zeros((n, 4), dtype=np.int64), np.zeros((n, 2), dtype=np.int64), None
         else:
-            xs, base, origin, scales = decoded, plan.base, eff_origin, dct_scales
+            xs, base, origin, scales = decoded, plan.spatial_base, eff_origin, dct_scales
         packed = _pack_canvas(xs, origin, base, np.ones(n, dtype=np.int32) if scales is None else scales)
 
     if packed is None or len(set(packed.channels.tolist())) != 1:
@@ -2231,7 +2233,7 @@ class PlanLoader:
                         canvas,
                         self._view_plan,
                         eff_params,
-                        base_boxes=plan.base,
+                        base_boxes=plan.spatial_base,
                         device="jax" if self.array_backend == "jax" else self.exec_device,
                         layout=self.layout,
                         reference=self.reference,

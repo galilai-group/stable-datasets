@@ -87,6 +87,21 @@
     scaler before the crop, falls back to the reference path)
   - `KiTS23` builder (manual download); `examples/volumes.py`
 
+- `VideoStorage` clip layout (M3.4): GOP-aligned H.264 (`codec="h264"`, alias `"mp4"`) and restart-JPEG frames
+  (`codec="jpeg"`, alias `"restart-jpeg"`) read through the planner; `ds.loader(...)` on a video store
+  - `H264` and `JpegFrames` codecs (`lead_dims = 1`); `Planner(..., windows=ClipWindows(...))` places each clip,
+    lifts the transform chain's spatial regions to `(frame, y, x)` regions, and `PatchMask(tubelet_size=t)` reads only
+    touched frames and MCU blocks
+  - `ClipWindows(frames, stride, mode="random" | "uniform" | "strided", clips=, hop=)` replaces `clip_windows` and is a
+    `SamplingIndex`, so `EpochSampler` covers every window
+    (a random window's start is drawn from the sample's own `(seed, epoch, position)` stream, so `state_dict()` resume
+    and `batch_size` / `world_size` changes keep every clip exact)
+  - FAST: `video.h264_cpu_av`, `video.h264_gpu_triton`, `video.jpeg_cpu_canvas`, `video.jpeg_gpu_canvas`;
+    shared reference `yuv420_to_rgb`
+  - `Kinetics` builder (local class-folder tree)
+  - breaking: `VideoStorage(format=...)` is now `VideoStorage(codec=...)` (existing video stores rebuild: the cache key
+    changed); `clip_windows` is removed
+
 - `materialize`: a lossy or task-specific copy of a dataset, made once and reused (`docs/source/introduction/materialize.rst`)
   - `codec.prepare(raw, **opts)` for every media feature (`ImagePrep`, `AudioPrep`, `SeriesPrep`, `TextPrep`,
     `VideoPrep`): frozen options validated when built, `describe()` as JSON, `check_chain` for provenance warnings
