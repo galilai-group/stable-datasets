@@ -89,13 +89,15 @@ def ensure_builtin_fast_paths() -> None:
         return
     _BUILTINS_LOADED = True
     from . import gpu_jpeg, views
+    from . import jax as jax_fast
 
     gpu_jpeg.register_jpeg_fast_paths()
     views.register_view_fast_paths()
+    jax_fast.register_jax_fast_paths()
 
 
 def normalize_device(device: Any) -> str:
-    """Normalize a device specifier (``"cuda:0"``, ``torch.device("cuda")``, ``"cpu"``) to canonical string."""
+    """Normalize a device specifier (``"cuda:0"``, ``torch.device("cuda")``, ``"cpu"``, ``"jax"``) to canonical string."""
     if device is None:
         return "cpu"
     text = str(device).strip().lower()
@@ -103,6 +105,8 @@ def normalize_device(device: Any) -> str:
         return "cuda"
     if text.startswith("cpu"):
         return "cpu"
+    if text.startswith("jax"):
+        return "jax"
     return text
 
 

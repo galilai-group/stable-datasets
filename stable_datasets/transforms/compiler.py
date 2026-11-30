@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -565,6 +565,116 @@ class CompiledPipeline:
 
         return select_view_fast(self.transform, device=device, modality=modality, reference=reference)
 
+    def _infer_modality_for_batch(self, batch: Mapping[str, Any]) -> str | None:
+        from ..fast.jax.vol3d import match_vol3d_branch
+        from ._paths import get_path, has_path
+
+        raw = self.transform
+        ops_to_check = raw.ops if isinstance(raw, Compose) else ((raw,) if isinstance(raw, Op) else ())
+        if ops_to_check and match_vol3d_branch(ops_to_check) is not None:
+            return "vol3d"
+        if raw.sources and has_path(batch, raw.sources[0]):
+            first_t = get_path(batch, raw.sources[0])
+            if hasattr(first_t, "ndim"):
+                if first_t.ndim == 5:
+                    return "video"
+                if first_t.ndim == 4:
+                    return "img2d"
+        return None
+
+    def _unflat_patch_target_keys(self) -> set[str]:
+        from .ops import PatchMask
+
+        out: set[str] = set()
+
+        def _visit(node: Any) -> None:
+            if isinstance(node, Compose):
+                for sub in node.ops:
+                    _visit(sub)
+            elif isinstance(node, MultiView):
+                for br in node.branches:
+                    _visit(br)
+            elif isinstance(node, RandomApply):
+                _visit(node.op)
+            elif isinstance(node, RandomChoice):
+                for sub in node.ops:
+                    _visit(sub)
+            elif isinstance(node, PatchMask) and not node.flatten:
+                out.update(node.targets)
+
+        _visit(self.transform)
+        return out
+
+    def _shapes_from_batch_any_layout(self, batch: Mapping[str, Any]) -> dict[str, np.ndarray]:
+        """Infer ``(B, ndim)`` spatial shapes for both NCHW and NHWC batched tensors/arrays."""
+        from ._paths import get_path, has_path
+
+        ndim_by_key: dict[str, int] = {}
+
+        def _visit(node: Any) -> None:
+            if isinstance(node, Compose):
+                for sub in node.ops:
+                    _visit(sub)
+            elif isinstance(node, MultiView):
+                for br in node.branches:
+                    _visit(br)
+            elif isinstance(node, RandomApply):
+                _visit(node.op)
+            elif isinstance(node, RandomChoice):
+                for sub in node.ops:
+                    _visit(sub)
+            elif isinstance(node, Op):
+                for src in node.sources:
+                    if src not in ndim_by_key and has_path(batch, src):
+                        val = get_path(batch, src)
+                        sample0 = val[0] if (hasattr(val, "__len__") and len(val) > 0) else val
+                        ndim_by_key[src] = node._spatial_ndim(sample0)
+
+        _visit(self.transform)
+        out: dict[str, np.ndarray] = {}
+        for k, nd in ndim_by_key.items():
+            val = get_path(batch, k)
+            b = len(val)
+            if hasattr(val, "shape") and len(val.shape) > nd:
+                sh = val.shape
+                if nd == 2 and len(sh) == 4 and sh[-1] in (1, 3, 4) and sh[1] not in (1, 3, 4):
+                    sp = (int(sh[1]), int(sh[2]))
+                elif nd == 2 and len(sh) == 5 and sh[-1] in (1, 3, 4) and sh[2] not in (1, 3, 4):
+                    sp = (int(sh[2]), int(sh[3]))
+                elif nd == 3 and len(sh) == 5 and sh[-1] <= 16 and sh[1] > 16:
+                    sp = (int(sh[1]), int(sh[2]), int(sh[3]))
+                else:
+                    sp = tuple(int(d) for d in sh[-nd:])
+                out[k] = np.broadcast_to(np.array(sp, dtype=np.int64), (b, nd)).copy()
+            else:
+                return _shapes_from_batch(self.transform, batch)
+        return out
+
+    def _to_torch_nchw_batch(self, batch: Mapping[str, Any], modality: str | None) -> dict[str, Any]:
+        """Convert JAX/numpy arrays in ``batch`` into NCHW PyTorch tensors for reference fallback execution."""
+        import torch
+
+        from ..fast.jax._core import is_jax_array, to_numpy
+
+        def _conv(node: Any) -> Any:
+            if isinstance(node, Mapping):
+                return {k: _conv(v) for k, v in node.items()}
+            if isinstance(node, list):
+                return [_conv(x) for x in node]
+            if is_jax_array(node) or isinstance(node, np.ndarray):
+                arr = np.ascontiguousarray(to_numpy(node))
+                t = torch.from_numpy(arr)
+                if modality == "vol3d" and t.ndim == 5 and t.shape[-1] <= 16 and t.shape[1] > 16:
+                    t = t.permute(0, 4, 1, 2, 3).contiguous()
+                elif modality == "video" and t.ndim == 5 and t.shape[-1] in (1, 3, 4) and t.shape[2] not in (1, 3, 4):
+                    t = t.permute(0, 1, 4, 2, 3).contiguous()
+                elif modality != "vol3d" and t.ndim == 4 and t.shape[-1] in (1, 3, 4) and t.shape[1] not in (1, 3, 4):
+                    t = t.permute(0, 3, 1, 2).contiguous()
+                return t
+            return node
+
+        return _conv(batch)
+
     def apply_batch(
         self,
         batch: Mapping[str, Any] | Sequence[Mapping[str, Any]],
@@ -575,38 +685,114 @@ class CompiledPipeline:
         record_params: bool | None = None,
         reference: bool = False,
         compile_trailing: bool = False,
+        backend: Literal["torch", "jax"] = "torch",
+        layout: Literal["NCHW", "NHWC"] | None = None,
     ) -> dict[str, Any]:
-        """Apply this compiled pipeline directly to a pre-loaded CPU or GPU tensor batch dict (no disk decode).
+        """Apply this compiled pipeline directly to a pre-loaded CPU, GPU, or JAX tensor batch dict (no disk decode).
 
-        When ``reference=False`` and a Site-2 ``FAST`` entry matches, executes via the fused Site-2 path on the
-        batch's current device; otherwise runs vectorized PyTorch ops through integer slots, preserving any extra
-        passthrough keys (e.g. ``reward``, ``label``, ``done``) that are not consumed by the pipeline.
+        When ``backend="jax"``, lowers matched Site-2 fast paths into pure ``jax.jit`` + ``jax.vmap`` kernels
+        returning ``jax.Array`` outputs in ``layout`` (default ``"NHWC"`` for JAX, ``"NCHW"`` for PyTorch).
+        When ``reference=True`` or unmatched, runs the PyTorch reference path and converts outputs to ``jax.Array``
+        in the requested layout.
         """
+        from ..fast.jax._core import resolve_backend_layout
+
+        eff_backend, eff_layout = resolve_backend_layout(backend, layout)
+        if eff_backend == "jax":
+            from ..fast.jax._core import require_jax
+
+            require_jax()
+
         if (
             not isinstance(batch, Mapping)
             or origins is not None
             or not _is_batched_tensor_mapping(batch, self.transform.sources)
         ):
+            if eff_backend == "jax":
+                from ..fast.jax import convert_batch_to_jax_layout
+
+                mod = self._infer_modality_for_batch(batch) if isinstance(batch, Mapping) else None
+                work = self._to_torch_nchw_batch(batch, mod) if isinstance(batch, Mapping) else batch
+                out = self.execute_batch(work, params, origins=origins, rng=rng, record_params=record_params)
+                return convert_batch_to_jax_layout(
+                    out, eff_layout, modality=mod, unflat_patch_keys=self._unflat_patch_target_keys()
+                )
             return self.execute_batch(batch, params, origins=origins, rng=rng, record_params=record_params)
 
         n = _batch_size_of(batch)
         if params is None:
             rng = np.random.default_rng() if rng is None else rng
-            shapes = _shapes_from_batch(self.transform, batch)
+            shapes = self._shapes_from_batch_any_layout(batch)
             params = self.draw(rng, shapes)
 
         rec = self.record_params if record_params is None else bool(record_params)
+        mod = self._infer_modality_for_batch(batch)
+
+        if eff_backend == "jax":
+            if not reference and self.transform.sources:
+                from ..fast.jax import execute_view_fast_jax_dict
+                from ..fast.views import select_view_fast
+
+                top_sel, branch_sels, view_plan = select_view_fast(
+                    self.transform, device="jax", modality=mod, reference=False
+                )
+                can_dispatch = (
+                    view_plan is not None
+                    and view_plan.matched_all
+                    and (
+                        (top_sel is not None and top_sel.matched)
+                        or (len(branch_sels) > 0 and all(bs.matched for _, bs in branch_sels))
+                    )
+                )
+                if can_dispatch:
+                    fast_out = execute_view_fast_jax_dict(
+                        batch,
+                        view_plan,
+                        params,
+                        layout=eff_layout,
+                        reference=False,
+                        keep_unused=getattr(self.transform, "keep_unused", True),
+                    )
+                    if fast_out is not None:
+                        if rec:
+                            p_rec = [_extract_params_tree(self.transform, params, i) for i in range(n)]
+                            if isinstance(self.transform, Op):
+                                p_rec = [[p] for p in p_rec]
+                            fast_out["_params"] = p_rec
+                        return fast_out
+
+            from ..fast.jax import convert_batch_to_jax_layout
+
+            torch_batch = self._to_torch_nchw_batch(batch, mod)
+            torch_out = self.apply_batch(
+                torch_batch,
+                params,
+                origins=origins,
+                rng=rng,
+                record_params=record_params,
+                reference=True,
+                compile_trailing=compile_trailing,
+                backend="torch",
+                layout="NCHW",
+            )
+            return convert_batch_to_jax_layout(
+                torch_out,
+                eff_layout,
+                modality=mod,
+                unflat_patch_keys=self._unflat_patch_target_keys(),
+            )
+
         if not reference and self.transform.sources:
             from ..fast.views import execute_view_fast_dict, select_view_fast
             from ._paths import get_path
 
             first_t = get_path(batch, self.transform.sources[0])
             if hasattr(first_t, "ndim") and hasattr(first_t, "device"):
-                mod = "video" if first_t.ndim == 5 else ("img2d" if first_t.ndim == 4 else None)
-                if mod is not None:
+                t_mod = "video" if first_t.ndim == 5 else ("img2d" if first_t.ndim == 4 else None)
+                if t_mod is not None:
                     dev_str = str(first_t.device)
                     top_sel, branch_sels, view_plan = select_view_fast(
-                        self.transform, device=dev_str, modality=mod, reference=False
+                        self.transform, device=dev_str, modality=t_mod, reference=False
                     )
                     can_dispatch = (
                         view_plan is not None
@@ -632,7 +818,7 @@ class CompiledPipeline:
                                 if isinstance(self.transform, Op):
                                     p_rec = [[p] for p in p_rec]
                                 fast_out["_params"] = p_rec
-                            return fast_out
+                            return self._apply_torch_layout(fast_out, eff_layout, t_mod)
 
         slots = self.ingest(batch)
         _run_steps_batch(self.steps, slots, params, n, is_compose=self.root_is_compose)
@@ -658,7 +844,35 @@ class CompiledPipeline:
                 if is_mv and k in consumed_roots:
                     continue
                 out[k] = v
-        return out
+        return self._apply_torch_layout(out, eff_layout, mod)
+
+    def _apply_torch_layout(self, batch: dict[str, Any], layout: str, modality: str | None) -> dict[str, Any]:
+        if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
+            return batch
+        import torch
+
+        unflat = self._unflat_patch_target_keys()
+
+        def _tx(node: Any, key_name: str | None = None) -> Any:
+            if isinstance(node, Mapping):
+                return {k: (v if k == "_params" else _tx(v, k)) for k, v in node.items()}
+            if isinstance(node, list):
+                return [_tx(item, key_name) for item in node]
+            if isinstance(node, torch.Tensor):
+                if key_name in unflat:
+                    if node.ndim == 5:
+                        return node.permute(0, 1, 3, 4, 2)
+                    if node.ndim == 6:
+                        return node.permute(0, 1, 2, 4, 5, 3)
+                elif modality == "vol3d" and node.ndim == 5:
+                    return node.permute(0, 2, 3, 4, 1)
+                elif modality == "video" and node.ndim == 5:
+                    return node.permute(0, 1, 3, 4, 2)
+                elif node.ndim == 4:
+                    return node.permute(0, 2, 3, 1)
+            return node
+
+        return _tx(batch)
 
     def __call__(
         self,

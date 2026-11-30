@@ -46,6 +46,9 @@ version = {attr = "stable_datasets.__version__"}
 # PyTorch DataLoader integration, samplers and torch output formats
 torch = ["torch"]
 
+# Optional JAX backend (backend="jax")
+jax = ["jax"]
+
 # Video decoding and Video(storage="frames") caches
 video = ["opencv-python-headless", "torch", "torchcodec"]
 

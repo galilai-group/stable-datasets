@@ -20,10 +20,11 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
+from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
@@ -164,10 +165,13 @@ class LoaderExplainReport:
     dct_scale: str | None = None
     view_fast: FastSelection | None = None
     branch_view_fast: tuple[tuple[str, FastSelection], ...] = ()
+    array_backend: str = "torch"
+    layout: str = "NCHW"
 
     def __str__(self) -> str:
         lines = [
-            f"PlanLoader(mode={self.mode!r}, backend={self.backend!r}, device={self.device!r}, "
+            f"PlanLoader(mode={self.mode!r}, backend={self.backend!r}, array_backend={self.array_backend!r}, "
+            f"layout={self.layout!r}, device={self.device!r}, "
             f"batch_size={self.batch_size}, workers={self.workers}, reference={self.reference})",
             f"  sampler: {self.sampler}",
         ]
@@ -249,11 +253,111 @@ def _collate_codec_outputs(xs: list[Any], plan: Plan, b: int, key: str, pad_valu
     return out
 
 
-def _wrap_codec_fast_output(fast_res: Any, plan: Plan, b: int, key: str) -> dict[str, Any]:
+def _unflat_patch_keys_for_transform(transform: Any) -> set[str]:
+    from ..transforms.ops import PatchMask
+
+    if transform is None:
+        return set()
+    raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
+    out: set[str] = set()
+
+    def _visit(node: Any) -> None:
+        if isinstance(node, Compose):
+            for sub in node.ops:
+                _visit(sub)
+        elif isinstance(node, MultiView):
+            for br in node.branches:
+                _visit(br)
+        elif isinstance(node, RandomApply):
+            _visit(node.op)
+        elif isinstance(node, RandomChoice):
+            for sub in node.ops:
+                _visit(sub)
+        elif isinstance(node, PatchMask) and not node.flatten:
+            out.update(node.targets)
+
+    _visit(raw)
+    return out
+
+
+def _finalize_batch_backend(
+    batch: dict[str, Any],
+    *,
+    backend: str,
+    layout: str,
+    modality: str | None = None,
+    transform: Any = None,
+) -> dict[str, Any]:
+    unflat = _unflat_patch_keys_for_transform(transform)
+    if backend == "jax":
+        from ..fast.jax import convert_batch_to_jax_layout
+
+        return convert_batch_to_jax_layout(batch, layout, modality=modality, unflat_patch_keys=unflat)
+    if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
+        return batch
+    import torch
+
+    def _tx(node: Any, key_name: str | None = None) -> Any:
+        if isinstance(node, Mapping):
+            return {k: (v if k == "_params" else _tx(v, k)) for k, v in node.items()}
+        if isinstance(node, list):
+            return [_tx(item, key_name) for item in node]
+        if isinstance(node, torch.Tensor):
+            if key_name in unflat:
+                if node.ndim == 5:
+                    return node.permute(0, 1, 3, 4, 2)
+                if node.ndim == 6:
+                    return node.permute(0, 1, 2, 4, 5, 3)
+            elif modality == "vol3d" and node.ndim == 5:
+                return node.permute(0, 2, 3, 4, 1)
+            elif modality == "video" and node.ndim == 5:
+                return node.permute(0, 1, 3, 4, 2)
+            elif node.ndim == 4:
+                return node.permute(0, 2, 3, 1)
+        return node
+
+    return _tx(batch)
+
+
+def _block_jax(obj: Any) -> None:
+    """Wait for any asynchronously dispatched ``jax.Array`` leaves (accurate ``explain(analyze=True)`` timings)."""
+    from ..fast.jax import is_jax_array
+
+    if is_jax_array(obj):
+        obj.block_until_ready()
+    elif isinstance(obj, Mapping):
+        for v in obj.values():
+            _block_jax(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            _block_jax(v)
+
+
+def _wrap_codec_fast_output(
+    fast_res: Any,
+    plan: Plan,
+    b: int,
+    key: str,
+    *,
+    backend: str = "torch",
+) -> dict[str, Any]:
+    if backend == "jax":
+        from ..fast.jax import to_jax_array, to_jax_batch
+
+        if isinstance(fast_res, Mapping):
+            out: dict[str, Any] = to_jax_batch(dict(fast_res))
+        else:
+            out = {key: to_jax_batch(fast_res)}
+        out["record"] = to_jax_array(plan.record.copy())
+        out["batch"] = b
+        if plan.label is not None and "label" not in out:
+            out["label"] = to_jax_array(np.asarray(plan.label))
+        return out
+
     import torch
 
     if isinstance(fast_res, Mapping):
-        out: dict[str, Any] = dict(fast_res)
+        out = dict(fast_res)
     else:
         out = {key: fast_res}
     out["record"] = torch.from_numpy(plan.record.copy())
@@ -279,8 +383,16 @@ def build_batch(
     decode_fast: FastSelection | None = None,
     view_fast: FastSelection | None = None,
     view_plan: Any = None,
+    backend: Literal["torch", "jax"] = "torch",
+    layout: Literal["NCHW", "NHWC"] | None = None,
 ) -> dict:
     """Build batch ``b`` from a codec ``Planner`` and ``ByteSource``."""
+    eff_backend, eff_layout = resolve_backend_layout(backend, layout)
+    if eff_backend == "jax":
+        from ..fast.jax import require_jax
+
+        require_jax()
+
     plan, _ = _plan_for_batch(
         planner,
         batch_size,
@@ -291,9 +403,10 @@ def build_batch(
         drop_last=drop_last,
     )
     sel = decode_fast if decode_fast is not None else _select_site1_decode(planner, device, reference)
+    mod = _infer_loader_modality(planner, None, planner.chain)
+    view_dev = "jax" if eff_backend == "jax" else device
     if view_plan is None and not reference and planner.chain is not None:
-        mod = _infer_loader_modality(planner, None, planner.chain)
-        view_fast, _, view_plan = _select_site2_view(planner.chain, device, reference, modality=mod)
+        view_fast, _, view_plan = _select_site2_view(planner.chain, view_dev, reference, modality=mod)
 
     buf, piece_start = fetch(plan, source)
     canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
@@ -301,22 +414,42 @@ def build_batch(
     )
 
     if canvas is not None and not reference and view_plan is not None and view_plan.matched_all:
-        fast_res = execute_view_fast_canvas(
-            canvas,
-            view_plan,
-            eff_params,
-            base_boxes=plan.base,
-            device=device,
-            reference=reference,
-        )
-        if fast_res is not None:
-            return _wrap_codec_fast_output(fast_res, plan, b, key)
+        if eff_backend == "jax":
+            from ..fast.jax import execute_view_fast_jax_canvas
+
+            fast_res = execute_view_fast_jax_canvas(
+                canvas,
+                view_plan,
+                eff_params,
+                base_boxes=plan.base,
+                layout=eff_layout,
+                reference=reference,
+            )
+            if fast_res is not None:
+                return _wrap_codec_fast_output(fast_res, plan, b, key, backend="jax")
+        else:
+            fast_res = execute_view_fast_canvas(
+                canvas,
+                view_plan,
+                eff_params,
+                base_boxes=plan.base,
+                device=device,
+                reference=reference,
+            )
+            if fast_res is not None:
+                wrapped = _wrap_codec_fast_output(fast_res, plan, b, key, backend="torch")
+                return _finalize_batch_backend(
+                    wrapped, backend="torch", layout=eff_layout, modality=mod, transform=planner.chain
+                )
 
     if decoded is None:
         assert canvas is not None
         decoded = [canvas.slice_sample(i) for i in range(len(plan))]
     xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
-    return _collate_codec_outputs(xs, plan, b, key, pad_value=pad_value)
+    collated = _collate_codec_outputs(xs, plan, b, key, pad_value=pad_value)
+    return _finalize_batch_backend(
+        collated, backend=eff_backend, layout=eff_layout, modality=mod, transform=planner.chain
+    )
 
 
 def _shapes_for_samples(transform: Any, samples: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:
@@ -434,6 +567,9 @@ class _DatasetBatchSpec:
     pad_value: float | int = 0
     device: str = "cpu"
     view_plan: Any = None
+    backend: str = "torch"
+    layout: str = "NCHW"
+    modality: str | None = None
 
 
 def _try_dataset_site2_batch(
@@ -489,14 +625,26 @@ def _try_dataset_site2_batch(
     for src, tensor in stacked_src.items():
         src_batch = set_path(src_batch, src, tensor)
 
-    fast_out = execute_view_fast_dict(
-        src_batch,
-        spec.view_plan,
-        params,
-        device=spec.device,
-        reference=False,
-        keep_unused=getattr(raw, "keep_unused", True),
-    )
+    if spec.backend == "jax":
+        from ..fast.jax import execute_view_fast_jax_dict
+
+        fast_out = execute_view_fast_jax_dict(
+            src_batch,
+            spec.view_plan,
+            params,
+            layout=spec.layout,
+            reference=False,
+            keep_unused=getattr(raw, "keep_unused", True),
+        )
+    else:
+        fast_out = execute_view_fast_dict(
+            src_batch,
+            spec.view_plan,
+            params,
+            device=spec.device,
+            reference=False,
+            keep_unused=getattr(raw, "keep_unused", True),
+        )
     if fast_out is None:
         return None, params
 
@@ -518,7 +666,28 @@ def _try_dataset_site2_batch(
         for k, v in extra_collated.items():
             if k not in fast_out:
                 fast_out[k] = v
+    if spec.backend == "jax":
+        extras_only = {k: v for k, v in fast_out.items() if not _is_jax_value(v)}
+        if extras_only:
+            from ..fast.jax import to_jax_batch
+
+            for k, v in extras_only.items():
+                fast_out[k] = to_jax_batch(v)
+    else:
+        fast_out = _finalize_batch_backend(
+            fast_out, backend="torch", layout=spec.layout, modality=spec.modality, transform=spec.transform
+        )
     return fast_out, params
+
+
+def _is_jax_value(v: Any) -> bool:
+    from ..fast.jax import is_jax_array
+
+    if isinstance(v, Mapping):
+        return all(_is_jax_value(x) for x in v.values())
+    if isinstance(v, (list, tuple)):
+        return all(_is_jax_value(x) for x in v)
+    return is_jax_array(v)
 
 
 def _apply_dataset_transform_with_params(
@@ -565,7 +734,10 @@ def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
         )
     else:
         samples = _apply_dataset_transform(samples, spec.transform, spec.compiled, rng, reference=spec.reference)
-    return collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
+    collated = collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
+    return _finalize_batch_backend(
+        collated, backend=spec.backend, layout=spec.layout, modality=spec.modality, transform=spec.transform
+    )
 
 
 def _detect_ragged_keys(features, columns: Sequence[str] | None) -> tuple[str, ...]:
@@ -602,12 +774,22 @@ class PlanLoader:
         drop_last: bool = False,
         pad_value: float | int = 0,
         device: str = "cpu",
+        backend: Literal["torch", "jax"] = "torch",
+        layout: Literal["NCHW", "NHWC"] | None = None,
         _dataset_spec: _DatasetBatchSpec | None = None,
     ):
         if int(batch_size) <= 0:
             raise ValueError(f"batch_size must be positive, got {batch_size}")
         if _dataset_spec is None and planner is None:
             raise ValueError("PlanLoader requires either a Planner or PlanLoader.from_dataset(...)")
+        if _dataset_spec is not None:
+            backend, layout = _dataset_spec.backend, _dataset_spec.layout  # type: ignore[assignment]
+        self.array_backend, self.layout = resolve_backend_layout(backend, layout)
+        if self.array_backend == "jax":
+            from ..fast.jax import require_jax
+
+            require_jax()
+            pin_memory = False
         self.planner = planner
         self.source = source
         self.batch_size = int(batch_size)
@@ -635,8 +817,9 @@ class PlanLoader:
         )
         self.view_fast: FastSelection | None
         self.branch_view_fast: tuple[tuple[str, FastSelection], ...]
+        view_device = "jax" if self.array_backend == "jax" else self.device
         self.view_fast, self.branch_view_fast, self._view_plan = _select_site2_view(
-            tf_for_view, self.device, self.reference, modality=mod_for_view
+            tf_for_view, view_device, self.reference, modality=mod_for_view
         )
 
     @classmethod
@@ -662,8 +845,20 @@ class PlanLoader:
         reference: bool = False,
         pad_value: float | int = 0,
         index: SamplingIndex | None = None,
+        backend: Literal["torch", "jax"] = "torch",
+        layout: Literal["NCHW", "NHWC"] | None = None,
     ) -> PlanLoader:
-        """Create a unified ``PlanLoader`` over any :class:`StableDataset` through its ``Storage``."""
+        """Create a unified ``PlanLoader`` over any :class:`StableDataset` through its ``Storage``.
+
+        ``backend="jax"`` yields ``jax.Array`` batches (``layout`` defaults to ``"NHWC"``); ``"torch"`` yields
+        ``torch.Tensor`` batches (``layout`` defaults to ``"NCHW"``). ``jax`` is optional: requesting it without
+        ``jax`` installed raises a clear ``ImportError``.
+        """
+        eff_backend, eff_layout = resolve_backend_layout(backend, layout)
+        if eff_backend == "jax":
+            from ..fast.jax import require_jax
+
+            require_jax()
         active_transform = dataset._transform if transforms is None else transforms
         # Prepare a torch-formatted view with transform detached so PlanLoader runs transforms once via slot compiler.
         base_ds = dataset._shallow_copy(_format_type="torch", _transform=None)
@@ -706,7 +901,9 @@ class PlanLoader:
             resolved_sampler.set_epoch(epoch)
         ragged_keys = _detect_ragged_keys(base_ds.features, col_tuple)
         mod_for_view = _infer_loader_modality(None, base_ds, active_transform)
-        _, _, view_plan = _select_site2_view(active_transform, "cpu", bool(reference), modality=mod_for_view)
+        _, _, view_plan = _select_site2_view(
+            active_transform, "jax" if eff_backend == "jax" else "cpu", bool(reference), modality=mod_for_view
+        )
 
         spec = _DatasetBatchSpec(
             dataset=base_ds,
@@ -724,6 +921,9 @@ class PlanLoader:
             pad_value=pad_value,
             device="cpu",
             view_plan=view_plan,
+            backend=eff_backend,
+            layout=eff_layout,
+            modality=mod_for_view,
         )
         return cls(
             None,
@@ -779,6 +979,9 @@ class PlanLoader:
                 pad_value=self._dataset_spec.pad_value,
                 device=self._dataset_spec.device,
                 view_plan=self._dataset_spec.view_plan,
+                backend=self._dataset_spec.backend,
+                layout=self._dataset_spec.layout,
+                modality=self._dataset_spec.modality,
             )
         elif self.planner is not None and isinstance(self.planner.sampler, EpochSampler):
             self.planner.sampler.set_epoch(self.epoch)
@@ -822,6 +1025,8 @@ class PlanLoader:
                 self.drop_last,
                 self.pad_value,
                 self.device,
+                self.array_backend,
+                self.layout,
             )
         kw: dict[str, Any] = {}
         if self.workers > 0:
@@ -829,6 +1034,13 @@ class PlanLoader:
         loader = torch.utils.data.DataLoader(
             data, batch_size=None, num_workers=self.workers, pin_memory=self.pin_memory, **kw
         )
+        if self.array_backend == "jax" and self.workers > 0:
+            # Workers cross IPC as NumPy/torch (never pickling jax.Arrays); re-wrap as jax.Array here.
+            from ..fast.jax import to_jax_batch
+
+            for batch in loader:
+                yield to_jax_batch(batch)
+            return
         yield from loader
 
     def explain(
@@ -878,6 +1090,8 @@ class PlanLoader:
             dct_scale=dct_scale,
             view_fast=self.view_fast,
             branch_view_fast=self.branch_view_fast,
+            array_backend=self.array_backend,
+            layout=self.layout,
         )
 
     def _run_analyze(self, num_batches: int) -> AnalyzeStats:
@@ -941,6 +1155,7 @@ class PlanLoader:
 
                 fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
                 if fast_batch is not None:
+                    _block_jax(fast_batch)
                     t4 = time.perf_counter()
                     t5 = t4
                 else:
@@ -954,7 +1169,16 @@ class PlanLoader:
                         )
                     t4 = time.perf_counter()
 
-                    collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
+                    collated = collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
+                    _block_jax(
+                        _finalize_batch_backend(
+                            collated,
+                            backend=spec.backend,
+                            layout=spec.layout,
+                            modality=spec.modality,
+                            transform=spec.transform,
+                        )
+                    )
                     t5 = time.perf_counter()
 
                 total_samples += len(samples)
@@ -1012,18 +1236,31 @@ class PlanLoader:
                     and self._view_plan is not None
                     and self._view_plan.matched_all
                 ):
-                    fast_res = execute_view_fast_canvas(
-                        canvas,
-                        self._view_plan,
-                        eff_params,
-                        base_boxes=plan.base,
-                        device=self.device,
-                        reference=self.reference,
-                    )
+                    if self.array_backend == "jax":
+                        from ..fast.jax import execute_view_fast_jax_canvas
+
+                        fast_res = execute_view_fast_jax_canvas(
+                            canvas,
+                            self._view_plan,
+                            eff_params,
+                            base_boxes=plan.base,
+                            layout=self.layout,
+                            reference=self.reference,
+                        )
+                    else:
+                        fast_res = execute_view_fast_canvas(
+                            canvas,
+                            self._view_plan,
+                            eff_params,
+                            base_boxes=plan.base,
+                            device=self.device,
+                            reference=self.reference,
+                        )
                 if fast_res is not None:
                     _sync()
+                    _block_jax(fast_res)
                     t4 = time.perf_counter()
-                    _wrap_codec_fast_output(fast_res, plan, b, self.key)
+                    _wrap_codec_fast_output(fast_res, plan, b, self.key, backend=self.array_backend)
                     _sync()
                     t5 = time.perf_counter()
                 else:
@@ -1036,7 +1273,16 @@ class PlanLoader:
                     _sync()
                     t4 = time.perf_counter()
 
-                    _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
+                    collated_c = _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
+                    _block_jax(
+                        _finalize_batch_backend(
+                            collated_c,
+                            backend=self.array_backend,
+                            layout=self.layout,
+                            modality=_infer_loader_modality(planner, None, planner.chain),
+                            transform=planner.chain,
+                        )
+                    )
                     _sync()
                     t5 = time.perf_counter()
 

@@ -1168,8 +1168,13 @@ def select_view_fast(
     if isinstance(raw, Compose) and len(raw.ops) == 0:
         return None, (), None
 
-    plan = match_view_plan(raw, modality=modality)
     norm_dev = normalize_device(device)
+    if norm_dev == "jax":
+        from .jax import match_jax_view_plan
+
+        plan = match_jax_view_plan(raw, modality=modality)
+    else:
+        plan = match_view_plan(raw, modality=modality)
 
     branch_sels: list[tuple[str, FastSelection]] = []
     for b_name, bp, reason in zip(plan.branch_names, plan.branches, plan.fallback_reasons):
