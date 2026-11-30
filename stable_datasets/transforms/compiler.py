@@ -29,9 +29,10 @@ from .combinators import (
     _is_batched_tensor_mapping,
     _shapes_from_batch,
     _shapes_from_sample,
+    _sparse_contrast_mask,
     _stack_batch_outputs,
 )
-from .ops import Op
+from .ops import ColorJitter, Op
 
 
 class _SlotTable:
@@ -211,10 +212,12 @@ def _run_steps(
     """Hot loop: executes compiled steps purely via integer slot indexing (ZERO dict lookups on sample data)."""
     if is_compose:
         param_iter = params
+        ops_list = tuple(s.op for s in steps)
     else:
         param_iter = (params,)
+        ops_list = ()
 
-    for step, p in zip(steps, param_iter):
+    for step_idx, (step, p) in enumerate(zip(steps, param_iter)):
         if isinstance(step, _OpStep):
             op = step.op
             first_val = None
@@ -230,7 +233,19 @@ def _run_steps(
                 in_spatial = (
                     tuple(int(d) for d in val.shape[-nd:]) if (orig is not None and hasattr(val, "shape")) else ()
                 )
-                res = op.apply(val, p, i, origin=orig, interpolation=interps[k])
+                if is_compose and isinstance(op, ColorJitter) and op.contrast_pivot == "view":
+                    cm = _sparse_contrast_mask(
+                        ops_list,
+                        params,
+                        step_idx,
+                        op.targets[k],
+                        (int(val.shape[-2]), int(val.shape[-1])),
+                        device=val.device,
+                        sample_idx=i,
+                    )
+                    res = op.apply(val, p, i, origin=orig, interpolation=interps[k], contrast_mask=cm)
+                else:
+                    res = op.apply(val, p, i, origin=orig, interpolation=interps[k])
                 if first_val is None:
                     first_val = val
                 slots[t_idx] = res
@@ -283,8 +298,9 @@ def _run_steps_batch(
 ) -> None:
     """Vectorized batch hot loop: runs compiled steps on batched CPU/GPU tensors using integer slots only."""
     param_iter = params if is_compose else (params,)
+    ops_list = tuple(s.op for s in steps) if is_compose else ()
 
-    for step, p in zip(steps, param_iter):
+    for step_idx, (step, p) in enumerate(zip(steps, param_iter)):
         if isinstance(step, _OpStep):
             op = step.op
             first_val = None
@@ -295,7 +311,19 @@ def _run_steps_batch(
                 s_idx = in_slots[k]
                 t_idx = out_slots[k]
                 val = slots[s_idx]
-                res = op.apply_batch_tensor(val, p, interpolation=interps[k])
+                if is_compose and isinstance(op, ColorJitter) and op.contrast_pivot == "view":
+                    cm = _sparse_contrast_mask(
+                        ops_list,
+                        params,
+                        step_idx,
+                        op.targets[k],
+                        (int(val.shape[-2]), int(val.shape[-1])),
+                        device=val.device,
+                        sample_idx=None,
+                    )
+                    res = op.apply_batch_tensor(val, p, interpolation=interps[k], contrast_mask=cm)
+                else:
+                    res = op.apply_batch_tensor(val, p, interpolation=interps[k])
                 if first_val is None:
                     first_val = val
                 slots[t_idx] = res
@@ -525,6 +553,18 @@ class CompiledPipeline:
         ]
         return _stack_batch_outputs(items)
 
+    def view_fast_selection(
+        self,
+        device: Any = "cpu",
+        *,
+        modality: str | None = None,
+        reference: bool = False,
+    ):
+        """Statically resolve Site-2 ``FAST`` selection for this compiled pipeline."""
+        from ..fast.views import select_view_fast
+
+        return select_view_fast(self.transform, device=device, modality=modality, reference=reference)
+
     def apply_batch(
         self,
         batch: Mapping[str, Any] | Sequence[Mapping[str, Any]],
@@ -533,10 +573,13 @@ class CompiledPipeline:
         *,
         rng: np.random.Generator | None = None,
         record_params: bool | None = None,
+        reference: bool = False,
+        compile_trailing: bool = False,
     ) -> dict[str, Any]:
         """Apply this compiled pipeline directly to a pre-loaded CPU or GPU tensor batch dict (no disk decode).
 
-        Runs vectorized PyTorch ops through integer slots on the batch's current device, preserving any extra
+        When ``reference=False`` and a Site-2 ``FAST`` entry matches, executes via the fused Site-2 path on the
+        batch's current device; otherwise runs vectorized PyTorch ops through integer slots, preserving any extra
         passthrough keys (e.g. ``reward``, ``label``, ``done``) that are not consumed by the pipeline.
         """
         if (
@@ -552,10 +595,48 @@ class CompiledPipeline:
             shapes = _shapes_from_batch(self.transform, batch)
             params = self.draw(rng, shapes)
 
+        rec = self.record_params if record_params is None else bool(record_params)
+        if not reference and self.transform.sources:
+            from ..fast.views import execute_view_fast_dict, select_view_fast
+            from ._paths import get_path
+
+            first_t = get_path(batch, self.transform.sources[0])
+            if hasattr(first_t, "ndim") and hasattr(first_t, "device"):
+                mod = "video" if first_t.ndim == 5 else ("img2d" if first_t.ndim == 4 else None)
+                if mod is not None:
+                    dev_str = str(first_t.device)
+                    top_sel, branch_sels, view_plan = select_view_fast(
+                        self.transform, device=dev_str, modality=mod, reference=False
+                    )
+                    can_dispatch = (
+                        view_plan is not None
+                        and view_plan.matched_all
+                        and (
+                            (top_sel is not None and top_sel.matched)
+                            or (len(branch_sels) > 0 and all(bs.matched for _, bs in branch_sels))
+                        )
+                    )
+                    if can_dispatch:
+                        fast_out = execute_view_fast_dict(
+                            batch,
+                            view_plan,
+                            params,
+                            device=dev_str,
+                            reference=False,
+                            compile_trailing=compile_trailing,
+                            keep_unused=getattr(self.transform, "keep_unused", True),
+                        )
+                        if fast_out is not None:
+                            if rec:
+                                p_rec = [_extract_params_tree(self.transform, params, i) for i in range(n)]
+                                if isinstance(self.transform, Op):
+                                    p_rec = [[p] for p in p_rec]
+                                fast_out["_params"] = p_rec
+                            return fast_out
+
         slots = self.ingest(batch)
         _run_steps_batch(self.steps, slots, params, n, is_compose=self.root_is_compose)
 
-        rec = self.record_params if record_params is None else bool(record_params)
         if rec:
             p_rec = [_extract_params_tree(self.transform, params, i) for i in range(n)]
             if isinstance(self.transform, Op):

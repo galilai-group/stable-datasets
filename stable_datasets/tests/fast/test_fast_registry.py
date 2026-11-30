@@ -16,6 +16,20 @@ from stable_datasets.fast.registry import (
     register_fast,
     select_fast,
     unregister_fast,
+    view_signature,
+)
+from stable_datasets.fast.views import select_view_fast
+from stable_datasets.transforms import (
+    ColorJitter,
+    Compose,
+    Flip,
+    GaussianBlur,
+    Grayscale,
+    MultiView,
+    Normalize,
+    PatchMask,
+    RandomResizedCrop,
+    Solarize,
 )
 
 
@@ -148,3 +162,90 @@ def test_decode_signature_for_codecs():
     assert decode_signature(RestartJpeg(dct_scale="1/8")) == ("regions", "1/8")
     assert decode_signature(RestartJpeg(dct_scale="auto")) == ("regions", "auto")
     assert decode_signature(Chunks()) == ("regions",)
+
+
+def test_builtin_site2_view_entries_registered_with_exact_keys():
+    expected = [
+        ("img2d", ("img2d.dense_ssl",), False),
+        ("img2d", ("img2d.sparse_patches", "image"), False),
+        ("img2d", ("img2d.sparse_patches", "view"), True),
+        ("img2d", ("img2d.paired_spatial",), False),
+        ("video", ("video.dense_clips",), False),
+        ("video", ("video.sparse_patches", "image"), False),
+        ("video", ("video.sparse_patches", "view"), True),
+    ]
+    for codec, sig, is_approx in expected:
+        cpu_entry = lookup_fast("view", codec, sig, "cpu")
+        gpu_entry = lookup_fast("view", codec, sig, "cuda")
+        assert isinstance(cpu_entry, FastEntry)
+        assert isinstance(gpu_entry, FastEntry)
+        assert cpu_entry.key == ("view", codec, sig, "cpu")
+        assert gpu_entry.key == ("view", codec, sig, "cuda")
+        assert FAST[cpu_entry.key] is cpu_entry
+        assert FAST[gpu_entry.key] is gpu_entry
+        assert cpu_entry.approximate is is_approx
+        assert gpu_entry.approximate is is_approx
+
+
+def test_view_signature_and_select_view_fast_matching():
+    dense_ssl = Compose(
+        Flip(p=0.5),
+        RandomResizedCrop(64),
+        ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8),
+        Grayscale(p=0.2),
+        Solarize(0.5, p=0.2),
+        GaussianBlur(23, p=0.5),
+        Normalize(),
+    )
+    assert view_signature(dense_ssl, modality="img2d") == ("img2d.dense_ssl",)
+    assert view_signature(dense_ssl, modality="video") == ("video.dense_clips",)
+
+    sparse_exact = Compose(
+        RandomResizedCrop(64),
+        ColorJitter(0.4, 0.4, 0.2, 0.0, p=0.8),
+        Normalize(),
+        PatchMask(patch_size=16, keep_ratio=0.25),
+    )
+    assert view_signature(sparse_exact, modality="img2d") == ("img2d.sparse_patches", "image")
+    assert view_signature(sparse_exact, modality="video") == ("video.sparse_patches", "image")
+
+    sparse_c2 = Compose(
+        RandomResizedCrop(64),
+        ColorJitter(0.4, 0.4, 0.2, 0.0, p=0.8, contrast_pivot="view"),
+        Normalize(),
+        PatchMask(patch_size=16, keep_ratio=0.25),
+    )
+    assert view_signature(sparse_c2, modality="img2d") == ("img2d.sparse_patches", "view")
+    assert view_signature(sparse_c2, modality="video") == ("video.sparse_patches", "view")
+
+    paired = Compose(
+        RandomResizedCrop(64, source=["image", "mask"], interpolation={"mask": "nearest"}),
+        Flip(p=0.5, source=["image", "mask"]),
+        ColorJitter(0.4, 0.4, 0.2, 0.0, source="image"),
+        Normalize(source="image"),
+    )
+    assert view_signature(paired, modality="img2d") == ("img2d.paired_spatial",)
+
+    mv = MultiView(
+        {
+            "global": Compose(
+                RandomResizedCrop(64, source="video"),
+                ColorJitter(0.4, 0.4, 0.2, 0.0, contrast_pivot="view", source="video"),
+                Normalize(source="video"),
+                PatchMask(patch_size=16, keep_ratio=0.25, source="video"),
+            ),
+            "local": Compose(RandomResizedCrop(32, source="video"), Flip(source="video"), Normalize(source="video")),
+        }
+    )
+    top_sel, branch_sels, plan = select_view_fast(mv, device="cpu", modality="video", reference=False)
+    assert top_sel is not None
+    assert plan is not None and plan.matched_all
+    assert len(branch_sels) == 2
+    assert all(bsel.matched for _, bsel in branch_sels)
+    assert branch_sels[0][1].signature == ("video.sparse_patches", "view")
+    assert branch_sels[1][1].signature == ("video.dense_clips",)
+
+    # reference=True cleanly bypasses Site-2 FAST
+    top_ref, branch_refs, _ = select_view_fast(mv, device="cpu", modality="video", reference=True)
+    assert top_ref is not None and not top_ref.matched and top_ref.fallback_reason == "reference=True"
+    assert all(not bsel.matched and bsel.fallback_reason == "reference=True" for _, bsel in branch_refs)

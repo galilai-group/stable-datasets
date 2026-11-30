@@ -193,10 +193,11 @@ def test_multiview_2_plus_6_union_decode_deduplicates_mcus():
 
 
 def test_patch_mask_backward_regions_match_levjepa_token_footprints():
+    # C2 view-level contrast pivot enables sparse-only MCU decode pushdown through ColorJitter.
     tf = Compose(
         RandomResizedCrop(224, scale=(0.4, 1.0), source="video"),
         Flip(p=0.5, source="video"),
-        ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, source="video"),
+        ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, contrast_pivot="view", source="video"),
         Normalize(source="video"),
         PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
     )
@@ -205,6 +206,17 @@ def test_patch_mask_backward_regions_match_levjepa_token_footprints():
 
     sparse_regs = tf.regions(params, source="video")
     assert sparse_regs.kind == "sparse_patches"
+
+    # Default contrast_pivot="image" requires full-crop decode for exact full-frame luma mean.
+    tf_exact = Compose(
+        RandomResizedCrop(224, scale=(0.4, 1.0), source="video"),
+        Flip(p=0.5, source="video"),
+        ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, source="video"),
+        Normalize(source="video"),
+        PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
+    )
+    exact_regs = tf_exact.regions(params, source="video")
+    assert exact_regs.kind == "box"
 
     # Expected number of kept patches: round(14 * 14 * 0.25) = 49.
     expected_s = round(14 * 14 * 0.25)

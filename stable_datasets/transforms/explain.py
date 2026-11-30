@@ -83,6 +83,8 @@ class BranchExplain:
     partial_decode: bool
     sparse_patches: bool
     fusion_breaks: tuple[FusionBreak, ...]
+    fast_view_signature: tuple[Any, ...] | None = None
+    contrast_pivot: str | None = None
 
 
 @dataclass(frozen=True)
@@ -243,12 +245,23 @@ def _analyze_branch(name: str, branch: Compose) -> BranchExplain:
                 has_trailing_after_rrc = True
 
     # Determine Site-1 decode pushdown classification.
+    contrast_pivot: str | None = None
+    for op in branch.ops:
+        if isinstance(op, ColorJitter) and op.contrast > 0.0:
+            contrast_pivot = op.contrast_pivot
+            break
+
+    sparse_decode_patches = False
     if has_crop and crop_idx is not None:
         if has_patch_mask and isinstance(branch.ops[crop_idx], (RandomResizedCrop, RandomCrop, CenterCrop)):
             # Verify no non-sparse-preserving blocker sits between crop and PatchMask.
+            # ColorJitter(contrast > 0, contrast_pivot="image") requires the full crop for exact contrast mean.
             sparse_blocked = False
             for op in branch.ops[crop_idx + 1 :]:
                 if isinstance(op, PatchMask):
+                    break
+                if isinstance(op, ColorJitter) and op.contrast > 0.0 and op.contrast_pivot != "view":
+                    sparse_blocked = True
                     break
                 if not isinstance(op, (Flip, ColorJitter, Grayscale, Solarize, Normalize, FittedOp)):
                     sparse_blocked = True
@@ -257,36 +270,41 @@ def _analyze_branch(name: str, branch: Compose) -> BranchExplain:
                 prefix = "Flip -> " if commuted_flip else ""
                 decode_site = f"sparse_patches ({prefix}{crop_name} <- PatchMask)"
                 partial_decode = True
-                sparse_patches = True
+                sparse_decode_patches = True
             else:
-                decode_site = f"partial_crop ({crop_name})"
+                prefix = "Flip -> " if commuted_flip else ""
+                decode_site = f"partial_crop ({prefix}{crop_name})"
                 partial_decode = True
-                sparse_patches = False
+                sparse_decode_patches = False
         elif commuted_flip:
             decode_site = f"partial_crop_commuted (Flip -> {crop_name})"
             partial_decode = True
-            sparse_patches = False
         else:
             decode_site = f"partial_crop ({crop_name})"
             partial_decode = True
-            sparse_patches = False
     elif has_patch_mask and blocked_before_crop is None:
         decode_site = "sparse_patches (PatchMask)"
         partial_decode = True
-        sparse_patches = True
+        sparse_decode_patches = True
     else:
         reason = blocked_before_crop or ("no crop op" if branch.ops else "empty")
         decode_site = f"full_frame ({reason})"
         partial_decode = False
-        sparse_patches = False
 
-    # Determine Site-2 view fusion classification.
-    if has_rrc and sparse_patches:
+    # Determine Site-2 view fusion classification (both high-level label and static FAST signature).
+    is_video = any(s in ("video", "frames", "clip") for s in branch.sources)
+    mod_prefix = "video" if is_video else "img2d"
+    fast_view_sig: tuple[Any, ...] | None = None
+    if has_rrc and has_patch_mask:
         view_site = "view_patches" if not has_trailing_after_rrc else "view_patches + trailing"
+        piv = "view" if contrast_pivot == "view" else "image"
+        fast_view_sig = (f"{mod_prefix}.sparse_patches", piv)
     elif has_paired and has_crop:
         view_site = "paired_spatial"
+        fast_view_sig = ("img2d.paired_spatial",)
     elif has_rrc and (has_view_ops or not has_trailing_after_rrc):
         view_site = "view_frames" if not has_trailing_after_rrc else "view_frames + trailing"
+        fast_view_sig = ("video.dense_clips",) if is_video else ("img2d.dense_ssl",)
     else:
         view_site = "reference"
 
@@ -296,8 +314,10 @@ def _analyze_branch(name: str, branch: Compose) -> BranchExplain:
         decode_site=decode_site,
         view_site=view_site,
         partial_decode=partial_decode,
-        sparse_patches=sparse_patches,
+        sparse_patches=sparse_decode_patches,
         fusion_breaks=tuple(breaks),
+        fast_view_signature=fast_view_sig,
+        contrast_pivot=contrast_pivot,
     )
 
 

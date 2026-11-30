@@ -88,9 +88,10 @@ def ensure_builtin_fast_paths() -> None:
     if _BUILTINS_LOADED:
         return
     _BUILTINS_LOADED = True
-    from . import gpu_jpeg
+    from . import gpu_jpeg, views
 
     gpu_jpeg.register_jpeg_fast_paths()
+    views.register_view_fast_paths()
 
 
 def normalize_device(device: Any) -> str:
@@ -287,3 +288,13 @@ def decode_signature(codec: Any) -> tuple[Any, ...]:
     if hasattr(codec, "decode_signature") and callable(codec.decode_signature):
         return _normalize_signature(codec.decode_signature())
     return ("regions",)
+
+
+def view_signature(transform: Any, *, modality: str | None = None) -> tuple[Any, ...]:
+    """Compute the exact Site-2 ``"view"`` signature tuple for a v2 transform pipeline."""
+    from .views import match_view_plan
+
+    plan = match_view_plan(transform, modality=modality)
+    if plan is None or plan.signature is None:
+        return ("unmatched",)
+    return _normalize_signature(plan.signature)

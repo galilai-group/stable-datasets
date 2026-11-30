@@ -357,6 +357,43 @@ def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
     return t.permute(2, 0, 1) if planner.codec.channels_last else t[None]
 
 
+def decode_plan_canvas(
+    plan: Plan,
+    planner: Planner,
+    buf: np.ndarray,
+    piece_start: np.ndarray,
+    *,
+    decode_fast: Any = None,
+    device: str = "cpu",
+) -> tuple[Any | None, list | None, Any, np.ndarray, np.ndarray]:
+    """Decode ``plan`` preserving a Site-1 ``DecodedCanvas`` when matched (avoiding per-sample slicing for Site-2).
+
+    Returns ``(canvas_or_none, decoded_list_or_none, effective_params, effective_origins, dct_scales)``.
+    """
+    n = len(plan)
+    if decode_fast is not None and decode_fast.entry is not None:
+        canvas = decode_fast.entry.fn(plan, planner, buf, piece_start, device=device)
+        dct_scales = canvas.dct_scales
+        eff_origin = canvas.scaled_origin_in_base(plan.base)
+        eff_params = rescale_params_for_dct(planner.chain, plan.params, dct_scales, canvas.full_shapes, plan.base)
+        return canvas, None, eff_params, eff_origin, dct_scales
+
+    decoded = [decode_sample(plan, planner, buf, piece_start, i) for i in range(n)]
+    codec_denom = getattr(planner.codec, "dct_denom", None)
+    if codec_denom is not None and int(codec_denom) > 1:
+        d = int(codec_denom)
+        dct_scales = np.full(n, d, dtype=np.int32)
+        full = planner.codec.shapes(planner.records.meta, plan.record)
+        nd = plan.base.shape[1] // 2
+        box_lo_s = np.maximum(plan.boxes[:, :nd], 0) // d
+        base_lo_s = np.maximum(plan.base[:, :nd], 0) // d
+        eff_origin = box_lo_s - base_lo_s
+        eff_params = rescale_params_for_dct(planner.chain, plan.params, dct_scales, full, plan.base)
+        return None, decoded, eff_params, eff_origin, dct_scales
+
+    return None, decoded, plan.params, plan.origin, np.ones(n, dtype=np.int32)
+
+
 def decode_plan_batch(
     plan: Plan,
     planner: Planner,
@@ -370,29 +407,13 @@ def decode_plan_batch(
 
     Returns ``(decoded_tensors, effective_params, effective_origins, dct_scales)``.
     """
-    n = len(plan)
-    if decode_fast is not None and decode_fast.entry is not None:
-        canvas = decode_fast.entry.fn(plan, planner, buf, piece_start, device=device)
-        decoded = [canvas.slice_sample(i) for i in range(n)]
-        dct_scales = canvas.dct_scales
-        eff_origin = canvas.scaled_origin_in_base(plan.base)
-        eff_params = rescale_params_for_dct(planner.chain, plan.params, dct_scales, canvas.full_shapes, plan.base)
-        return decoded, eff_params, eff_origin, dct_scales
-
-    decoded = [decode_sample(plan, planner, buf, piece_start, i) for i in range(n)]
-    codec_denom = getattr(planner.codec, "dct_denom", None)
-    if codec_denom is not None and int(codec_denom) > 1:
-        d = int(codec_denom)
-        dct_scales = np.full(n, d, dtype=np.int32)
-        full = planner.codec.shapes(planner.records.meta, plan.record)
-        nd = plan.base.shape[1] // 2
-        box_lo_s = np.maximum(plan.boxes[:, :nd], 0) // d
-        base_lo_s = np.maximum(plan.base[:, :nd], 0) // d
-        eff_origin = box_lo_s - base_lo_s
-        eff_params = rescale_params_for_dct(planner.chain, plan.params, dct_scales, full, plan.base)
-        return decoded, eff_params, eff_origin, dct_scales
-
-    return decoded, plan.params, plan.origin, np.ones(n, dtype=np.int32)
+    canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
+        plan, planner, buf, piece_start, decode_fast=decode_fast, device=device
+    )
+    if canvas is not None:
+        decoded = [canvas.slice_sample(i) for i in range(len(plan))]
+    assert decoded is not None
+    return decoded, eff_params, eff_origin, dct_scales
 
 
 def fetch_and_decode(plan: Plan, planner: Planner, source, *, decode_fast: Any = None, device: str = "cpu") -> list:

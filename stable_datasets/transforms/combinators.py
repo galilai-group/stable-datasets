@@ -8,8 +8,84 @@ from typing import Any
 import numpy as np
 
 from ._paths import extract_sample_params, get_path, has_path, set_path, spatial_shape_of
-from .ops import Op, _UnmarkedCallable
+from .ops import ColorJitter, Flip, Op, PatchMask, _UnmarkedCallable
 from .regions import Regions
+
+
+def _sparse_contrast_mask(
+    ops: Sequence[Any],
+    params: Sequence[Any],
+    op_idx: int,
+    stream_key: str | None,
+    spatial_hw: tuple[int, int],
+    *,
+    device: Any,
+    sample_idx: int | None = None,
+):
+    """Build a boolean pixel mask of downstream kept ``PatchMask`` patches for ``ColorJitter(contrast_pivot='view')``."""
+    op = ops[op_idx]
+    if not isinstance(op, ColorJitter) or op.contrast == 0.0 or op.contrast_pivot != "view":
+        return None
+    cur_key = stream_key
+    flips_after: list[tuple[Flip, dict[str, Any]]] = []
+    pm_op: PatchMask | None = None
+    pm_params: dict[str, Any] | None = None
+    for j in range(op_idx + 1, len(ops)):
+        nxt = ops[j]
+        if cur_key is not None and hasattr(nxt, "sources") and cur_key not in nxt.sources:
+            continue
+        if isinstance(nxt, PatchMask):
+            pm_op = nxt
+            pm_params = params[j]
+            break
+        if isinstance(nxt, Flip):
+            flips_after.append((nxt, params[j]))
+            if cur_key is not None:
+                k_pos = nxt.sources.index(cur_key)
+                cur_key = nxt.targets[k_pos]
+            continue
+        if getattr(nxt, "pointwise", False):
+            if cur_key is not None and hasattr(nxt, "targets"):
+                k_pos = nxt.sources.index(cur_key)
+                cur_key = nxt.targets[k_pos]
+            continue
+        return None
+    if pm_op is None or pm_params is None:
+        return None
+
+    import torch
+
+    h, w = int(spatial_hw[0]), int(spatial_hw[1])
+    ph, pw = pm_op._patch_hw()
+    if h % ph != 0 or w % pw != 0:
+        return None
+    gh, gw = h // ph, w // pw
+    patch_idx = pm_params["patch_idx"]
+    if sample_idx is not None:
+        idx_t = torch.as_tensor(patch_idx[sample_idx], dtype=torch.long, device=device)
+        grid = torch.zeros(gh * gw, dtype=torch.bool, device=device)
+        grid[idx_t] = True
+        mask = grid.view(gh, 1, gw, 1).expand(gh, ph, gw, pw).reshape(h, w)
+        for fl, fp in reversed(flips_after):
+            if fp["flip"][sample_idx]:
+                mask = mask.flip(fl.axis % 2)
+        return mask
+
+    b = len(patch_idx)
+    idx_t = torch.as_tensor(patch_idx, dtype=torch.long, device=device)
+    grid = torch.zeros((b, gh * gw), dtype=torch.bool, device=device)
+    grid.scatter_(1, idx_t, True)
+    mask = grid.view(b, gh, 1, gw, 1).expand(b, gh, ph, gw, pw).reshape(b, 1, h, w)
+    for fl, fp in reversed(flips_after):
+        flips = fp["flip"]
+        if np.any(flips):
+            ax = -1 if (fl.axis % 2) == 1 else -2
+            if np.all(flips):
+                mask = mask.flip(ax)
+            else:
+                m_f = torch.as_tensor(flips, dtype=torch.bool, device=device).view(b, 1, 1, 1)
+                mask = torch.where(m_f, mask.flip(ax), mask)
+    return mask
 
 
 def _coerce_op(op: Any) -> Any:
@@ -433,10 +509,21 @@ class Compose:
         cur_origin = None if origin is None else np.asarray(origin, dtype=np.int64)
         if cur_origin is not None and np.any(cur_origin != 0) and not self.can_accept_region():
             raise ValueError("this chain reads the whole input, so it cannot start from a region")
-        for op, p in zip(self.ops, params):
+        for op_idx, (op, p) in enumerate(zip(self.ops, params)):
             nd = p["_in"].shape[1] if isinstance(p, dict) and "_in" in p else getattr(op, "ndim", 2)
             in_spatial = tuple(int(s) for s in x.shape[-nd:]) if hasattr(x, "shape") else ()
-            x = op.apply(x, p, i, origin=cur_origin)
+            if (
+                isinstance(op, ColorJitter)
+                and op.contrast_pivot == "view"
+                and hasattr(x, "device")
+                and len(in_spatial) == 2
+            ):
+                cmask = _sparse_contrast_mask(
+                    self.ops, params, op_idx, None, in_spatial, device=x.device, sample_idx=i
+                )
+                x = op.apply(x, p, i, origin=cur_origin, contrast_mask=cmask)
+            else:
+                x = op.apply(x, p, i, origin=cur_origin)
             cur_origin = op.out_origin(p, i, cur_origin, in_spatial) if cur_origin is not None else None
         return x
 
@@ -457,7 +544,7 @@ class Compose:
             elif self.sources:
                 origins[self.sources[0]] = np.asarray(origin, dtype=np.int64)
 
-        for op, p in zip(self.ops, params):
+        for op_idx, (op, p) in enumerate(zip(self.ops, params)):
             if isinstance(op, (Compose, MultiView, RandomApply, RandomChoice)):
                 op_orig = origins.get(op.sources[0]) if op.sources else None
                 in_spatial: tuple[int, ...] = ()
@@ -481,7 +568,18 @@ class Compose:
                     orig = origins.get(src)
                     in_spatial = tuple(int(s) for s in val.shape[-nd:]) if hasattr(val, "shape") else ()
                     interp = op.interpolation_for(src, idx)
-                    res = op.apply(val, p, i, origin=orig, key=src, interpolation=interp)
+                    if (
+                        isinstance(op, ColorJitter)
+                        and op.contrast_pivot == "view"
+                        and hasattr(val, "device")
+                        and len(in_spatial) == 2
+                    ):
+                        cmask = _sparse_contrast_mask(
+                            self.ops, params, op_idx, tgt, in_spatial, device=val.device, sample_idx=i
+                        )
+                        res = op.apply(val, p, i, origin=orig, key=src, interpolation=interp, contrast_mask=cmask)
+                    else:
+                        res = op.apply(val, p, i, origin=orig, key=src, interpolation=interp)
                     if first_val is None:
                         first_val = val
                     out = set_path(out, tgt, res)
@@ -558,8 +656,13 @@ class Compose:
 
         if origins is None and hasattr(xs, "shape") and hasattr(xs, "device"):
             cur = xs
-            for op, p in zip(self.ops, params):
-                if isinstance(op, Op):
+            for op_idx, (op, p) in enumerate(zip(self.ops, params)):
+                if isinstance(op, ColorJitter) and op.contrast_pivot == "view" and len(cur.shape) >= 4:
+                    cmask = _sparse_contrast_mask(
+                        self.ops, params, op_idx, None, (int(cur.shape[-2]), int(cur.shape[-1])), device=cur.device
+                    )
+                    cur = op.apply_batch_tensor(cur, p, contrast_mask=cmask)
+                elif isinstance(op, Op):
                     cur = op.apply_batch_tensor(cur, p)
                 else:
                     cur = op.apply_batch(cur, p)
@@ -580,7 +683,7 @@ class Compose:
         record_params: bool = False,
     ) -> dict[str, Any]:
         out = dict(batch)
-        for op, p in zip(self.ops, params):
+        for op_idx, (op, p) in enumerate(zip(self.ops, params)):
             if isinstance(op, (Compose, MultiView, RandomApply, RandomChoice)):
                 out = op.apply_batch(out, p, record_params=False)
             else:
@@ -588,7 +691,19 @@ class Compose:
                 for idx, (src, tgt) in enumerate(zip(op.sources, op.targets)):
                     val = get_path(out, src)
                     interp = op.interpolation_for(src, idx)
-                    res = op.apply_batch_tensor(val, p, key=src, interpolation=interp)
+                    if (
+                        isinstance(op, ColorJitter)
+                        and op.contrast_pivot == "view"
+                        and hasattr(val, "device")
+                        and hasattr(val, "shape")
+                        and len(val.shape) >= 4
+                    ):
+                        cmask = _sparse_contrast_mask(
+                            self.ops, params, op_idx, tgt, (int(val.shape[-2]), int(val.shape[-1])), device=val.device
+                        )
+                        res = op.apply_batch_tensor(val, p, key=src, interpolation=interp, contrast_mask=cmask)
+                    else:
+                        res = op.apply_batch_tensor(val, p, key=src, interpolation=interp)
                     if first_val is None:
                         first_val = val
                     out = set_path(out, tgt, res)

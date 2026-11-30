@@ -1,6 +1,7 @@
 """Fast GPU/Triton decode, fused view kernels, and two-site ``FAST`` registry."""
 
 from . import gpu_jpeg as _gpu_jpeg  # noqa: F401  (registers built-in Site-1 JPEG fast paths)
+from . import views as _views  # noqa: F401  (registers built-in Site-2 view fast paths)
 from .gpu_jpeg import DecodedCanvas, decode_canvas, decode_canvas_np, pixels_scaled_into, pixels_scaled_np
 from .registry import (
     FAST,
@@ -18,8 +19,23 @@ from .registry import (
     register_fast,
     select_fast,
     unregister_fast,
+    view_signature,
 )
-from .views import MEAN, STD, Views, draw_views, view_frames, view_patches
+from .trailing import TrailingCompiled, compile_trailing_op, run_trailing_ops
+from .views import (
+    MEAN,
+    STD,
+    BranchViewPlan,
+    PipelineViewPlan,
+    Views,
+    draw_views,
+    execute_view_fast_canvas,
+    execute_view_fast_dict,
+    match_view_plan,
+    select_view_fast,
+    view_frames,
+    view_patches,
+)
 
 
 __all__ = [
@@ -27,26 +43,36 @@ __all__ = [
     "MEAN",
     "SITES",
     "STD",
+    "BranchViewPlan",
     "DecodedCanvas",
     "FastEntry",
     "FastKey",
     "FastSelection",
     "FastStage",
+    "PipelineViewPlan",
+    "TrailingCompiled",
     "Views",
+    "compile_trailing_op",
     "cuda_triton_available",
     "decode_canvas",
     "decode_canvas_np",
     "decode_signature",
     "draw_views",
     "ensure_builtin_fast_paths",
+    "execute_view_fast_canvas",
+    "execute_view_fast_dict",
     "list_fast",
     "lookup_fast",
+    "match_view_plan",
     "normalize_device",
     "pixels_scaled_into",
     "pixels_scaled_np",
     "register_fast",
+    "run_trailing_ops",
     "select_fast",
+    "select_view_fast",
     "unregister_fast",
     "view_frames",
     "view_patches",
+    "view_signature",
 ]

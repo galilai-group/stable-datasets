@@ -25,13 +25,14 @@ from typing import Any
 import numpy as np
 
 from ..fast.registry import FastSelection, decode_signature, normalize_device, select_fast
+from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._paths import get_path, has_path, spatial_shape_of
 from ..transforms.compiler import CompiledPipeline, compile_pipeline
 from ..transforms.explain import ExplainReport
 from ..transforms.explain import explain as explain_transform
 from .collate import collate_samples, collate_values
-from .plan import Plan, Planner, _chain_apply, decode_plan_batch, fetch, fetch_and_decode
+from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch
 from .sampling import EpochSampler, Sampler, SamplingIndex, coerce_sampler
 
 
@@ -61,6 +62,45 @@ def _select_site1_decode(planner: Planner | None, device: str, reference: bool) 
     )
 
 
+def _infer_loader_modality(planner: Planner | None, dataset: Any, transform: Any) -> str | None:
+    if planner is not None:
+        cname = str(getattr(planner.codec, "name", "")).lower()
+        if "jpeg" in cname or "image" in cname or "png" in cname:
+            return "img2d"
+        if "mp4" in cname or "video" in cname or "h264" in cname or "hevc" in cname:
+            return "video"
+        return None
+    if dataset is not None and transform is not None and hasattr(dataset, "features"):
+        from ..features.image import Image
+        from ..features.video import Video
+
+        raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
+        sources = getattr(raw, "sources", ())
+        for src in sources:
+            root = src.split(".", 1)[0]
+            feat = dataset.features.get(root)
+            if isinstance(feat, Video):
+                return "video"
+            if isinstance(feat, Image):
+                return "img2d"
+    return None
+
+
+def _select_site2_view(
+    transform: Any,
+    device: str,
+    reference: bool,
+    *,
+    modality: str | None = None,
+) -> tuple[FastSelection | None, tuple[tuple[str, FastSelection], ...], Any]:
+    if transform is None or not isinstance(transform, _V2_TRANSFORM_TYPES):
+        return None, (), None
+    raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
+    if isinstance(raw, Compose) and len(raw) == 0:
+        return None, (), None
+    return select_view_fast(raw, device=device, modality=modality, reference=reference)
+
+
 @dataclass(frozen=True)
 class AnalyzeStats:
     """Live runtime profiling metrics collected by ``PlanLoader.explain(analyze=True)``."""
@@ -80,6 +120,7 @@ class AnalyzeStats:
     total_ms: float
     effective_dct_scale: str | None = None
     fast_decode_name: str | None = None
+    fast_view_name: str | None = None
 
     @property
     def byte_ratio(self) -> float:
@@ -121,6 +162,8 @@ class LoaderExplainReport:
     device: str = "cpu"
     decode_fast: FastSelection | None = None
     dct_scale: str | None = None
+    view_fast: FastSelection | None = None
+    branch_view_fast: tuple[tuple[str, FastSelection], ...] = ()
 
     def __str__(self) -> str:
         lines = [
@@ -130,6 +173,11 @@ class LoaderExplainReport:
         ]
         if self.decode_fast is not None:
             lines.append(f"  site-1 decode: {self.decode_fast.summary()}")
+        if self.view_fast is not None:
+            lines.append(f"  site-2 view: {self.view_fast.summary()}")
+        if len(self.branch_view_fast) > 1:
+            for b_name, b_sel in self.branch_view_fast:
+                lines.append(f"  site-2 view[{b_name}]: {b_sel.summary()}")
         if self.transform_report is not None:
             for line in str(self.transform_report).splitlines():
                 lines.append(f"  {line}")
@@ -201,6 +249,20 @@ def _collate_codec_outputs(xs: list[Any], plan: Plan, b: int, key: str, pad_valu
     return out
 
 
+def _wrap_codec_fast_output(fast_res: Any, plan: Plan, b: int, key: str) -> dict[str, Any]:
+    import torch
+
+    if isinstance(fast_res, Mapping):
+        out: dict[str, Any] = dict(fast_res)
+    else:
+        out = {key: fast_res}
+    out["record"] = torch.from_numpy(plan.record.copy())
+    out["batch"] = b
+    if plan.label is not None and "label" not in out:
+        out["label"] = torch.as_tensor(np.asarray(plan.label))
+    return out
+
+
 def build_batch(
     planner: Planner,
     source,
@@ -215,6 +277,8 @@ def build_batch(
     pad_value: float | int = 0,
     device: str = "cpu",
     decode_fast: FastSelection | None = None,
+    view_fast: FastSelection | None = None,
+    view_plan: Any = None,
 ) -> dict:
     """Build batch ``b`` from a codec ``Planner`` and ``ByteSource``."""
     plan, _ = _plan_for_batch(
@@ -227,7 +291,31 @@ def build_batch(
         drop_last=drop_last,
     )
     sel = decode_fast if decode_fast is not None else _select_site1_decode(planner, device, reference)
-    xs = fetch_and_decode(plan, planner, source, decode_fast=sel, device=device)
+    if view_plan is None and not reference and planner.chain is not None:
+        mod = _infer_loader_modality(planner, None, planner.chain)
+        view_fast, _, view_plan = _select_site2_view(planner.chain, device, reference, modality=mod)
+
+    buf, piece_start = fetch(plan, source)
+    canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
+        plan, planner, buf, piece_start, decode_fast=sel, device=device
+    )
+
+    if canvas is not None and not reference and view_plan is not None and view_plan.matched_all:
+        fast_res = execute_view_fast_canvas(
+            canvas,
+            view_plan,
+            eff_params,
+            base_boxes=plan.base,
+            device=device,
+            reference=reference,
+        )
+        if fast_res is not None:
+            return _wrap_codec_fast_output(fast_res, plan, b, key)
+
+    if decoded is None:
+        assert canvas is not None
+        decoded = [canvas.slice_sample(i) for i in range(len(plan))]
+    xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
     return _collate_codec_outputs(xs, plan, b, key, pad_value=pad_value)
 
 
@@ -344,10 +432,113 @@ class _DatasetBatchSpec:
     reference: bool
     drop_last: bool
     pad_value: float | int = 0
+    device: str = "cpu"
+    view_plan: Any = None
+
+
+def _try_dataset_site2_batch(
+    samples: list[dict[str, Any]],
+    spec: _DatasetBatchSpec,
+    rng: np.random.Generator,
+) -> tuple[dict[str, Any] | None, Any | None]:
+    """Fast Site-2 batch path for storage-backed datasets when all source tensors in the batch have uniform shapes.
+
+    Returns ``(batch_or_none, drawn_params_or_none)`` so a fallback never double-consumes ``rng``.
+    """
+    import torch
+
+    if (
+        spec.reference
+        or not samples
+        or spec.view_plan is None
+        or not spec.view_plan.matched_all
+        or spec.transform is None
+    ):
+        return None, None
+    raw = spec.transform.transform if isinstance(spec.transform, CompiledPipeline) else spec.transform
+    if getattr(raw, "record_params", False):
+        return None, None
+    sources = tuple(getattr(raw, "sources", ()))
+    if not sources:
+        return None, None
+
+    # Verify all source values across the batch are uniform-shape torch Tensors
+    stacked_src: dict[str, torch.Tensor] = {}
+    for src in sources:
+        vals = [get_path(s, src) for s in samples]
+        first = vals[0]
+        if not isinstance(first, torch.Tensor) or first.ndim not in (3, 4):
+            if not (
+                isinstance(first, torch.Tensor)
+                and first.ndim == 2
+                and spec.view_plan.signature == ("img2d.paired_spatial",)
+            ):
+                return None, None
+        shape0 = first.shape
+        dtype0 = first.dtype
+        if not all(isinstance(v, torch.Tensor) and v.shape == shape0 and v.dtype == dtype0 for v in vals[1:]):
+            return None, None
+        stacked_src[src] = torch.stack(vals, dim=0)
+
+    shapes = _shapes_for_samples(spec.transform, samples)
+    params = spec.compiled.draw(rng, shapes) if spec.compiled is not None else _draw_v2_params(raw, rng, shapes)
+
+    from ..transforms._paths import set_path
+
+    src_batch: dict[str, Any] = {}
+    for src, tensor in stacked_src.items():
+        src_batch = set_path(src_batch, src, tensor)
+
+    fast_out = execute_view_fast_dict(
+        src_batch,
+        spec.view_plan,
+        params,
+        device=spec.device,
+        reference=False,
+        keep_unused=getattr(raw, "keep_unused", True),
+    )
+    if fast_out is None:
+        return None, params
+
+    # Collate non-consumed passthrough columns (labels, metadata, ragged audio/series, etc.)
+    keep_unused = getattr(raw, "keep_unused", True)
+    consumed_roots = {s.split(".", 1)[0] for s in sources}
+    is_mv = isinstance(raw, MultiView) or (
+        isinstance(raw, Compose) and any(isinstance(sub, MultiView) for sub in raw.ops)
+    )
+    extra_keys = [
+        k
+        for k in samples[0].keys()
+        if k not in fast_out and k != "_params" and not (is_mv and k in consumed_roots) and keep_unused
+    ]
+    if extra_keys:
+        extra_samples = [{k: s[k] for k in extra_keys} for s in samples]
+        extra_ragged = tuple(k for k in spec.ragged_keys if k in extra_keys)
+        extra_collated = collate_samples(extra_samples, ragged_keys=extra_ragged, pad_value=spec.pad_value)
+        for k, v in extra_collated.items():
+            if k not in fast_out:
+                fast_out[k] = v
+    return fast_out, params
+
+
+def _apply_dataset_transform_with_params(
+    samples: list[dict[str, Any]],
+    transform: Any,
+    compiled: CompiledPipeline | None,
+    params: Any,
+    *,
+    reference: bool,
+) -> list[dict[str, Any]]:
+    if not reference and compiled is not None:
+        return [compiled.execute_sample(samples[i], params, i) for i in range(len(samples))]
+    raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
+    if isinstance(raw, Op):
+        return [raw.apply_sample(samples[i], params, i) for i in range(len(samples))]
+    return [raw.apply(samples[i], params, i) for i in range(len(samples))]
 
 
 def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
-    """Build batch ``b`` from a dataset via its ``Storage`` read layer, slot compiler, and ragged collator."""
+    """Build batch ``b`` from a dataset via its ``Storage`` read layer, slot compiler, Site-2 FAST, and collator."""
     ds = spec.dataset
     sampler = spec.sampler
     if isinstance(sampler, EpochSampler):
@@ -365,7 +556,15 @@ def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
 
     raw_cols = ds.storage.read_rows(ds, physical)
     samples = ds.storage.format_columns(ds, raw_cols, logical_indices, columns=spec.columns)
-    samples = _apply_dataset_transform(samples, spec.transform, spec.compiled, rng, reference=spec.reference)
+    fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
+    if fast_batch is not None:
+        return fast_batch
+    if pre_params is not None:
+        samples = _apply_dataset_transform_with_params(
+            samples, spec.transform, spec.compiled, pre_params, reference=spec.reference
+        )
+    else:
+        samples = _apply_dataset_transform(samples, spec.transform, spec.compiled, rng, reference=spec.reference)
     return collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
 
 
@@ -426,6 +625,19 @@ class PlanLoader:
         self.device = str(device)
         self._dataset_spec = _dataset_spec
         self.decode_fast: FastSelection | None = _select_site1_decode(self.planner, self.device, self.reference)
+        tf_for_view = (
+            _dataset_spec.transform if _dataset_spec is not None else (None if planner is None else planner.chain)
+        )
+        mod_for_view = _infer_loader_modality(
+            self.planner,
+            None if _dataset_spec is None else _dataset_spec.dataset,
+            tf_for_view,
+        )
+        self.view_fast: FastSelection | None
+        self.branch_view_fast: tuple[tuple[str, FastSelection], ...]
+        self.view_fast, self.branch_view_fast, self._view_plan = _select_site2_view(
+            tf_for_view, self.device, self.reference, modality=mod_for_view
+        )
 
     @classmethod
     def from_dataset(
@@ -493,6 +705,8 @@ class PlanLoader:
         if isinstance(resolved_sampler, EpochSampler):
             resolved_sampler.set_epoch(epoch)
         ragged_keys = _detect_ragged_keys(base_ds.features, col_tuple)
+        mod_for_view = _infer_loader_modality(None, base_ds, active_transform)
+        _, _, view_plan = _select_site2_view(active_transform, "cpu", bool(reference), modality=mod_for_view)
 
         spec = _DatasetBatchSpec(
             dataset=base_ds,
@@ -508,6 +722,8 @@ class PlanLoader:
             reference=bool(reference),
             drop_last=bool(drop_last),
             pad_value=pad_value,
+            device="cpu",
+            view_plan=view_plan,
         )
         return cls(
             None,
@@ -561,6 +777,8 @@ class PlanLoader:
                 reference=self._dataset_spec.reference,
                 drop_last=self._dataset_spec.drop_last,
                 pad_value=self._dataset_spec.pad_value,
+                device=self._dataset_spec.device,
+                view_plan=self._dataset_spec.view_plan,
             )
         elif self.planner is not None and isinstance(self.planner.sampler, EpochSampler):
             self.planner.sampler.set_epoch(self.epoch)
@@ -658,6 +876,8 @@ class PlanLoader:
             device=self.device,
             decode_fast=self.decode_fast,
             dct_scale=dct_scale,
+            view_fast=self.view_fast,
+            branch_view_fast=self.branch_view_fast,
         )
 
     def _run_analyze(self, num_batches: int) -> AnalyzeStats:
@@ -719,13 +939,23 @@ class PlanLoader:
                 samples = ds.storage.format_columns(ds, raw_cols, logical_indices, columns=spec.columns)
                 t3 = time.perf_counter()
 
-                samples = _apply_dataset_transform(
-                    samples, spec.transform, spec.compiled, rng, reference=spec.reference
-                )
-                t4 = time.perf_counter()
+                fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
+                if fast_batch is not None:
+                    t4 = time.perf_counter()
+                    t5 = t4
+                else:
+                    if pre_params is not None:
+                        samples = _apply_dataset_transform_with_params(
+                            samples, spec.transform, spec.compiled, pre_params, reference=spec.reference
+                        )
+                    else:
+                        samples = _apply_dataset_transform(
+                            samples, spec.transform, spec.compiled, rng, reference=spec.reference
+                        )
+                    t4 = time.perf_counter()
 
-                collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
-                t5 = time.perf_counter()
+                    collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
+                    t5 = time.perf_counter()
 
                 total_samples += len(samples)
                 plan_s += t1 - t0
@@ -767,7 +997,7 @@ class PlanLoader:
                     total_units += u1 - u0
                     full_record_bytes += int(h_sz) + int(rec.ragged[u0:u1].sum())
 
-                decoded, eff_params, eff_origin, dct_scales = decode_plan_batch(
+                canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
                     plan, planner, buf, piece_start, decode_fast=self.decode_fast, device=self.device
                 )
                 _sync()
@@ -775,13 +1005,40 @@ class PlanLoader:
                 if has_dct and len(dct_scales) > 0:
                     observed_dct_scales.update(int(d) for d in np.unique(dct_scales))
 
-                xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
-                _sync()
-                t4 = time.perf_counter()
+                fast_res = None
+                if (
+                    canvas is not None
+                    and not self.reference
+                    and self._view_plan is not None
+                    and self._view_plan.matched_all
+                ):
+                    fast_res = execute_view_fast_canvas(
+                        canvas,
+                        self._view_plan,
+                        eff_params,
+                        base_boxes=plan.base,
+                        device=self.device,
+                        reference=self.reference,
+                    )
+                if fast_res is not None:
+                    _sync()
+                    t4 = time.perf_counter()
+                    _wrap_codec_fast_output(fast_res, plan, b, self.key)
+                    _sync()
+                    t5 = time.perf_counter()
+                else:
+                    if decoded is None:
+                        assert canvas is not None
+                        decoded = [canvas.slice_sample(i) for i in range(len(plan))]
+                    xs = [
+                        _chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))
+                    ]
+                    _sync()
+                    t4 = time.perf_counter()
 
-                _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
-                _sync()
-                t5 = time.perf_counter()
+                    _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
+                    _sync()
+                    t5 = time.perf_counter()
 
                 total_samples += len(plan)
                 plan_s += t1 - t0
@@ -807,4 +1064,5 @@ class PlanLoader:
             total_ms=total_s * 1000.0,
             effective_dct_scale=_format_dct_scales(observed_dct_scales),
             fast_decode_name=None if self.decode_fast is None else self.decode_fast.name,
+            fast_view_name=None if self.view_fast is None else self.view_fast.name,
         )

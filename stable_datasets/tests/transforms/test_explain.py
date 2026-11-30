@@ -50,13 +50,13 @@ def test_explain_clean_pipelines_emit_no_warnings():
     assert rep_c.partial_decode is True
     assert "Flip -> RandomResizedCrop" in rep_c.branches[0].decode_site
 
-    # 3. Sparse PatchMask LeVJEPA MultiView
+    # 3. Sparse PatchMask LeVJEPA MultiView (C2 view-level contrast pivot enables sparse-only decode)
     levjepa = T.MultiView(
         {
             "global": T.Compose(
                 T.RandomResizedCrop(224, scale=(0.4, 1.0), source="video"),
                 T.Flip(p=0.5, source="video"),
-                T.ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, source="video"),
+                T.ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, contrast_pivot="view", source="video"),
                 T.Normalize(source="video"),
                 T.PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
             ),
@@ -75,9 +75,27 @@ def test_explain_clean_pipelines_emit_no_warnings():
     assert rep_lj.sparse_patches is True
     assert rep_lj.branches[0].sparse_patches is True
     assert rep_lj.branches[0].view_site == "view_patches"
+    assert rep_lj.branches[0].contrast_pivot == "view"
+    assert rep_lj.branches[0].fast_view_signature == ("video.sparse_patches", "view")
     assert rep_lj.branches[1].sparse_patches is False
     assert rep_lj.branches[1].view_site == "view_frames"
+    assert rep_lj.branches[1].fast_view_signature == ("video.dense_clips",)
     assert rep_lj.slot_count >= 4
+
+    # Default ColorJitter (contrast_pivot="image") keeps exact full-crop decode before sparse gather
+    exact_sparse = T.Compose(
+        T.RandomResizedCrop(224, scale=(0.4, 1.0), source="video"),
+        T.Flip(p=0.5, source="video"),
+        T.ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, source="video"),
+        T.Normalize(source="video"),
+        T.PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
+    )
+    rep_exact = exact_sparse.explain()
+    assert rep_exact.sparse_patches is False
+    assert rep_exact.partial_decode is True
+    assert rep_exact.branches[0].view_site == "view_patches"
+    assert rep_exact.branches[0].contrast_pivot == "image"
+    assert rep_exact.branches[0].fast_view_signature == ("video.sparse_patches", "image")
 
 
 def test_unrecognized_ops_emit_fusion_break_warning_and_opaque_silences_it():

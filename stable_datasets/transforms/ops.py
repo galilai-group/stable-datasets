@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -872,7 +872,14 @@ class Flip(Op):
 @dataclass(frozen=True)
 class ColorJitter(Op):
     """With probability ``p``: brightness, contrast (pivoted on Rec.601 grayscale luma mean), saturation,
-    and optional hue; then optional grayscale with probability ``gray_p``. Input float in [0, 1]."""
+    and optional hue; then optional grayscale with probability ``gray_p``. Input float in [0, 1].
+
+    ``contrast_pivot`` controls how the Rec.601 luma contrast mean is computed:
+    - ``"image"`` (default, exact): mean over each full image / frame ``(H, W)``.
+    - ``"view"`` (C2 approximation for sparse patches / multi-frame clips): mean over the visible view
+      (kept patches when combined with ``PatchMask``, or all frames ``(T, H, W)`` for dense clips), enabling
+      sparse partial MCU decoding even when ``contrast > 0``.
+    """
 
     brightness: float = 0.4
     contrast: float = 0.4
@@ -880,11 +887,14 @@ class ColorJitter(Op):
     hue: float = 0.0
     p: float = 0.8
     gray_p: float = 0.0
+    contrast_pivot: Literal["image", "view"] = field(default="image", kw_only=True)
     source: str | tuple[str, ...] = field(default="image", kw_only=True)
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         self._validate_keys()
+        if self.contrast_pivot not in ("image", "view"):
+            raise ValueError(f"contrast_pivot must be 'image' or 'view', got {self.contrast_pivot!r}")
 
     @property
     def pointwise(self) -> bool:
@@ -906,15 +916,33 @@ class ColorJitter(Op):
         return out
 
     def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
-        # Sparse patches use kept-patch contrast pivot (C2); zero-contrast jitter is strictly pointwise.
-        if self.contrast == 0.0 or downstream.kind == "sparse_patches":
+        # Zero-contrast jitter is strictly pointwise; C2 contrast_pivot="view" only reads kept patches.
+        if self.contrast == 0.0 or (self.contrast_pivot == "view" and downstream.kind == "sparse_patches"):
             return downstream.clip(shapes)
         return Regions.full(shapes)
 
     def out_origin(self, params, i, origin, in_spatial):
         return origin if self.contrast == 0.0 else None
 
-    def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
+    def _contrast_mean(self, x, *, is_batched: bool, contrast_mask=None):
+        luma = (
+            0.299 * x[..., 0:1, :, :] + 0.587 * x[..., 1:2, :, :] + 0.114 * x[..., 2:3, :, :]
+            if x.shape[-3] == 3
+            else x.mean(dim=-3, keepdim=True)
+        )
+        if contrast_mask is not None:
+            m = contrast_mask.to(device=luma.device, dtype=luma.dtype)
+            while m.ndim < luma.ndim:
+                m = m.unsqueeze(-3)
+            reduce_dims = tuple(range(1 if is_batched else 0, luma.ndim))
+            denom = (m * (1.0 + 0.0 * luma)).sum(dim=reduce_dims, keepdim=True).clamp(min=1.0)
+            return (luma * m).sum(dim=reduce_dims, keepdim=True) / denom
+        if self.contrast_pivot == "view":
+            reduce_dims = tuple(range(1 if is_batched else 0, luma.ndim))
+            return luma.mean(dim=reduce_dims, keepdim=True)
+        return luma.mean(dim=(-2, -1), keepdim=True)
+
+    def apply(self, x, params, i, origin=None, *, key=None, interpolation=None, contrast_mask=None):
         j = params["jitter"][i]
         if not x.is_floating_point():
             x = x.float().div(255)
@@ -925,9 +953,7 @@ class ColorJitter(Op):
         if j[0] != 1:
             x = (x * float(j[0])).clamp(0, 1)
         if j[1] != 1:
-            mu = (
-                lum(x).mean(dim=(-2, -1), keepdim=True) if x.shape[-3] == 3 else x.mean(dim=(-3, -2, -1), keepdim=True)
-            )
+            mu = self._contrast_mean(x, is_batched=False, contrast_mask=contrast_mask)
             x = ((x - mu) * float(j[1]) + mu).clamp(0, 1)
         if j[2] != 1:
             lu = lum(x)
@@ -936,7 +962,7 @@ class ColorJitter(Op):
             x = _adjust_hue_torch(x, float(params["hue"][i]))
         return lum(x).expand_as(x) if j[3] else x
 
-    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None, contrast_mask=None):
         if not _is_torch_tensor(xs) or xs.shape[0] == 0:
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
         import torch
@@ -954,9 +980,7 @@ class ColorJitter(Op):
         c_fac = j[:, 1]
         if np.any(c_fac != 1.0):
             cf = _broadcast_batch_param(c_fac, x.ndim, device=x.device, dtype=x.dtype)
-            mu = (
-                lum(x).mean(dim=(-2, -1), keepdim=True) if x.shape[-3] == 3 else x.mean(dim=(-3, -2, -1), keepdim=True)
-            )
+            mu = self._contrast_mean(x, is_batched=True, contrast_mask=contrast_mask)
             x = torch.where(cf != 1.0, ((x - mu) * cf + mu).clamp(0, 1), x)
         s_fac = j[:, 2]
         if np.any(s_fac != 1.0):
@@ -975,7 +999,11 @@ class ColorJitter(Op):
 
     def signature(self) -> tuple:
         base = ("ColorJitter", self.brightness, self.contrast, self.saturation, self.p, self.gray_p)
-        return base if self.hue == 0.0 else (*base, self.hue)
+        if self.hue != 0.0:
+            base = (*base, self.hue)
+        if self.contrast_pivot != "image":
+            base = (*base, ("pivot", self.contrast_pivot))
+        return base
 
 
 @dataclass(frozen=True)
@@ -1141,15 +1169,23 @@ class GaussianBlur(Op):
         if not np.any(active):
             return xs
         kh, kw = _sizes(self.kernel_size, 2)
-        b = xs.shape[0]
         lead_mid = xs.shape[1:-3]
         frames_per_sample = int(np.prod(lead_mid)) if lead_mid else 1
         c, h, w = xs.shape[-3:]
         t = xs.float() if xs.is_floating_point() else xs.float().div(255)
-        flat = t.reshape(b * frames_per_sample, c, h, w)
 
-        sig_safe = np.where(active, sigmas, 1.0).astype(np.float32)
-        sig_t = torch.as_tensor(sig_safe, dtype=t.dtype, device=xs.device)
+        all_active = bool(np.all(active))
+        if all_active:
+            sub = t
+            sig_act = sigmas.astype(np.float32, copy=False)
+        else:
+            active_idx = torch.as_tensor(np.flatnonzero(active), dtype=torch.long, device=xs.device)
+            sub = t.index_select(0, active_idx)
+            sig_act = sigmas[active].astype(np.float32, copy=False)
+
+        b_act = sub.shape[0]
+        flat = sub.reshape(b_act * frames_per_sample, c, h, w)
+        sig_t = torch.as_tensor(sig_act, dtype=t.dtype, device=xs.device)
         if frames_per_sample > 1:
             sig_t = sig_t.repeat_interleave(frames_per_sample)
         n_f = len(sig_t)
@@ -1169,12 +1205,12 @@ class GaussianBlur(Op):
         y = F.pad(flat, (px, px, py, py), mode=pad_mode).reshape(1, n_f * c, h + 2 * py, w + 2 * px)
         y = F.conv2d(y, ky, groups=n_f * c)
         y = F.conv2d(y, kx, groups=n_f * c)
-        y = y.reshape(b, *lead_mid, c, h, w)
-        if np.all(active):
+        y = y.reshape(b_act, *lead_mid, c, h, w)
+        if all_active:
             return y
-        mask = _broadcast_batch_param(active, xs.ndim, device=xs.device, dtype=torch.bool)
-        base = xs if xs.is_floating_point() else xs.float().div(255)
-        return torch.where(mask, y, base)
+        out = t.clone()
+        out.index_copy_(0, active_idx, y)
+        return out
 
     def signature(self) -> tuple:
         return ("GaussianBlur", _sizes(self.kernel_size, 2), self.sigma, self.p)

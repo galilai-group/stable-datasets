@@ -28,6 +28,12 @@ class PlanBatches(torch.utils.data.IterableDataset):
         self.reference, self.drop_last, self.pad_value, self.device = reference, drop_last, pad_value, device
 
     def __iter__(self):
+        from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
+
+        decode_fast = _select_site1_decode(self.planner, self.device, self.reference)
+        mod = _infer_loader_modality(self.planner, None, self.planner.chain)
+        view_fast, _, view_plan = _select_site2_view(self.planner.chain, self.device, self.reference, modality=mod)
+
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
         b = self.start + wid
@@ -44,6 +50,9 @@ class PlanBatches(torch.utils.data.IterableDataset):
                 drop_last=self.drop_last,
                 pad_value=self.pad_value,
                 device=self.device,
+                decode_fast=decode_fast,
+                view_fast=view_fast,
+                view_plan=view_plan,
             )
             b += nw
 
