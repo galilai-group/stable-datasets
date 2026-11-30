@@ -55,11 +55,18 @@ download), stored on its own and reused:
 from stable_datasets import ResizedImageStorage, load_dataset
 
 fast = load_dataset(CIFAR10, split="train", materialize={"max_side": 128})
-fast = ds.materialize("/scratch/cifar-128", max_side=128)        # the same, from a loaded dataset
+fast = ds.materialize("/scratch/cifar-128", max_side=128)  # the same, from a loaded dataset
 fast = CIFAR10(split="train", storage=ResizedImageStorage(max_side=128))
 ```
 
 See `docs/source/introduction/materialize.rst` and `examples/materialize.py`.
+
+### Slides as tiles
+
+`TileStorage` stores whole-slide images as a grid of restart-coded JPEG tiles per pyramid level, with lossless mask tiles
+and each tile's tissue fraction. `ds.loader(..., sampler=Tissue(0.5))` draws tiles of tissue at a chosen resolution and
+decodes only the MCUs a crop covers (`CAMELYON16(split="train", storage=TileStorage(tile=512))`). See
+`docs/source/introduction/tile_storage.rst` and `examples/tiles.py`.
 
 ## Examples
 
@@ -69,6 +76,7 @@ The `examples/` directory contains small, runnable examples:
 - [examples/timeseries.py](./examples/timeseries.py): audio/time-series loading with `AudioMNIST`
 - [examples/video.py](./examples/video.py): video loading with `SSv2`, `VideoRef`, and `set_video_decode`
 - [examples/materialize.py](./examples/materialize.py): `materialize` and `ResizedImageStorage` on `CIFAR10`
+- [examples/tiles.py](./examples/tiles.py): `TileStorage`, the `Tissue` sampler and paired image/mask crops on a synthetic slide
 
 ### Image example
 
@@ -78,9 +86,9 @@ from stable_datasets.images import CIFAR10
 ds = CIFAR10(split="train")
 sample = ds[0]
 
-print(sample.keys())          # dict_keys(["image", "label"])
+print(sample.keys())  # dict_keys(["image", "label"])
 print(type(sample["image"]))  # PIL.Image.Image
-print(sample["label"])        # integer class id
+print(sample["label"])  # integer class id
 
 ds_torch = ds.with_format("torch")
 torch_sample = ds_torch[0]
@@ -95,7 +103,7 @@ from stable_datasets.timeseries import AudioMNIST
 ds = AudioMNIST(split="train")
 sample = ds[0]
 
-print(sample.keys())          # series, label, speaker_id, ...
+print(sample.keys())  # series, label, speaker_id, ...
 print(len(sample["series"]))  # channels
 
 ds_np = ds.with_format("numpy")
@@ -227,9 +235,7 @@ From there, users either decode explicitly with their library of choice, or ask 
 If you want decoded tensors, use `set_video_decode(...)` with `VideoDecodeConfig`:
 
 ```python
-decoded = ds.set_video_decode(
-    VideoDecodeConfig(num_frames=16, sampling="random")
-)
+decoded = ds.set_video_decode(VideoDecodeConfig(num_frames=16, sampling="random"))
 frames = decoded[0]["video"]
 ```
 

@@ -1,7 +1,7 @@
 """What a sample is: rows of a sampling index, drawn by a sampler.
 
 A sampling index row names a record and, optionally, a box of it (a tissue tile of a slide, a patch centred on a
-tumour voxel, a clip window of a video) with a label and a weight. Transforms then draw inside that box. An index
+tumour voxel, a clip window of a video) with a label, a weight and a tissue fraction. Transforms then draw inside that box. An index
 with no boxes samples whole records.
 """
 
@@ -15,21 +15,25 @@ import numpy as np
 
 @dataclass(frozen=True)
 class SamplingIndex:
-    """record (n,), and optionally box (n, 2 * ndim) starts then stops, label (n,) and weight (n,)."""
+    """record (n,), and optionally box (n, 2 * ndim) starts then stops, label (n,), weight (n,) and tissue (n,): the
+    fraction of each row's box that is tissue, in [0, 1] (what ``Tissue`` draws by)."""
 
     record: np.ndarray
     box: np.ndarray | None = None
     label: np.ndarray | None = None
     weight: np.ndarray | None = None
+    tissue: np.ndarray | None = None
 
     def __post_init__(self):
         n = len(self.record)
-        for name in ("box", "label", "weight"):
+        for name in ("box", "label", "weight", "tissue"):
             v = getattr(self, name)
             if v is not None and len(v) != n:
                 raise ValueError(f"sampling index column {name} has {len(v)} rows, record has {n}")
         if self.weight is not None and (np.asarray(self.weight) < 0).any():
             raise ValueError("sampling weights must be >= 0")
+        if self.tissue is not None and not ((t := np.asarray(self.tissue)) >= 0).all() & (t <= 1).all():
+            raise ValueError("tissue fractions must be in [0, 1]")
 
     def __len__(self) -> int:
         return len(self.record)
@@ -55,6 +59,8 @@ class SamplingIndex:
             cols["label"] = np.asarray(self.label)
         if self.weight is not None:
             cols["weight"] = np.asarray(self.weight, np.float64)
+        if self.tissue is not None:
+            cols["tissue"] = np.asarray(self.tissue, np.float32)
         write_arrays(path, cols)
 
     @staticmethod
@@ -62,7 +68,9 @@ class SamplingIndex:
         from ..storage.lance_arrays import read_arrays
 
         c = read_arrays(path)
-        return SamplingIndex(c["record"], box=c.get("box"), label=c.get("label"), weight=c.get("weight"))
+        return SamplingIndex(
+            c["record"], box=c.get("box"), label=c.get("label"), weight=c.get("weight"), tissue=c.get("tissue")
+        )
 
 
 class Sampler:
@@ -104,6 +112,36 @@ class ClassBalanced(Sampler):
         counts = np.bincount(inverse, minlength=len(labels))
         pick = rng.integers(0, len(labels), n)
         return order[starts[pick] + np.floor(rng.random(n) * counts[pick]).astype(np.int64)]
+
+
+class Tissue(Sampler):
+    """Rows of tissue, not of the glass around it: uniform among the rows whose tissue fraction is at least
+    ``min_fraction``; a share ``background`` of the draws (default none) comes from the other rows instead, so a model
+    still sees some background. Needs a sampling index with a tissue column."""
+
+    def __init__(self, min_fraction: float = 0.5, background: float = 0.0):
+        if not 0 <= min_fraction <= 1:
+            raise ValueError(f"min_fraction must be in [0, 1], got {min_fraction}")
+        if not 0 <= background <= 1:
+            raise ValueError(f"background must be in [0, 1], got {background}")
+        self.min_fraction, self.background = float(min_fraction), float(background)
+
+    def draw(self, rng, index, n):
+        if index.tissue is None:
+            raise ValueError("Tissue needs a sampling index with a tissue column")
+        tissue = np.asarray(index.tissue)
+        tissue_rows = np.flatnonzero(tissue >= self.min_fraction)
+        if len(tissue_rows) == 0:
+            raise ValueError(f"no row has {self.min_fraction:.0%} tissue (the most has {tissue.max():.0%})")
+        rows = tissue_rows[rng.integers(0, len(tissue_rows), n)]
+        background_rows = np.flatnonzero(tissue < self.min_fraction)
+        if self.background > 0 and len(background_rows):
+            swap = rng.random(n) < self.background
+            rows[swap] = background_rows[rng.integers(0, len(background_rows), int(swap.sum()))]
+        return rows
+
+    def __repr__(self) -> str:
+        return f"Tissue(min_fraction={self.min_fraction}, background={self.background})"
 
 
 def clip_windows(lengths, frames: int, stride: int = 1) -> SamplingIndex:
@@ -380,8 +418,10 @@ def coerce_sampler(
             return Weighted()
         if key in ("class_balanced", "balanced"):
             return ClassBalanced()
+        if key == "tissue":
+            return Tissue()
         raise ValueError(
             f"Unknown sampler {sampler!r}; expected one of 'epoch', 'sequential', 'uniform', "
-            f"'weighted', 'class_balanced', or a Sampler instance."
+            f"'weighted', 'class_balanced', 'tissue', or a Sampler instance."
         )
     raise TypeError(f"Expected a Sampler, str, or None, got {type(sampler).__name__}")

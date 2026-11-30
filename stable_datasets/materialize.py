@@ -95,15 +95,33 @@ def _digest(*parts) -> str:
 # -- converting ---------------------------------------------------------------------------------------------------
 
 
-def convert(
-    examples: Iterable, features: Features, plan: Mapping[str, Prep], *, workers: int | None = None
-) -> Iterator:
-    """``(key, example)`` pairs with every column of ``plan`` prepared, in order, by ``workers`` threads (decoding,
-    resizing and encoding release the GIL). At most ``4 * workers`` examples are in flight, so memory stays flat."""
+def ordered_map(fn: Callable, items: Iterable, *, workers: int | None = None) -> Iterator:
+    """``fn(item)`` for every item, in order, on ``workers`` threads (decoding, resizing and encoding release the
+    GIL). At most ``4 * workers`` items are in flight, so memory stays flat."""
     if workers is None:
         from ._native import usable_cpus
 
         workers = min(8, usable_cpus())
+    if workers <= 1:
+        yield from map(fn, items)
+        return
+    pool = ThreadPoolExecutor(workers)
+    pending: deque = deque()
+    try:
+        for item in items:
+            pending.append(pool.submit(fn, item))
+            if len(pending) >= 4 * workers:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def convert(
+    examples: Iterable, features: Features, plan: Mapping[str, Prep], *, workers: int | None = None
+) -> Iterator:
+    """``(key, example)`` pairs with every column of ``plan`` prepared, in order, by ``workers`` threads."""
 
     def one(item):
         key, example = item
@@ -115,20 +133,7 @@ def convert(
                 out[name] = prep(features[name].format(stored, format_type=prep.stored_format))
         return key, out
 
-    if workers <= 1:
-        yield from map(one, examples)
-        return
-    pool = ThreadPoolExecutor(workers)
-    pending: deque = deque()
-    try:
-        for item in examples:
-            pending.append(pool.submit(one, item))
-            if len(pending) >= 4 * workers:
-                yield pending.popleft().result()
-        while pending:
-            yield pending.popleft().result()
-    finally:
-        pool.shutdown(wait=True, cancel_futures=True)
+    return ordered_map(one, examples, workers=workers)
 
 
 def _stored_rows(ds) -> Iterator:

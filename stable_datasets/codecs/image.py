@@ -61,14 +61,20 @@ class ImagePrep(Prep):
         return self.max_size
 
     def __call__(self, raw) -> bytes:
-        data = _as_bytes(raw)
         from PIL import Image as PILImage
 
-        img = PILImage.open(io.BytesIO(data))
+        data = None
+        if isinstance(raw, np.ndarray):
+            img = PILImage.fromarray(raw)
+        elif isinstance(raw, PILImage.Image):
+            img = raw
+        else:
+            data = _as_bytes(raw)
+            img = PILImage.open(io.BytesIO(data))
         width, height = img.size
         target = self._target(height, width)
-        if target is None and self.quality is None and img.format == "JPEG" and img.mode == "RGB":
-            out = self._recode(data)
+        if data is not None and target is None and self.quality is None and img.format == "JPEG" and img.mode == "RGB":
+            out = self.recode(data)
             if out is not None:
                 return out
         if target is not None:
@@ -88,7 +94,9 @@ class ImagePrep(Prep):
             return None
         return max(1, round(height * scale)), max(1, round(width * scale))
 
-    def _recode(self, data: bytes) -> bytes | None:
+    def recode(self, data: bytes) -> bytes | None:
+        """A baseline JPEG re-coded bit for bit with ``restart_interval`` (pixels untouched), or None when it cannot
+        be (progressive, 12-bit, ...)."""
         from . import jpeg_restart
 
         buf = np.frombuffer(data, np.uint8)
@@ -154,12 +162,4 @@ def _as_bytes(raw) -> bytes:
         return bytes(raw)
     if isinstance(raw, str | Path):
         return Path(raw).read_bytes()
-    from PIL import Image as PILImage
-
-    if isinstance(raw, np.ndarray):
-        raw = PILImage.fromarray(raw)
-    if isinstance(raw, PILImage.Image):
-        buf = io.BytesIO()
-        raw.save(buf, format="PNG")
-        return buf.getvalue()
     raise TypeError(f"cannot prepare an image from {type(raw).__name__}")

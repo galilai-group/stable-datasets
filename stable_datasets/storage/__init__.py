@@ -4,8 +4,8 @@
     ds = SomethingSomethingV2(split="train", storage=VideoStorage(fps=7.5, short_edge=256))
 
 Layouts: ``RowStorage`` (one Lance row per example, the default), ``ResizedImageStorage`` (rows whose images are
-reduced restart-coded JPEGs), ``VideoFramesStorage`` (one WebP frame per
-row) and ``VideoStorage`` (a store of MP4s or JPEG frames). A new layout subclasses ``Storage`` and
+reduced restart-coded JPEGs), ``TileStorage`` (slides as a grid of tiles per pyramid level), ``VideoFramesStorage``
+(one WebP frame per row) and ``VideoStorage`` (a store of MP4s or JPEG frames). A new layout subclasses ``Storage`` and
 registers with ``register_layout``.
 """
 
@@ -20,6 +20,7 @@ _WHERE = {
     "storage_of": "base",
     "ResizedImageStorage": "resized",
     "RowStorage": "rows",
+    "TileStorage": "tiles",
     "VideoFramesStorage": "video_frames",
     "VideoStorage": "video",
 }

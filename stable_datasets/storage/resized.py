@@ -8,15 +8,13 @@ It is the row layout (one Lance row per example, so ``ds[i]`` and every other re
 through :class:`~stable_datasets.codecs.ImagePrep`, the one transcode ``materialize`` uses: images are only made
 smaller, and with a restart marker after every MCU each MCU decodes alone. ``loader`` reads that store through the
 planner (``Planner`` + ``RestartJpeg``), so the ``FAST`` decode and view paths apply, partial-MCU decoding included.
-The planner addresses images by byte offset, so the first ``loader`` call packs each image column once into
-``_pack.<column>.bin`` next to the Lance dataset (the same bytes, in one file).
+The planner addresses images by byte offset, so the first ``loader`` call packs each image column once next to the
+Lance dataset and indexes it (see :mod:`stable_datasets.storage.packed`).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-import numpy as np
 
 from .base import register_layout
 from .rows import RowStorage, write_lance_cache
@@ -108,119 +106,15 @@ class ResizedImageStorage(RowStorage):
         dataset,
         batch_size: int,
         *,
-        transforms=None,
-        shuffle: bool = False,
-        seed: int = 0,
-        epoch: int = 0,
-        sampler=None,
-        rank: int | None = None,
-        world_size: int | None = None,
-        drop_last: bool = False,
         column: str | None = None,
-        label: str | None = "label",
-        dct_scale: str | None = None,
+        transforms=None,
         **kwargs,
     ):
         """A :class:`~stable_datasets.loading.PlanLoader` over one image column through the planner, so ``FAST`` decode
         and view paths (and partial-MCU decoding) apply. Batches hold the image (key ``column``), ``label`` (the
         ``label`` column of the dataset, if it has one) and the row ``record``. ``transforms`` is a pipeline of
         :mod:`stable_datasets.transforms`; the rest are :class:`PlanLoader` arguments."""
-        from ..codecs import RestartJpeg
-        from ..loading import PlanLoader, Planner, SamplingIndex, coerce_sampler
-        from ..sources import LocalSource
+        from .packed import pack_loader
 
         column = column or self._columns(dataset.features)[0]
-        records = _packed_records(dataset, column)
-        record = np.arange(len(records)) if dataset._indices is None else dataset._indices
-        labels = None
-        if label is not None and label in dataset.features:
-            labels = np.asarray(dataset.column(label))
-            if labels.dtype.kind not in "iuf":
-                labels = None
-        resolved = coerce_sampler(
-            sampler,
-            num_samples=len(record),
-            shuffle=shuffle,
-            seed=seed,
-            epoch=epoch,
-            rank=rank,
-            world_size=world_size,
-            drop_last=drop_last,
-        )
-        chain = dataset._transform if transforms is None else transforms
-        planner = Planner(
-            RestartJpeg(dct_scale=dct_scale or "1/1"),
-            records,
-            chain,
-            index=SamplingIndex(np.asarray(record, np.int64), label=labels),
-            sampler=resolved,
-        )
-        return PlanLoader(
-            planner,
-            LocalSource(records.files),
-            batch_size,
-            seed=seed,
-            epoch=epoch,
-            key=column,
-            drop_last=drop_last,
-            **kwargs,
-        )
-
-
-def _packed_records(dataset, column: str):
-    """The planner's :class:`Records` of an image column: its images back to back in ``_pack.<column>.bin`` (written
-    once, atomically, from the store) with their header facts and MCU segment lengths in ``_pack.<column>.npz``."""
-    from filelock import FileLock
-
-    from ..codecs import jpeg_restart as jr
-    from ..loading import Records
-
-    cache = dataset._cache_dir
-    if cache is None:
-        raise ValueError("ResizedImageStorage.loader needs a dataset read from a store on local disk")
-    blob, index = cache / f"_pack.{column}.bin", cache / f"_pack.{column}.npz"
-    if not index.exists():
-        with FileLock(f"{blob}.lock"):
-            if not index.exists():
-                _pack(dataset, column, blob, index, jr)
-    a = np.load(index)
-    meta = {k: a[k] for k in ("h", "w", "mcu_h", "mcu_w", "sos_end")}
-    return Records([str(blob)], np.zeros(len(a["pos"]), np.int64), a["pos"], meta, a["seg"], a["seg_off"], {})
-
-
-def _pack(dataset, column: str, blob, index, jr) -> None:
-    parts: dict[str, list] = {k: [] for k in ("h", "w", "mcu_h", "mcu_w", "sos_end", "size", "seg", "nseg")}
-    tmp_blob, tmp_index = blob.with_name(blob.name + ".tmp"), index.with_name(index.stem + ".tmp.npz")
-    try:
-        with open(tmp_blob, "wb") as out:
-            for batch in dataset._backend.iter_batches():
-                images = batch[column]
-                sizes = np.array([len(b) for b in images], np.int64)
-                off = np.concatenate(([0], np.cumsum(sizes)))
-                buf = np.frombuffer(b"".join(images), np.uint8)
-                info = jr.probe(buf, off)
-                seg, seg_off, ok = jr.segment_lengths(buf, off, info)
-                if not ok.all():
-                    raise ValueError(f"column {column!r} holds images that are not restart-coded (one marker per MCU)")
-                out.write(buf)
-                for k in ("h", "w", "mcu_h", "mcu_w"):
-                    parts[k].append(info[k])
-                parts["sos_end"].append(info["sos_end"] - off[:-1])
-                parts["size"].append(sizes)
-                parts["seg"].append(seg)
-                parts["nseg"].append(np.diff(seg_off))
-        size = np.concatenate(parts["size"]) if parts["size"] else np.zeros(0, np.int64)
-        nseg = np.concatenate(parts["nseg"]) if parts["nseg"] else np.zeros(0, np.int64)
-        arrays = {k: np.concatenate(parts[k]) for k in ("h", "w", "mcu_h", "mcu_w", "sos_end")} if parts["h"] else {}
-        np.savez(
-            tmp_index,
-            pos=np.concatenate(([0], np.cumsum(size)[:-1])).astype(np.int64),
-            seg=np.concatenate(parts["seg"]) if parts["seg"] else np.zeros(0, np.uint16),
-            seg_off=np.concatenate(([0], np.cumsum(nseg))).astype(np.int64),
-            **arrays,
-        )
-        tmp_blob.replace(blob)
-        tmp_index.replace(index)
-    finally:
-        tmp_blob.unlink(missing_ok=True)
-        tmp_index.unlink(missing_ok=True)
+        return pack_loader(dataset, column, batch_size, transforms=transforms, **kwargs)

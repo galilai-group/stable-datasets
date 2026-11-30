@@ -14,6 +14,7 @@ from stable_datasets.splits import Split, SplitGenerator
 from stable_datasets.storage import (
     RowStorage,
     Storage,
+    TileStorage,
     VideoFramesStorage,
     VideoStorage,
     layout_class,
@@ -54,6 +55,7 @@ def test_builtin_layouts_resolve_by_name():
     assert layout_class("lance-rows") is RowStorage
     assert layout_class("lance-video-frames") is VideoFramesStorage
     assert layout_class("video-store") is VideoStorage
+    assert layout_class("tiles") is TileStorage
     with pytest.raises(KeyError):
         layout_class("no-such-layout")
 

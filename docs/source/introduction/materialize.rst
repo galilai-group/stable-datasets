@@ -61,5 +61,6 @@ site-1 decode (partial-MCU, CPU or CUDA) and the fused site-2 views apply:
     loader = fast.loader(256, transforms=Compose(RandomResizedCrop(112), Flip(), Normalize()),
                          shuffle=True, workers=4, device="cuda")
 
-The first ``loader`` call packs each image column once into ``_pack.<column>.bin`` next to the store (the same bytes
-in one file, which the planner addresses by offset), so the store takes about twice the image bytes on disk.
+The first ``loader`` call packs each image column once into ``_pack.<column>.<id>.bin`` next to the store (the same
+bytes in one file, which the planner addresses by offset, with a per-node memory-mapped index), so the store takes
+about twice the image bytes on disk.

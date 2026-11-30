@@ -60,6 +60,19 @@
     quota or `noexec`, and warns only when compiling itself fails
   - `ColorJitter(contrast_pivot="view")` in front of a tubelet `PatchMask` raises when the `Compose` is built
 
+- `TileStorage` (`tiles`): slides (WSI) as a grid of tiles per pyramid level (`docs/source/introduction/tile_storage.rst`,
+  `examples/tiles.py`)
+  - one Lance row per tile and level (`slide`, `level`, `mpp`, `row`, `col`, `y`, `x`, `height`, `width`, `tissue`) with
+    a restart-coded JPEG `image` tile and a lossless PNG `mask` tile on the same grid; tiles the source stores as the
+    same YCbCr JPEG are re-coded bit for bit, the rest are encoded once; tissue fraction per tile (saturation, Otsu)
+  - slides from tifffile or OpenSlide (optional, clear `ImportError`), PIL images, or in-memory pyramids
+  - `ds.loader(level= | mpp=, sampler=...)` is a `PlanLoader` through `RecordIndex` + `Planner` + `RestartJpeg`: a crop
+    reads and decodes only the MCUs it covers; `source=["image", "mask"]` takes the `img2d.paired_spatial` path
+  - `Tissue(min_fraction, background)` sampler over `SamplingIndex.tissue`
+  - `CAMELYON16` builder (manual download, offline-testable)
+  - `ResizedImageStorage.loader` shares the packing: `_pack.<column>.<id>.bin` and a `RecordIndex` replace the npz index;
+    `ImagePrep.recode` and `materialize.ordered_map` are public
+
 - `materialize`: a lossy or task-specific copy of a dataset, made once and reused (`docs/source/introduction/materialize.rst`)
   - `codec.prepare(raw, **opts)` for every media feature (`ImagePrep`, `AudioPrep`, `SeriesPrep`, `TextPrep`,
     `VideoPrep`): frozen options validated when built, `describe()` as JSON, `check_chain` for provenance warnings

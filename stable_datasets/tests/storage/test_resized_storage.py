@@ -180,12 +180,12 @@ def test_the_planner_pack_is_written_once_and_reused(tmp_path):
     store = tmp_path / "store"
     assert not list(store.glob("_pack.*"))
     list(_loader(ds))
-    blob, index = store / "_pack.image.bin", store / "_pack.image.npz"
-    assert blob.exists() and index.exists() and not list(store.glob("*.tmp*"))
+    (blob,) = store.glob("_pack.image.*.bin")
+    assert not list(store.glob("*.tmp*"))
     assert blob.stat().st_size == sum(len(b) for b in ds.column("image"))
-    stamp = (blob.stat().st_mtime_ns, index.stat().st_mtime_ns)
+    stamp = blob.stat().st_mtime_ns
     list(_loader(ds))
-    assert (blob.stat().st_mtime_ns, index.stat().st_mtime_ns) == stamp
+    assert blob.stat().st_mtime_ns == stamp
 
 
 def test_cuda_decode_and_views_match_cpu_under_fake_cuda(tmp_path, fake_cuda):  # noqa: F811

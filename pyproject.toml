@@ -58,6 +58,9 @@ fast = ["numba", "simplejpeg", "torchvision"]
 # Chunked N-D arrays compressed with zstd (stable_datasets.codecs.chunks)
 chunks = ["zstandard"]
 
+# Whole-slide images for TileStorage (TIFF pyramids); OpenSlide (openslide-python + the system library) is an alternative
+slides = ["tifffile", "imagecodecs"]
+
 # Benchmark dependencies (profiling + SSL evaluation suite)
 benchmarks = [
     "psutil",
@@ -75,6 +78,7 @@ benchmarks = [
 # Development tools. The tests also need every optional runtime extra.
 dev = [
     "stable-datasets[all]",
+    "stable-datasets[slides]",
     "pytest",
     "coverage",
     "pytest-cov",

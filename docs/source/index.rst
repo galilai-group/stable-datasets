@@ -46,6 +46,7 @@ If you would like to start testing or contribute to ``stable-datasets`` then ple
    introduction/video_storage
    introduction/materialize
    introduction/resume
+   introduction/tile_storage
    introduction/showcase
    introduction/contributing
 

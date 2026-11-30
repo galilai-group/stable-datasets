@@ -13,6 +13,7 @@ from .bsds500 import BSDS500
 from .caltech101 import Caltech101
 from .caltech101_silhouettes import Caltech101Silhouettes
 from .caltech256 import Caltech256
+from .camelyon16 import CAMELYON16
 from .cars3d import Cars3D
 from .cars196 import Cars196
 from .cassava import Cassava
@@ -130,6 +131,7 @@ __all__ = [
     "BSDS500",
     "Caltech101Silhouettes",
     "Caltech256",
+    "CAMELYON16",
     "Cars196",
     "Cars3D",
     "Cassava",

@@ -74,6 +74,7 @@ Available Datasets
    k_mnist49
    medmnist
    patch_camelyon
+   camelyon16
    awa2
    beans
    deep_weeds
