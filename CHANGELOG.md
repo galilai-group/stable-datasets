@@ -13,11 +13,14 @@
   - `EpochSampler` cursor: `epoch_rows` / `batch_rows` / `shard_size` / `num_batches` take a global `cursor` (consumed
     positions in the `(seed, epoch)` permutation); the rest of the permutation is dealt to the current ranks, so ranks
     cover it exactly once after a `world_size` or `batch_size` change; new `epoch_positions` / `batch_positions`
-  - transform randomness is stateless per sample, drawn from a generator keyed on `(seed, epoch, sample_pos)` with
+  - transform randomness is stateless per sample, keyed on `(seed, epoch, sample_pos, draw_counter, sub_index)` with
     `sample_pos` the sample's position in the epoch permutation, instead of one generator per batch: independent of
-    `num_workers`, `batch_size`, `world_size` and the resume point. **This changes the augmentation stream of a given
-    `seed`**, and costs about 60 microseconds per sample for a four-op pipeline (`Planner.plan(..., draw_rngs=)`,
-    `stable_datasets.loading._rng.SampleRngs`)
+    `num_workers`, `batch_size`, `world_size` and the resume point. A vectorized counter-based SplitMix64 `CounterRng`
+    (`stable_datasets.loading._rng`) is the `rng` `Op.draw` receives, so `draw` stays one vectorized NumPy call per op
+    (0.5 ms to 1.4 ms per 128 to 256-sample batch of the 2x224+6x96 MultiView instead of 0.5 ms; 0.1 ms to 0.2 ms for a
+    four-op chain). **This changes the augmentation stream of a given `seed`.** A custom `draw` that calls an RNG method
+    `CounterRng` lacks (`permutation`, `shuffle`, scalar draws) falls back to one `Generator` per sample, about 50 times
+    slower. `profiling/planner_microbench.py` reports `draw_batch` / `draw_counter` / `draw_per_gen`
 
 - Stage 2/3 stability, usability and throughput (Hydra `qed` findings)
   - `optimize="exact" | "approx" | "off"` and `disable={"dct_downscale", "sparse_c2_pivot", "sparse_decode",

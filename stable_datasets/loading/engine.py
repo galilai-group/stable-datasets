@@ -1308,8 +1308,8 @@ class PlanLoader:
     **Preemption resume.** :meth:`state_dict` / :meth:`load_state_dict` resume an epoch exactly where the consumer
     stopped (yielded batches only, never the prefetched ones), bit-for-bit, across changes of ``workers``, ``batch_size``
     and ``world_size``: an ``EpochSampler`` jumps to the consumed position of its ``(seed, epoch)`` permutation without
-    reading the skipped samples, and every sample's transform parameters come from a generator keyed on
-    ``(seed, epoch, sample_pos)`` rather than on its batch. See ``docs/source/introduction/resume.rst``.
+    reading the skipped samples, and every sample's transform parameters come from a vectorized counter-based RNG keyed on
+    ``(seed, epoch, sample_pos, ...)`` rather than on its batch. See ``docs/source/introduction/resume.rst``.
     """
 
     def __init__(

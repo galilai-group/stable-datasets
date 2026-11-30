@@ -38,10 +38,15 @@ How the resume stays exact
   permutation is dealt round-robin to the *current* ranks, so ``world_size`` and ``batch_size`` may change and the ranks
   together still cover every remaining sample exactly once (with ``drop_last=True``, minus the ragged tail that does not
   fill every rank).
-* Transform randomness is stateless and per sample: a sample's parameters are drawn from a generator keyed on
-  ``(seed, epoch, sample_pos)`` where ``sample_pos`` is the sample's position in the epoch permutation. It does not depend
-  on ``num_workers``, ``batch_size``, ``world_size`` or the resume point, on the dataset path and on the planner / ``FAST``
-  path alike. Drawing per sample costs about 60 microseconds per sample for a typical four-op pipeline.
+* Transform randomness is stateless and per sample: every random value is keyed on
+  ``(seed, epoch, sample_pos, draw_counter, sub_index)``, where ``sample_pos`` is the sample's position in the epoch
+  permutation, ``draw_counter`` numbers the RNG calls of the pipeline's ``draw`` and ``sub_index`` the column of a call.
+  It does not depend on ``num_workers``, ``batch_size``, ``world_size`` or the resume point, on the dataset path and on
+  the planner / ``FAST`` path alike. The ``rng`` that ``Op.draw`` receives is a vectorized counter-based generator
+  (SplitMix64), so a draw is still one NumPy call per op for the whole batch: about 0.1 to 0.2 ms per batch for a
+  four-op chain and 1.4 ms for a 2x224 + 6x96 MultiView. A custom ``draw`` that uses an RNG method the counter generator
+  lacks (``permutation``, ``shuffle``, scalar draws) falls back to one ``numpy`` generator per sample, which is exact but
+  about 50 times slower.
 * Samplers that draw with replacement (``Uniform``, ``Weighted``, ``ClassBalanced``) key a sample on
   ``batch_index * batch_size + i`` and resume at a batch boundary.
 

@@ -6,6 +6,10 @@ Times, per batch, the three pieces of CPU work that sit between the sampler and 
 * ``Planner.plan()``: rows, drawn params, regions, unit cover and coalesced reads (runs in a CPU DataLoader worker);
 * canvas prepare (``prepare_canvas``): per-sample header lookup, canvas geometry and per-MCU offsets that the GPU
   decode kernels consume (``_prepare_canvas_plan`` before the worker stage owned it; it ran in the main process);
+* ``draw_batch`` / ``draw_counter`` / ``draw_per_gen``: the chain's parameter draw with one batch ``Generator`` (before
+  per-sample keyed randomness), with the vectorized counter-based per-sample RNG that makes resume exact
+  (``SampleRngs``), and with the slow per-sample ``Generator`` fallback; ``plan_per_sample`` is ``plan()`` driven by
+  ``SampleRngs``;
 * ``fetch``: the compressed-byte reads of the plan;
 * ``main_unpickle_full`` / ``main_unpickle_slim``: what the main process pays to receive the plan from a worker. The
   full ``Plan`` carries every unit's arrays; ``Plan.slim()`` plus the prepared canvas (offsets as shared-memory
@@ -33,6 +37,7 @@ import numpy as np
 
 from stable_datasets.codecs import RestartJpeg
 from stable_datasets.loading import Planner, Records, fetch
+from stable_datasets.loading._rng import SampleRngs
 from stable_datasets.sources import LocalSource
 from stable_datasets.transforms import (
     ColorJitter,
@@ -96,6 +101,10 @@ def multiview(n_local: int = 6) -> MultiView:
             **{f"local_{k}": view(96, (0.05, 0.32), 0.5) for k in range(n_local)},
         }
     )
+
+
+def four_op() -> Compose:
+    return Compose(RandomResizedCrop(224), Flip(p=0.5), ColorJitter(0.4, 0.4, 0.4, 0.1), Normalize())
 
 
 def rrc() -> Compose:
@@ -274,7 +283,7 @@ def main() -> None:
     out: dict[str, dict[str, dict[str, float]]] = {}
     with tempfile.TemporaryDirectory() as d:
         records, source = build_store(Path(d), images=args.images, distinct=args.distinct, size=args.size)
-        for name, chain in (("multiview 2x224+6x96", multiview()), ("rrc224", rrc())):
+        for name, chain in (("multiview 2x224+6x96", multiview()), ("four-op", four_op()), ("rrc224", rrc())):
             planner = Planner(RestartJpeg(), records, chain, gap=16)
             seeds = iter(range(10**6))
 
@@ -283,8 +292,17 @@ def main() -> None:
 
             p = plan()
             buf, piece_start = fetch(p, source)
+            shapes = np.full((args.batch, 2), 400, dtype=np.int64)
+            pos = np.arange(args.batch)
             res = {
                 "plan": _time(plan, args.reps),
+                "draw_batch": _time(lambda: chain.draw(np.random.default_rng(1), shapes), args.reps),
+                "draw_counter": _time(lambda: SampleRngs(1, 0, pos).draw(chain.draw, shapes), args.reps),
+                "draw_per_gen": _time(lambda: SampleRngs(1, 0, pos)._draw_per_sample(chain.draw, shapes), args.reps),
+                "plan_per_sample": _time(
+                    lambda: planner.plan(np.random.default_rng(1), args.batch, draw_rngs=SampleRngs(1, 0, pos)),
+                    args.reps,
+                ),
                 "fetch": _time(lambda p=p: fetch(p, source), args.reps),
                 "canvas_prepare": _time(lambda p=p: prepare(p, records, buf, piece_start), args.reps),
             }

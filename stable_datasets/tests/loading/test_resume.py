@@ -18,7 +18,7 @@ import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
 from stable_datasets.fast import registry
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Uniform
-from stable_datasets.loading._rng import SampleRngs, merge_params
+from stable_datasets.loading._rng import CounterRng, SampleRngs, UnsupportedRngCall, merge_params
 from stable_datasets.tests.loading.test_cuda_stages import _fused_tf, _image_ds, _jpeg_planner, fake_cuda  # noqa: F401
 
 
@@ -233,6 +233,125 @@ def _slice(tree, lo, hi, n):
     if isinstance(tree, np.ndarray) and tree.ndim and tree.shape[0] == n:
         return tree[lo:hi]
     return tree
+
+
+def _mv_224_96():
+    def view(size, scale, blur_p):
+        return T.Compose(T.RandomResizedCrop(size, scale=scale), T.Flip(p=0.5), T.ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8),
+                         T.GaussianBlur(9, p=blur_p), T.Normalize())  # fmt: skip
+
+    views = {f"g{i}": view(224, (0.4, 1.0), 1.0 if i == 0 else 0.1) for i in range(2)}
+    views.update({f"l{i}": view(96, (0.05, 0.4), 0.5) for i in range(6)})
+    return T.MultiView(views)
+
+
+FOUR_OP = lambda: T.Compose(T.RandomResizedCrop(224), T.Flip(p=0.5), T.ColorJitter(0.4, 0.4, 0.4, 0.1), T.Normalize())  # noqa: E731
+
+
+@pytest.mark.parametrize("pipeline", [FOUR_OP, _mv_224_96], ids=["four_op", "multiview_2x224_6x96"])
+def test_params_of_a_sample_are_identical_at_batch_size_16_and_64(pipeline):
+    tf = pipeline()
+    rng = np.random.default_rng(0)
+    pos = rng.permutation(1000)[:64]
+    shapes = rng.integers(200, 500, (64, 2)).astype(np.int64)
+    if isinstance(tf, T.MultiView):
+        shapes = {"image": shapes}
+    big = SampleRngs(5, 3, pos).draw(tf.draw, shapes)
+    for lo in range(0, 64, 16):
+        sl = slice(lo, lo + 16)
+        small_shapes = {k: v[sl] for k, v in shapes.items()} if isinstance(shapes, dict) else shapes[sl]
+        small = SampleRngs(5, 3, pos[sl]).draw(tf.draw, small_shapes)
+        assert _tree_equal(_slice(big, lo, lo + 16, 64), small), lo
+    one = SampleRngs(5, 3, pos[40:41]).draw(
+        tf.draw, {k: v[40:41] for k, v in shapes.items()} if isinstance(shapes, dict) else shapes[40:41]
+    )
+    assert _tree_equal(_slice(big, 40, 41, 64), one)
+
+
+def test_planner_plans_give_each_position_the_same_params_at_any_batch_size(jpeg_records):
+    records, _ = jpeg_records
+    tf = T.Compose(T.RandomResizedCrop(24, scale=(0.25, 0.75)), T.Flip(p=0.5), T.Normalize())
+    planner = Planner(RestartJpeg(), records, tf, sampler=EpochSampler(N_JPEGS, shuffle=False))
+    rows = np.arange(N_JPEGS)
+    big = planner.plan(None, N_JPEGS, rows=rows, draw_rngs=SampleRngs(1, 0, rows))
+    small = planner.plan(None, 6, rows=rows[6:12], draw_rngs=SampleRngs(1, 0, rows[6:12]))
+    assert _tree_equal(_slice(big.params, 6, 12, N_JPEGS), small.params)
+    np.testing.assert_array_equal(big.boxes[6:12], small.boxes)
+
+
+def test_counter_rng_values_depend_only_on_position_call_and_column():
+    pos = np.array([3, 17, 9, 3])
+    a = CounterRng(1, 2, pos)
+    first, second = a.random(4), a.random((4, 3))
+    assert first[0] == first[3] and (second[0] == second[3]).all()
+    b = CounterRng(1, 2, pos[::-1])
+    np.testing.assert_array_equal(b.random(4), first[::-1])
+    assert not np.array_equal(first, second[:, 0]), "call counter must decorrelate calls"
+    assert len({*second[1].tolist()}) == 3, "columns of one call must differ"
+    assert not np.array_equal(first, CounterRng(2, 2, pos).random(4))
+    assert not np.array_equal(first, CounterRng(1, 3, pos).random(4))
+
+
+def test_counter_rng_methods_are_well_formed_and_roughly_uniform_and_normal():
+    r = CounterRng(0, 0, np.arange(40_000))
+    u = r.random(40_000)
+    assert u.dtype == np.float64 and 0 <= u.min() and u.max() < 1
+    assert abs(u.mean() - 0.5) < 0.01 and abs(u.std() - 12**-0.5) < 0.01
+    assert abs(np.corrcoef(u, r.random(40_000))[0, 1]) < 0.02
+    x = r.uniform(-2.0, 6.0, 40_000)
+    assert x.min() >= -2 and x.max() < 6 and abs(x.mean() - 2) < 0.1
+    k = r.integers(0, 7, size=(40_000, 2), dtype=np.int32)
+    assert (
+        k.dtype == np.int32 and k.min() == 0 and k.max() == 6 and abs(np.bincount(k[:, 0]).std() / 40_000 * 7) < 0.05
+    )
+    big = r.integers(0, np.iinfo(np.int64).max, size=40_000, dtype=np.int64)
+    assert (big >= 0).all() and len(np.unique(big)) == 40_000
+    z = r.standard_normal(40_000)
+    assert abs(z.mean()) < 0.03 and abs(z.std() - 1) < 0.03
+    c = r.choice(3, size=40_000, p=[0.5, 0.25, 0.25])
+    assert abs((c == 0).mean() - 0.5) < 0.02
+    assert r.random(40_000, dtype=np.float32).dtype == np.float32
+
+
+def test_counter_rng_rejects_draws_that_are_not_per_sample():
+    r = CounterRng(0, 0, np.arange(4))
+    for bad in (lambda: r.random(), lambda: r.random(3), lambda: r.permutation(4), lambda: r.shuffle([1]),
+                lambda: r.choice(4, size=4, replace=False)):  # fmt: skip
+        with pytest.raises(UnsupportedRngCall):
+            bad()
+
+
+class _PermutingOp(T.Op):
+    """A custom op whose ``draw`` uses an RNG method the counter RNG lacks (forces the per-sample fallback)."""
+
+    def draw(self, rng, shapes):
+        return {"order": np.stack([rng.permutation(5) for _ in range(len(shapes))]), "u": rng.random(len(shapes))}
+
+    def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
+        return x
+
+
+def test_unsupported_rng_methods_fall_back_per_sample_and_stay_batch_invariant():
+    tf = T.Compose(T.RandomResizedCrop(16), _PermutingOp(), T.Flip())
+    shapes = np.full((12, 2), 40, dtype=np.int64)
+    pos = np.arange(100, 112)
+    big = SampleRngs(1, 1, pos).draw(tf.draw, shapes)
+    small = SampleRngs(1, 1, pos[4:8]).draw(tf.draw, shapes[4:8])
+    assert _tree_equal(_slice(big, 4, 8, 12), small)
+
+
+def test_draw_is_vectorized_and_fast():
+    import time
+
+    tf = FOUR_OP()
+    shapes = np.full((256, 2), 300, dtype=np.int64)
+    pos = np.arange(256)
+    SampleRngs(0, 0, pos).draw(tf.draw, shapes)
+    t0 = time.perf_counter()
+    for _ in range(20):
+        SampleRngs(0, 0, pos).draw(tf.draw, shapes)
+    per_batch_ms = (time.perf_counter() - t0) / 20 * 1e3
+    assert per_batch_ms < 5.0, f"per-sample draw regressed to {per_batch_ms:.1f} ms per 256-sample batch"
 
 
 def test_merge_params_keeps_batch_constants_and_concatenates_batch_leaves():
