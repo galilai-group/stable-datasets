@@ -157,14 +157,25 @@ def test_contrast_uses_luma_mean():
 
 def test_whole_input_chains():
     xs = images(2)
-    chain = Chain(Flip(p=1.0), RandomResizedCrop(32))
-    params = chain.draw(np.random.default_rng(0), shapes_of(xs))
-    assert (chain.region(params)[:, 2:] == shapes_of(xs)).all()
+    # Resize reads the whole input, so it cannot start from a non-zero partial region.
+    whole = Chain(Resize((20, 30)), RandomCrop((10, 10)))
+    params = whole.draw(np.random.default_rng(0), shapes_of(xs))
+    assert (whole.region(params)[:, 2:] == shapes_of(xs)).all()
     with pytest.raises(ValueError, match="whole input"):
-        chain.apply(xs[0][:, 1:], params, 0, origin=(1, 0))
+        whole.apply(xs[0][:, 1:], params, 0, origin=(1, 0))
     resized = Chain(Resize((20, 30)), Normalize())
     p = resized.draw(np.random.default_rng(0), shapes_of(xs))
     assert resized.apply(xs[1], p, 1).shape == (3, 20, 30)
+
+    # Flip -> RandomResizedCrop now commutes via backward Regions propagation and reads only the flipped crop.
+    commuted = Chain(Flip(p=1.0), RandomResizedCrop(32, scale=(0.05, 0.2)))
+    cp = commuted.draw(np.random.default_rng(0), shapes_of(xs))
+    boxes = commuted.region(cp)
+    assert (np.prod(boxes[:, 2:] - boxes[:, :2], 1) < np.prod(shapes_of(xs), 1)).all()
+    for i, x in enumerate(xs):
+        full = commuted.apply(x, cp, i)
+        part = commuted.apply(crop_region(x, boxes[i]), cp, i, origin=boxes[i, :2])
+        assert same(full, part, commuted), i
 
 
 def test_draws_are_reproducible_and_signatures_name_settings():

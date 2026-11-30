@@ -1,27 +1,74 @@
-"""Transforms that draw their random parameters before reading any data.
+"""Composable, dict-in/dict-out transforms that draw random parameters before disk decode.
 
-    tf = Chain(RandomResizedCrop(224, scale=(0.3, 1.0)), Flip(), ColorJitter(), Normalize())
-    params = tf.draw(rng, shapes)          # per-op parameter arrays for a batch, shapes (n, 2): each input's H, W
-    boxes = tf.region(params)              # the input box each sample needs: read and decode only that
-    y = tf.apply(region_pixels, params, i, origin=boxes[i, :2])
+Built from 7 small primitives:
+- ``Op`` (``draw``, ``regions``, ``apply``), ``Regions`` (multi-box CSR N-D boxes),
+- ``Compose`` (aliased as ``Chain``), ``MultiView``, ``RandomApply``, ``RandomChoice``,
+- ``PatchMask`` (sparse patch decoding via ``token_footprints``), ``FittedOp`` (``ZScoreScaler``,
+  ``PercentileScaler``), plus ``Opaque`` (silences ``FusionBreakWarning``).
 
-The reference ``apply`` of each op is plain torch; fast paths (fused GPU kernels) take the same parameters and are
-tested against it.
+Keys compile once at loader setup into integer slots via ``compile_pipeline()`` so the hot loop performs
+zero Python dict lookups. Static ``explain()`` reports decode pushdown, fusion sites, and fusion breaks.
 """
 
-from .chain import Chain
-from .ops import MEAN, STD, ColorJitter, Flip, Normalize, Op, RandomCrop, RandomResizedCrop, Resize
+from .combinators import Chain, Compose, MultiView, RandomApply, RandomChoice
+from .compiler import CompiledPipeline, compile_pipeline
+from .explain import BranchExplain, ExplainReport, FusionBreak, FusionBreakWarning, OpExplain, explain
+from .ops import (
+    MEAN,
+    STD,
+    CenterCrop,
+    ColorJitter,
+    FittedOp,
+    Flip,
+    GaussianBlur,
+    Grayscale,
+    Normalize,
+    Op,
+    Opaque,
+    PatchMask,
+    PercentileScaler,
+    RandomCrop,
+    RandomResizedCrop,
+    Resize,
+    Solarize,
+    ZScoreScaler,
+)
+from .regions import Regions, cover_regions, token_footprints
 
 
 __all__ = [
     "MEAN",
     "STD",
+    "BranchExplain",
+    "CenterCrop",
     "Chain",
     "ColorJitter",
+    "CompiledPipeline",
+    "Compose",
+    "ExplainReport",
+    "FittedOp",
     "Flip",
+    "FusionBreak",
+    "FusionBreakWarning",
+    "GaussianBlur",
+    "Grayscale",
+    "MultiView",
     "Normalize",
     "Op",
+    "OpExplain",
+    "Opaque",
+    "PatchMask",
+    "PercentileScaler",
+    "RandomApply",
+    "RandomChoice",
     "RandomCrop",
     "RandomResizedCrop",
+    "Regions",
     "Resize",
+    "Solarize",
+    "ZScoreScaler",
+    "compile_pipeline",
+    "cover_regions",
+    "explain",
+    "token_footprints",
 ]
