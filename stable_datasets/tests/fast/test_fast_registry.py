@@ -249,3 +249,26 @@ def test_view_signature_and_select_view_fast_matching():
     top_ref, branch_refs, _ = select_view_fast(mv, device="cpu", modality="video", reference=True)
     assert top_ref is not None and not top_ref.matched and top_ref.fallback_reason == "reference=True"
     assert all(not bsel.matched and bsel.fallback_reason == "reference=True" for _, bsel in branch_refs)
+
+
+def test_register_fast_carries_an_optional_prepare_hook():
+    def prepare(plan, planner, buf, piece_start):
+        return ("prepared", plan)
+
+    try:
+        entry = register_fast(
+            "decode", "x-codec", ("sig",), "cpu", name="x.cpu", fn=lambda *a, **k: None, prepare=prepare
+        )
+        assert entry.prepare is prepare
+        plain = register_fast("decode", "x-codec", ("plain",), "cpu", name="y.cpu", fn=lambda *a, **k: None)
+        assert plain.prepare is None
+    finally:
+        unregister_fast("decode", "x-codec", ("sig",), "cpu")
+        unregister_fast("decode", "x-codec", ("plain",), "cpu")
+
+
+def test_builtin_jpeg_decode_entries_have_a_cpu_prepare_hook_on_both_devices():
+    for scale in ("1/1", "1/2", "1/4", "1/8", "auto"):
+        for device in ("cpu", "cuda"):
+            entry = lookup_fast("decode", "jpeg-restart", ("regions", scale), device)
+            assert entry is not None and callable(entry.prepare), (scale, device)

@@ -3,8 +3,9 @@
 Fast paths are registered strictly at two fixed sites — ``"decode"`` (Site 1) and ``"view"`` (Site 2) — and
 looked up by exact static key ``(stage, codec, signature, device)``. There is no general fusion compiler.
 
-Lossless fast paths are always active when matched; pass ``reference=True`` on ``PlanLoader`` / ``ds.loader(...)``
-to bypass ``FAST`` cleanly for debugging and equivalence testing.
+Lossless fast paths are active when matched (``optimize="exact"``, the default). ``optimize="approx"`` adds the
+approximate ones, ``optimize="off"`` (alias ``reference=True``) bypasses ``FAST`` cleanly for debugging and equivalence
+testing, and ``disable={...}`` removes single rules; see :mod:`stable_datasets.loading.optimize`.
 """
 
 from __future__ import annotations
@@ -33,6 +34,9 @@ class FastEntry:
     tolerance: dict[str, Any] | None = None
     description: str = ""
     available: Callable[[], bool] | None = None
+    prepare: Callable[..., Any] | None = None
+    """Site-1 only: the CPU half of ``fn``. ``prepare(plan, planner, buf, piece_start)`` returns an object that
+    ``fn(..., prepared=...)`` consumes in place of recomputing it, so a CUDA loader can run it in a CPU worker."""
 
     @property
     def key(self) -> FastKey:
@@ -160,6 +164,7 @@ def register_fast(
     tolerance: dict[str, Any] | None = None,
     description: str = "",
     available: Callable[[], bool] | None = None,
+    prepare: Callable[..., Any] | None = None,
     overwrite: bool = False,
 ):
     """Register a fast path under exact key ``(stage, codec, signature, device)``.
@@ -188,6 +193,7 @@ def register_fast(
             tolerance=None if tolerance is None else dict(tolerance),
             description=description,
             available=available,
+            prepare=prepare,
         )
         FAST[key] = entry
         return entry

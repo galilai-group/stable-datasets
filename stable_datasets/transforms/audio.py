@@ -561,7 +561,7 @@ class FreqMask(Op):
     freq_axis: int = field(default=-2, kw_only=True)
     source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     default_source = "mel"
-    modalities = ("audio",)
+    modalities = ("audio", "series")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 2
     pointwise = True

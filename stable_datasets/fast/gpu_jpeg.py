@@ -19,7 +19,7 @@ starts. Baseline, 8-bit, Huffman-coded, up to 3 components and 10 blocks per MCU
 """
 
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -1239,14 +1239,81 @@ class DecodedCanvas:
         return sl.permute(2, 0, 1)
 
 
-def _prepare_canvas_plan(
+@dataclass(frozen=True)
+class CanvasGroup:
+    """The MCUs of a batch that share JPEG tables and a DCT scale, so one kernel launch decodes them together.
+
+    ``buf_off``: where each MCU's entropy data starts in the fetched byte buffer; ``out_off``: where its first pixel
+    goes in the flat ``(B, H_max, W_max, C)`` canvas. Both are int64 arrays or, after the batch crosses a process
+    boundary, tensors. ``header`` is the JPEG header of the group's first sample (parsed once per process, by ``key``).
+    """
+
+    key: bytes
+    header: bytes
+    scale: int
+    mh_s: int
+    mw_s: int
+    ch: int
+    buf_off: Any
+    out_off: Any
+
+
+@dataclass(frozen=True)
+class CanvasPlan:
+    """Everything the decode kernels need about a batch's canvas, computed from the plan on the CPU (arrays only).
+
+    ``shape`` is the padded canvas ``(B, H_max, W_max, C)``; ``origins`` / ``boxes`` / ``channels`` / ``scales`` /
+    ``full_shapes`` become the :class:`DecodedCanvas` fields of the same names. A CUDA loader builds this in a CPU
+    worker (:func:`prepare_canvas`), so the main process only copies the offsets to the GPU and launches kernels.
+    """
+
+    shape: tuple[int, int, int, int]
+    origins: np.ndarray
+    boxes: np.ndarray
+    channels: np.ndarray
+    scales: np.ndarray
+    full_shapes: np.ndarray
+    groups: tuple[CanvasGroup, ...]
+
+    def to_tensors(self) -> "CanvasPlan":
+        """The per-MCU offsets as CPU tensors, which ``DataLoader`` workers hand over through shared memory (the
+        pickle of a NumPy array would be copied through a pipe)."""
+        import torch
+
+        return replace(
+            self,
+            groups=tuple(
+                replace(g, buf_off=torch.from_numpy(g.buf_off), out_off=torch.from_numpy(g.out_off))
+                for g in self.groups
+            ),
+        )
+
+
+def group_header(group: CanvasGroup) -> dict:
+    """The parsed JPEG tables of ``group`` (cached per process by table key)."""
+    hdr = _HEADERS.get(group.key)
+    if hdr is None:
+        hdr = _HEADERS[group.key] = header(group.header + b"\xff\xd9")
+    return hdr
+
+
+def _segment_reduce(ufunc, values: np.ndarray, offsets: np.ndarray, fill: int) -> np.ndarray:
+    """``ufunc.reduce`` of each CSR segment ``values[offsets[i]:offsets[i + 1]]``; ``fill`` for empty segments."""
+    out = np.full(len(offsets) - 1, fill, dtype=values.dtype)
+    nonempty = np.diff(offsets) > 0
+    if nonempty.any():
+        out[nonempty] = ufunc.reduceat(values, offsets[:-1][nonempty])
+    return out
+
+
+def prepare_canvas(
     plan,
     records,
     buf: np.ndarray,
     piece_start: np.ndarray,
     dct_scales: np.ndarray | None = None,
-):
-    """Compute padded canvas geometry, header table groups, and per-MCU buffer/canvas offsets."""
+) -> CanvasPlan:
+    """Padded canvas geometry, table groups and per-MCU buffer / canvas offsets of ``plan`` (vectorized over MCUs)."""
     n = len(plan)
     if dct_scales is None:
         scales = np.ones(n, dtype=np.int32)
@@ -1254,13 +1321,14 @@ def _prepare_canvas_plan(
         scales = np.asarray(dct_scales, dtype=np.int32).reshape(-1)
         if len(scales) != n:
             raise ValueError(f"dct_scales length {len(scales)} != batch size {n}")
+    d = scales.astype(np.int64)
 
     rec_ids = np.asarray(plan.record, dtype=np.int64)
     full_h = np.asarray(records.meta["h"], dtype=np.int64)[rec_ids]
     full_w = np.asarray(records.meta["w"], dtype=np.int64)[rec_ids]
     mcu_h = np.asarray(records.meta["mcu_h"], dtype=np.int64)[rec_ids]
     mcu_w = np.asarray(records.meta["mcu_w"], dtype=np.int64)[rec_ids]
-    cols_arr = -(-full_w // mcu_w)
+    cols = -(-full_w // mcu_w)
     full_shapes = np.stack([full_h, full_w], axis=1)
 
     piece_sample = np.asarray(plan.piece_sample, dtype=np.int64)
@@ -1268,7 +1336,7 @@ def _prepare_canvas_plan(
     piece_size = np.asarray(plan.size, dtype=np.int64)
     piece_start = np.asarray(piece_start, dtype=np.int64)
 
-    # Fast path for canonical Planner layout (first n pieces are headers 0..n-1, remainder are units in CSR order).
+    # Canonical Planner layout: the first n pieces are the headers 0..n-1, the rest are units in CSR order.
     canonical = (
         len(piece_unit) >= n
         and np.all(piece_unit[:n] == -1)
@@ -1277,113 +1345,97 @@ def _prepare_canvas_plan(
     )
     if canonical:
         head_pieces = np.arange(n, dtype=np.int64)
-        unit_piece_offsets = n + plan.units.offsets
-        unit_piece_indices = np.arange(n, len(piece_unit), dtype=np.int64)
+        unit_pieces = np.arange(n, len(piece_unit), dtype=np.int64)
+        unit_off = np.asarray(plan.units.offsets, dtype=np.int64)
     else:
-        head_mask = piece_unit == -1
-        head_idx = np.flatnonzero(head_mask)
+        head_idx = np.flatnonzero(piece_unit == -1)
         head_pieces = np.empty(n, dtype=np.int64)
         head_pieces[piece_sample[head_idx]] = head_idx
-        unit_idx = np.flatnonzero(~head_mask)
-        order = np.argsort(piece_sample[unit_idx], kind="stable")
-        unit_piece_indices = unit_idx[order]
-        counts = np.bincount(piece_sample[unit_piece_indices], minlength=n)
-        unit_piece_offsets = np.empty(n + 1, dtype=np.int64)
-        unit_piece_offsets[0] = 0
-        np.cumsum(counts, out=unit_piece_offsets[1:])
+        unit_idx = np.flatnonzero(piece_unit != -1)
+        unit_pieces = unit_idx[np.argsort(piece_sample[unit_idx], kind="stable")]
+        unit_off = np.zeros(n + 1, dtype=np.int64)
+        np.cumsum(np.bincount(piece_sample[unit_pieces], minlength=n), out=unit_off[1:])
 
-    origins = np.zeros((n, 2), dtype=np.int64)
-    scaled_boxes = np.zeros((n, 4), dtype=np.int64)
+    keys: list[bytes] = []
+    headers: list[bytes] = []
     channels = np.full(n, 3, dtype=np.int64)
-    grid_h = np.zeros(n, dtype=np.int64)
-    grid_w = np.zeros(n, dtype=np.int64)
-
-    # Group MCUs by (table_key, dct_scale) so all compatible MCUs across heterogeneous images launch together.
-    groups: dict[tuple[bytes, int], dict[str, Any]] = {}
-
     for i in range(n):
-        hp = int(head_pieces[i])
-        hs = int(piece_start[hp])
-        he = hs + int(piece_size[hp])
-        tkey, hdr = _get_cached_header(bytes(buf[hs:he]))
+        hs = int(piece_start[head_pieces[i]])
+        head_bytes = bytes(buf[hs : hs + int(piece_size[head_pieces[i]])])
+        key, hdr = _get_cached_header(head_bytes)
+        keys.append(key)
+        headers.append(head_bytes)
         channels[i] = 1 if len(hdr["comps"]) == 1 else 3
 
-        d = int(scales[i])
-        mh_s = int(mcu_h[i]) // d
-        mw_s = int(mcu_w[i]) // d
-        y0, x0, y1, x1 = (int(v) for v in plan.boxes[i])
-        if d == 1:
-            y0_s, x0_s, y1_s, x1_s = y0, x0, y1, x1
-        else:
-            h_s = -(-int(full_h[i]) // d)
-            w_s = -(-int(full_w[i]) // d)
-            y0_s = max(y0, 0) // d
-            x0_s = max(x0, 0) // d
-            y1_s = min(h_s, -(-max(y1, 0) // d))
-            x1_s = min(w_s, -(-max(x1, 0) // d))
-        scaled_boxes[i] = (y0_s, x0_s, y1_s, x1_s)
+    mh_s, mw_s = mcu_h // d, mcu_w // d
+    box = np.asarray(plan.boxes, dtype=np.int64)
+    y0, x0, y1, x1 = box[:, 0], box[:, 1], box[:, 2], box[:, 3]
+    one = d == 1
+    h_s, w_s = -(-full_h // d), -(-full_w // d)
+    y0_s = np.where(one, y0, np.maximum(y0, 0) // d)
+    x0_s = np.where(one, x0, np.maximum(x0, 0) // d)
+    y1_s = np.where(one, y1, np.minimum(h_s, -(-np.maximum(y1, 0) // d)))
+    x1_s = np.where(one, x1, np.minimum(w_s, -(-np.maximum(x1, 0) // d)))
+    scaled_boxes = np.stack([y0_s, x0_s, y1_s, x1_s], axis=1)
 
-        if canonical:
-            u_start, u_end = int(unit_piece_offsets[i]), int(unit_piece_offsets[i + 1])
-            p_ids = unit_piece_indices[u_start - n : u_end - n]
-            u_ids = piece_unit[p_ids]
-        else:
-            u_start, u_end = int(unit_piece_offsets[i]), int(unit_piece_offsets[i + 1])
-            p_ids = unit_piece_indices[u_start:u_end]
-            u_ids = piece_unit[p_ids]
+    counts = np.diff(unit_off)
+    active = (counts > 0) & (y1_s > y0_s) & (x1_s > x0_s)
+    unit_sample = np.repeat(np.arange(n, dtype=np.int64), counts)
+    unit_id = piece_unit[unit_pieces]
+    unit_row, unit_col = np.divmod(unit_id, cols[unit_sample])
 
-        if len(u_ids) == 0 or y1_s <= y0_s or x1_s <= x0_s:
-            origins[i] = (y0_s, x0_s)
-            continue
-
-        cols_i = int(cols_arr[i])
-        r = u_ids // cols_i
-        c = u_ids % cols_i
-        r0 = min(int(r.min()), y0_s // mh_s)
-        c0 = min(int(c.min()), x0_s // mw_s)
-        r1 = max(int(r.max()), (y1_s - 1) // mh_s)
-        c1 = max(int(c.max()), (x1_s - 1) // mw_s)
-        origins[i] = (r0 * mh_s, c0 * mw_s)
-        grid_h[i] = (r1 - r0 + 1) * mh_s
-        grid_w[i] = (c1 - c0 + 1) * mw_s
-
-        gkey = (tkey, d)
-        grp = groups.get(gkey)
-        if grp is None:
-            grp = groups[gkey] = {
-                "hdr": hdr,
-                "scale": d,
-                "mh_s": mh_s,
-                "mw_s": mw_s,
-                "ch": int(channels[i]),
-                "samples": [],
-                "buf_off": [],
-                "py": [],
-                "px": [],
-            }
-        grp["samples"].append(np.full(len(u_ids), i, dtype=np.int64))
-        grp["buf_off"].append(piece_start[p_ids])
-        grp["py"].append((r - r0) * mh_s)
-        grp["px"].append((c - c0) * mw_s)
+    big = np.iinfo(np.int64).max
+    r0 = np.minimum(_segment_reduce(np.minimum, unit_row, unit_off, big), y0_s // mh_s)
+    c0 = np.minimum(_segment_reduce(np.minimum, unit_col, unit_off, big), x0_s // mw_s)
+    r1 = np.maximum(_segment_reduce(np.maximum, unit_row, unit_off, -1), (y1_s - 1) // mh_s)
+    c1 = np.maximum(_segment_reduce(np.maximum, unit_col, unit_off, -1), (x1_s - 1) // mw_s)
+    origins = np.where(active[:, None], np.stack([r0 * mh_s, c0 * mw_s], axis=1), np.stack([y0_s, x0_s], axis=1))
+    grid_h = np.where(active, (r1 - r0 + 1) * mh_s, 0)
+    grid_w = np.where(active, (c1 - c0 + 1) * mw_s, 0)
 
     canvas_h = int(grid_h.max()) if n > 0 else 0
     canvas_w = int(grid_w.max()) if n > 0 else 0
     canvas_c = int(channels.max()) if n > 0 else 3
+    stride_b, stride_y, stride_x = canvas_h * canvas_w * canvas_c, canvas_w * canvas_c, canvas_c
 
-    for grp in groups.values():
-        grp["samples"] = np.concatenate(grp["samples"])
-        grp["buf_off"] = np.concatenate(grp["buf_off"])
-        grp["py"] = np.concatenate(grp["py"])
-        grp["px"] = np.concatenate(grp["px"])
+    group_of: dict[tuple[bytes, int], int] = {}
+    group_first: list[int] = []
+    sample_group = np.full(n, -1, dtype=np.int64)
+    for i in np.flatnonzero(active):
+        gkey = (keys[i], int(d[i]))
+        g = group_of.get(gkey)
+        if g is None:
+            g = group_of[gkey] = len(group_first)
+            group_first.append(int(i))
+        sample_group[i] = g
 
-    return (
-        (n, canvas_h, canvas_w, canvas_c),
-        origins,
-        scaled_boxes,
-        channels,
-        scales,
-        full_shapes,
-        groups,
+    groups = []
+    if group_first:
+        unit_group = sample_group[unit_sample]
+        out_off_all = (
+            unit_sample * stride_b
+            + (unit_row - r0[unit_sample]) * (mh_s[unit_sample] * stride_y)
+            + (unit_col - c0[unit_sample]) * (mw_s[unit_sample] * stride_x)
+        )
+        buf_off_all = piece_start[unit_pieces]
+        every_unit = len(group_first) == 1 and bool(active.all())
+        for g, i in enumerate(group_first):
+            sel = slice(None) if every_unit else np.flatnonzero(unit_group == g)
+            groups.append(
+                CanvasGroup(
+                    key=keys[i],
+                    header=headers[i],
+                    scale=int(d[i]),
+                    mh_s=int(mh_s[i]),
+                    mw_s=int(mw_s[i]),
+                    ch=int(channels[i]),
+                    buf_off=np.ascontiguousarray(buf_off_all[sel]),
+                    out_off=np.ascontiguousarray(out_off_all[sel]),
+                )
+            )
+
+    return CanvasPlan(
+        (n, canvas_h, canvas_w, canvas_c), origins, scaled_boxes, channels, scales, full_shapes, tuple(groups)
     )
 
 
@@ -1394,37 +1446,45 @@ def decode_canvas_np(
     piece_start: np.ndarray,
     *,
     dct_scales: np.ndarray | None = None,
+    prepared: CanvasPlan | None = None,
 ) -> DecodedCanvas:
     """CPU selective multi-box CSR ``Regions`` decode directly into a padded ``(B, H_max, W_max, C)`` canvas.
 
     Groups all fetched MCUs across heterogeneous ``(H_i, W_i)`` images by JPEG header table + DCT scale, runs
     batched vectorized entropy decode and (exact or reduced-size) IDCT/colour, and scatters directly into the canvas.
+    ``prepared`` is the batch's :class:`CanvasPlan` when a worker already built it.
     """
-    shape, origins, scaled_boxes, channels, scales, full_shapes, groups = _prepare_canvas_plan(
-        plan, records, buf, piece_start, dct_scales=dct_scales
-    )
-    canvas = np.zeros(shape, dtype=np.uint8)
-    for grp in groups.values():
-        hdr = grp["hdr"]
-        scale = grp["scale"]
-        mh_s, mw_s, ch = grp["mh_s"], grp["mw_s"], grp["ch"]
-        coefs = decode_mcus_np(buf, grp["buf_off"], hdr)
-        tiles = pixels_scaled_np(coefs, hdr, scale=scale)
-        dy = np.arange(mh_s, dtype=np.int64)[None, :, None]
-        dx = np.arange(mw_s, dtype=np.int64)[None, None, :]
-        s_idx = grp["samples"][:, None, None]
-        py = grp["py"][:, None, None] + dy
-        px = grp["px"][:, None, None] + dx
-        canvas[s_idx, py, px, :ch] = tiles
+    cp = prepared if prepared is not None else prepare_canvas(plan, records, buf, piece_start, dct_scales)
+    _, canvas_h, canvas_w, canvas_c = cp.shape
+    canvas = np.zeros(cp.shape, dtype=np.uint8)
+    stride_b, stride_y = canvas_h * canvas_w * canvas_c, canvas_w * canvas_c
+    for grp in cp.groups:
+        hdr = group_header(grp)
+        out_off = np.asarray(grp.out_off)
+        coefs = decode_mcus_np(buf, np.asarray(grp.buf_off), hdr)
+        tiles = pixels_scaled_np(coefs, hdr, scale=grp.scale)
+        sample, rem = np.divmod(out_off, stride_b)
+        py, px = np.divmod(rem, stride_y)
+        px //= canvas_c
+        dy = np.arange(grp.mh_s, dtype=np.int64)[None, :, None]
+        dx = np.arange(grp.mw_s, dtype=np.int64)[None, None, :]
+        canvas[sample[:, None, None], py[:, None, None] + dy, px[:, None, None] + dx, : grp.ch] = tiles
 
     return DecodedCanvas(
         canvas=canvas,
-        origins=origins,
-        boxes=scaled_boxes,
-        channels=channels,
-        dct_scales=scales,
-        full_shapes=full_shapes,
+        origins=cp.origins,
+        boxes=cp.boxes,
+        channels=cp.channels,
+        dct_scales=cp.scales,
+        full_shapes=cp.full_shapes,
     )
+
+
+def _to_device(x: Any, device: Any) -> Any:
+    import torch
+
+    t = x if isinstance(x, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(x, dtype=np.int64))
+    return t.to(device, non_blocking=True)
 
 
 def decode_canvas(
@@ -1436,29 +1496,29 @@ def decode_canvas(
     device: str = "cuda",
     dct_scales: np.ndarray | None = None,
     stream=None,
+    prepared: CanvasPlan | None = None,
 ) -> DecodedCanvas:
     """GPU (Triton) selective multi-box CSR ``Regions`` decode directly into a padded ``(B, H_max, W_max, C)`` canvas.
 
     Copies fetched bytes to ``device`` once (with 16-byte zero tail padding), decodes all covered MCUs for dense
     crops, ``MultiView`` union boxes, or sparse ``PatchMask`` ``token_footprints``, and writes pixels directly into
     the padded GPU canvas via per-MCU offsets (zero intermediate tile buffer, zero scatter copy kernel).
+    ``prepared`` is the batch's :class:`CanvasPlan` when a worker already built it (its offsets may be pinned tensors).
     """
     import torch
 
-    shape, origins, scaled_boxes, channels, scales, full_shapes, groups = _prepare_canvas_plan(
-        plan, records, buf, piece_start, dct_scales=dct_scales
-    )
-    n, canvas_h, canvas_w, canvas_c = shape
+    cp = prepared if prepared is not None else prepare_canvas(plan, records, buf, piece_start, dct_scales)
+    n, canvas_h, canvas_w, canvas_c = cp.shape
     with torch.cuda.stream(stream) if stream is not None else nullcontext():
-        canvas = torch.zeros((n, canvas_h, canvas_w, canvas_c), dtype=torch.uint8, device=device)
-        if not groups:
+        canvas = torch.zeros(cp.shape, dtype=torch.uint8, device=device)
+        if not cp.groups:
             return DecodedCanvas(
                 canvas=canvas,
-                origins=origins,
-                boxes=scaled_boxes,
-                channels=channels,
-                dct_scales=scales,
-                full_shapes=full_shapes,
+                origins=cp.origins,
+                boxes=cp.boxes,
+                channels=cp.channels,
+                dct_scales=cp.scales,
+                full_shapes=cp.full_shapes,
             )
 
         host_buf = np.ascontiguousarray(buf, dtype=np.uint8)
@@ -1466,19 +1526,15 @@ def decode_canvas(
         if len(host_buf) > 0:
             d_buf[: len(host_buf)].copy_(torch.from_numpy(host_buf), non_blocking=True)
 
-        stride_b = canvas_h * canvas_w * canvas_c
         stride_y = canvas_w * canvas_c
         stride_x = canvas_c
         stride_c = 1
 
-        for grp in groups.values():
-            hdr = grp["hdr"]
-            scale = grp["scale"]
-            out_off = grp["samples"] * stride_b + grp["py"] * stride_y + grp["px"] * stride_x
-            mcu_off_gpu = torch.from_numpy(np.ascontiguousarray(grp["buf_off"], dtype=np.int64)).to(
-                device, non_blocking=True
-            )
-            out_off_gpu = torch.from_numpy(np.ascontiguousarray(out_off, dtype=np.int64)).to(device, non_blocking=True)
+        for grp in cp.groups:
+            hdr = group_header(grp)
+            scale = grp.scale
+            mcu_off_gpu = _to_device(grp.buf_off, device)
+            out_off_gpu = _to_device(grp.out_off, device)
             coefs = decode_mcus(d_buf, mcu_off_gpu, hdr)
             if fusable(hdr):
                 pixels_scaled_into(
@@ -1496,20 +1552,21 @@ def decode_canvas(
             else:
                 tiles_np = pixels_scaled_np(coefs.cpu().numpy(), hdr, scale=scale)
                 tiles_gpu = torch.from_numpy(tiles_np).to(device)
-                mh_s, mw_s, ch = grp["mh_s"], grp["mw_s"], grp["ch"]
-                for m_idx in range(len(out_off)):
-                    si = int(grp["samples"][m_idx])
-                    py0 = int(grp["py"][m_idx])
-                    px0 = int(grp["px"][m_idx])
-                    canvas[si, py0 : py0 + mh_s, px0 : px0 + mw_s, :ch] = tiles_gpu[m_idx]
+                stride_b = canvas_h * canvas_w * canvas_c
+                host_off = grp.out_off.numpy() if isinstance(grp.out_off, torch.Tensor) else grp.out_off
+                for m_idx, off in enumerate(host_off.tolist()):
+                    si, rem = divmod(off, stride_b)
+                    py0, px0 = divmod(rem, stride_y)
+                    px0 //= stride_x
+                    canvas[si, py0 : py0 + grp.mh_s, px0 : px0 + grp.mw_s, : grp.ch] = tiles_gpu[m_idx]
 
     return DecodedCanvas(
         canvas=canvas,
-        origins=origins,
-        boxes=scaled_boxes,
-        channels=channels,
-        dct_scales=scales,
-        full_shapes=full_shapes,
+        origins=cp.origins,
+        boxes=cp.boxes,
+        channels=cp.channels,
+        dct_scales=cp.scales,
+        full_shapes=cp.full_shapes,
     )
 
 
@@ -1526,6 +1583,15 @@ def _resolve_plan_dct_scales(plan, planner, dct_scale_mode: str) -> np.ndarray:
     return np.full(n, denom, dtype=np.int32)
 
 
+def prepare_jpeg_plan(
+    plan, planner, buf: np.ndarray, piece_start: np.ndarray, *, dct_scale_mode: str | None = None
+) -> CanvasPlan:
+    """Site-1 ``prepare`` hook of ``RestartJpeg``: the CPU half of the decode (canvas geometry and MCU offsets)."""
+    mode = dct_scale_mode if dct_scale_mode is not None else getattr(planner.codec, "dct_scale", "1/1")
+    scales = _resolve_plan_dct_scales(plan, planner, mode)
+    return prepare_canvas(plan, planner.records, buf, piece_start, scales)
+
+
 def fast_decode_jpeg_plan(
     plan,
     planner,
@@ -1534,20 +1600,20 @@ def fast_decode_jpeg_plan(
     *,
     device: str = "cpu",
     dct_scale_mode: str | None = None,
+    prepared: CanvasPlan | None = None,
 ) -> DecodedCanvas:
     """Site-1 ``FAST`` decode entry point for ``RestartJpeg``: returns a padded :class:`DecodedCanvas`."""
     from .registry import normalize_device
 
-    mode = dct_scale_mode if dct_scale_mode is not None else getattr(planner.codec, "dct_scale", "1/1")
-    dct_scales = _resolve_plan_dct_scales(plan, planner, mode)
-    norm_dev = normalize_device(device)
-    if norm_dev == "cuda":
-        return decode_canvas(plan, planner.records, buf, piece_start, device=device, dct_scales=dct_scales)
-    return decode_canvas_np(plan, planner.records, buf, piece_start, dct_scales=dct_scales)
+    if prepared is None:
+        prepared = prepare_jpeg_plan(plan, planner, buf, piece_start, dct_scale_mode=dct_scale_mode)
+    if normalize_device(device) == "cuda":
+        return decode_canvas(plan, planner.records, buf, piece_start, device=device, prepared=prepared)
+    return decode_canvas_np(plan, planner.records, buf, piece_start, prepared=prepared)
 
 
 def _make_jpeg_fast_fn(dct_scale_mode: str, target_device: str):
-    def _decode(plan, planner, buf, piece_start, *, device: str | None = None) -> DecodedCanvas:
+    def _decode(plan, planner, buf, piece_start, *, device: str | None = None, prepared=None) -> DecodedCanvas:
         return fast_decode_jpeg_plan(
             plan,
             planner,
@@ -1555,9 +1621,17 @@ def _make_jpeg_fast_fn(dct_scale_mode: str, target_device: str):
             piece_start,
             device=target_device if device is None else device,
             dct_scale_mode=dct_scale_mode,
+            prepared=prepared,
         )
 
     return _decode
+
+
+def _make_jpeg_prepare_fn(dct_scale_mode: str):
+    def _prepare(plan, planner, buf, piece_start) -> CanvasPlan:
+        return prepare_jpeg_plan(plan, planner, buf, piece_start, dct_scale_mode=dct_scale_mode)
+
+    return _prepare
 
 
 def register_jpeg_fast_paths() -> None:
@@ -1610,6 +1684,7 @@ def register_jpeg_fast_paths() -> None:
             "cpu",
             name=f"jpeg_restart.cpu_{suffix}",
             fn=_make_jpeg_fast_fn(mode, "cpu"),
+            prepare=_make_jpeg_prepare_fn(mode),
             approximate=approx,
             tolerance=tol,
             description=desc,
@@ -1622,6 +1697,7 @@ def register_jpeg_fast_paths() -> None:
             "cuda",
             name=f"jpeg_restart.gpu_{suffix}",
             fn=_make_jpeg_fast_fn(mode, "cuda"),
+            prepare=_make_jpeg_prepare_fn(mode),
             approximate=approx,
             tolerance=tol,
             description=f"GPU Triton {desc}",

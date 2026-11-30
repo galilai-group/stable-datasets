@@ -236,3 +236,56 @@ def test_primitive_ops_default_to_neutral_probabilities():
     assert Flip().p == 0.5
     assert ColorJitter().p == 1.0 and ColorJitter().gray_p == 0.0
     assert Grayscale().p == 1.0 and GaussianBlur(7).p == 1.0
+
+
+import stable_datasets.transforms as T  # noqa: E402
+
+
+class TestContrastPivotValidation:
+    """``ColorJitter(contrast_pivot="view")`` in front of a tubelet ``PatchMask`` fails when the pipeline is built."""
+
+    MSG = "not supported in front of a tubelet PatchMask"
+
+    def test_compose_rejects_it_at_construction(self):
+        with pytest.raises(ValueError, match=self.MSG):
+            T.Compose(
+                T.RandomResizedCrop(16),
+                T.ColorJitter(0.4, 0.4, 0.2, contrast_pivot="view"),
+                T.Normalize(),
+                T.PatchMask(8, keep_ratio=0.5, tubelet_size=2),
+            )
+
+    def test_every_multiview_branch_is_checked_when_it_is_built(self):
+        def bad():
+            return T.Compose(
+                T.ColorJitter(contrast_pivot="view", source="video"), T.PatchMask(8, tubelet_size=2, source="video")
+            )
+
+        with pytest.raises(ValueError, match=self.MSG):
+            T.MultiView({"ok": T.Compose(T.Normalize()), "bad": bad()})
+
+    def test_a_loader_rejects_it_before_any_worker_starts(self, tmp_path):
+        from stable_datasets.tests.loading.test_cuda_stages import _image_ds
+
+        with pytest.raises(ValueError, match=self.MSG):
+            _image_ds(tmp_path, n=4).loader(
+                2,
+                transforms=T.Compose(
+                    T.ColorJitter(contrast_pivot="view"), T.PatchMask(8, keep_ratio=0.5, tubelet_size=2)
+                ),
+                workers=2,
+            )
+
+    @pytest.mark.parametrize(
+        "ops",
+        [
+            lambda: (T.ColorJitter(0.4, 0.4, 0.2, contrast_pivot="view"), T.PatchMask(8, keep_ratio=0.5)),
+            lambda: (T.ColorJitter(0.4, 0.4, 0.2, contrast_pivot="image"), T.PatchMask(8, tubelet_size=2)),
+            lambda: (T.ColorJitter(0.4, 0.0, 0.2, contrast_pivot="view"), T.PatchMask(8, tubelet_size=2)),
+            lambda: (T.ColorJitter(contrast_pivot="view", source="a"), T.PatchMask(8, tubelet_size=2, source="b")),
+            lambda: (T.PatchMask(8, tubelet_size=2), T.ColorJitter(contrast_pivot="view")),
+        ],
+        ids=["sparse-2d", "exact-pivot", "no-contrast", "other-stream", "jitter-after-mask"],
+    )
+    def test_supported_combinations_still_build(self, ops):
+        T.Compose(*ops())

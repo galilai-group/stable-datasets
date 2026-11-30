@@ -227,6 +227,30 @@ class Plan:
     def __len__(self) -> int:
         return len(self.rows)
 
+    def slim(self) -> Plan:
+        """This plan without its per-piece arrays (pieces, units, reads, regions).
+
+        What remains (rows, record, label, base, params, boxes) is all a consumer of an already prepared decode needs,
+        and it is a few KB instead of tens of MB when a worker hands the plan to the main process.
+        """
+        empty = np.zeros(0, np.int64)
+        return Plan(
+            self.rows,
+            self.record,
+            self.label,
+            self.base,
+            self.params,
+            self.boxes,
+            Units(np.zeros(len(self) + 1, np.int64), empty),
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            Coalesced(empty, empty, empty, empty, empty),
+            None,
+        )
+
     @property
     def origin(self) -> np.ndarray:
         """Where each sample's region starts inside its base box: the chain's ``origin``."""
@@ -252,8 +276,10 @@ class Planner:
         index: SamplingIndex | None = None,
         sampler: Sampler | None = None,
         gap: int = COALESCE_GAP,
+        full_decode: bool = False,
     ):
         self.codec, self.records, self.chain = codec, records, chain
+        self.full_decode = bool(full_decode)
         self.index = index if index is not None else SamplingIndex.whole(len(records))
         self.sampler = sampler or Uniform()
         self.gap = int(gap)
@@ -261,9 +287,11 @@ class Planner:
     def plan(self, rng: np.random.Generator, n: int, rows=None, *, full_decode: bool = False) -> Plan:
         """A plan for ``n`` samples drawn by the sampler (or for the given sampling-index rows).
 
-        When ``full_decode=True`` (used by ``reference=True``), skips selective region pushdown and plans full-base
-        unit reads while still drawing identical transform parameters from ``rng``.
+        When ``full_decode=True`` (used by ``reference=True``, or always for a planner built with
+        ``full_decode=True``), skips selective region pushdown and plans full-base unit reads while still drawing
+        identical transform parameters from ``rng``.
         """
+        full_decode = full_decode or self.full_decode
         rec, codec = self.records, self.codec
         rows = self.sampler.draw(rng, self.index, n) if rows is None else np.asarray(rows, np.int64)
         record = np.asarray(self.index.record, np.int64)[rows]
@@ -356,6 +384,14 @@ def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
     return t.permute(2, 0, 1) if planner.codec.channels_last else t[None]
 
 
+def prepare_decode(plan: Plan, planner: Planner, buf: np.ndarray, piece_start: np.ndarray, decode_fast: Any) -> Any:
+    """The CPU half of a Site-1 decode (``None`` when the selected entry has none), safe to build in a CPU worker."""
+    entry = None if decode_fast is None else decode_fast.entry
+    if entry is None or entry.prepare is None:
+        return None
+    return entry.prepare(plan, planner, buf, piece_start)
+
+
 def decode_plan_canvas(
     plan: Plan,
     planner: Planner,
@@ -364,14 +400,18 @@ def decode_plan_canvas(
     *,
     decode_fast: Any = None,
     device: str = "cpu",
+    prepared: Any = None,
 ) -> tuple[Any | None, list | None, Any, np.ndarray, np.ndarray]:
     """Decode ``plan`` preserving a Site-1 ``DecodedCanvas`` when matched (avoiding per-sample slicing for Site-2).
+
+    ``prepared`` is :func:`prepare_decode`'s result when a worker already ran it (then ``plan`` may be ``Plan.slim()``).
 
     Returns ``(canvas_or_none, decoded_list_or_none, effective_params, effective_origins, dct_scales)``.
     """
     n = len(plan)
     if decode_fast is not None and decode_fast.entry is not None:
-        canvas = decode_fast.entry.fn(plan, planner, buf, piece_start, device=device)
+        extra = {} if prepared is None else {"prepared": prepared}
+        canvas = decode_fast.entry.fn(plan, planner, buf, piece_start, device=device, **extra)
         dct_scales = canvas.dct_scales
         eff_origin = canvas.scaled_origin_in_base(plan.base)
         eff_params = rescale_params_for_dct(planner.chain, plan.params, dct_scales, canvas.full_shapes, plan.base)

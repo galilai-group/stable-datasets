@@ -1168,7 +1168,7 @@ def fast_jax_img2d_paired_spatial(
             img_boxes[:, 1] = np.where(pre_flip, w_full - boxes[:, 3], img_boxes[:, 1])
             img_boxes[:, 3] = np.where(pre_flip, w_full - boxes[:, 1], img_boxes[:, 3])
         total_flip = pre_flip ^ post_flip
-        sr = np.array([spatial_op.sampling_ratio(in_shapes[i]) for i in range(b)], dtype=np.int32)
+        sr = spatial_op.sampling_ratios(in_shapes)
 
         for img_src in plan.paired_image_sources:
             img_val = get_path(out, img_src)

@@ -65,8 +65,10 @@ class FakeCuda:
         self.default = FakeStream("default", self.log)
         self.loader = FakeStream("loader", self.log)
         self.active = "default"
+        self.streams_created = 0
 
     def Stream(self, device):  # noqa: N802
+        self.streams_created += 1
         return self.loader
 
     def Event(self):  # noqa: N802

@@ -194,6 +194,13 @@ class RandomResizedCrop(Op):
         max_side = math.sqrt(self.scale[1] * shape[0] * shape[1] * self.ratio[1])
         return max(1, math.ceil(max_side / min(out_h, out_w)))
 
+    def sampling_ratios(self, shapes: np.ndarray) -> np.ndarray:
+        """:meth:`sampling_ratio` of every row of ``shapes`` (``(B, >=2)`` ``h, w, ...``) as an int32 array."""
+        out_h, out_w = self._out_hw()
+        shapes = np.asarray(shapes, dtype=np.float64)
+        max_side = np.sqrt(self.scale[1] * shapes[:, 0] * shapes[:, 1] * self.ratio[1])
+        return np.maximum(1, np.ceil(max_side / min(out_h, out_w))).astype(np.int32)
+
     def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
         out_h, out_w = self._out_hw()
         return np.broadcast_to(np.array([out_h, out_w], dtype=np.int64), shapes.shape).copy()
@@ -303,10 +310,10 @@ class RandomResizedCrop(Op):
             return out.reshape(b, *lead_mid, out_h, out_w)
 
         in_shapes = params["_in"]
-        ratios = {self.sampling_ratio(in_shapes[i]) for i in range(b)}
+        ratios = np.unique(self.sampling_ratios(in_shapes))
         if len(ratios) != 1:
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
-        sampling_ratio = next(iter(ratios))
+        sampling_ratio = int(ratios[0])
 
         from torchvision.ops import roi_align
 

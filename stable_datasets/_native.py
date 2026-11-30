@@ -1,8 +1,8 @@
 """Small C helpers (``csrc/*.c``), loaded with ctypes, which releases the GIL for every call so threads run in parallel.
 
 A wheel ships them prebuilt (``_<name>.so`` next to their package, libjpeg-turbo linked in); otherwise, or if that copy
-was built from another version of the source, they are compiled once into ``~/.cache/stable-datasets`` (needs a C
-compiler).
+was built from another version of the source, they are compiled once into ``~/.cache/stable-datasets`` or, when that is
+read-only, over quota or ``noexec``, into ``<tempdir>/stable-datasets-<uid>`` (needs a C compiler).
 
     lib = _native.load("pread_many.c", csrc_dir=..., prebuilt_dir=...)
     lib = _native.load("jpeg_restart.c", libs=["jpeg"], csrc_dir=..., prebuilt_dir=...)
@@ -14,7 +14,9 @@ cache). Where they cannot be built, callers fall back to slower paths and warn o
 import ctypes
 import hashlib
 import os
+import re
 import subprocess
+import tempfile
 import warnings
 
 
@@ -64,12 +66,43 @@ def load(source, libs=(), *, csrc_dir=None, prebuilt_dir=None):
             return lib
     with open(path) as f:
         src = f.read()
-    d = os.path.expanduser(os.environ.get("SDS_NATIVE_CACHE", "~/.cache/stable-datasets"))
     cflags = os.environ.get("NATIVE_CFLAGS", "-O2").split()
     key = hashlib.sha1((src + " ".join(libs) + " ".join(cflags)).encode()).hexdigest()[:12]
-    so = f"{d}/{name}-{key}.so"
+    last = None
+    for d in cache_dirs():
+        try:
+            return ctypes.CDLL(_build(name, path, libs, cflags, f"{d}/{name}-{key}.so"))
+        except OSError as e:
+            last = e
+            if not _unusable_dir(e):
+                raise
+    raise last
+
+
+def cache_dirs():
+    """Where compiled helpers are cached, in order: ``SDS_NATIVE_CACHE`` (default ``~/.cache/stable-datasets``), then a
+    per-user directory under the system temp dir for homes that are read-only, over quota or mounted ``noexec``."""
+    home = os.path.expanduser(os.environ.get("SDS_NATIVE_CACHE", "~/.cache/stable-datasets"))
+    uid = os.getuid() if hasattr(os, "getuid") else "user"
+    tmp = os.path.join(tempfile.gettempdir(), f"stable-datasets-{uid}")
+    return [home] if home == tmp else [home, tmp]
+
+
+_UNUSABLE_DIR = re.compile(
+    r"permission denied|read-only file system|no space left|quota exceeded|cannot (?:create|open output)|failed to map|"
+    r"operation not permitted",
+    re.IGNORECASE,
+)
+
+
+def _unusable_dir(err):
+    """True when ``err`` says the cache directory (not the C source or compiler) is the problem."""
+    return isinstance(err, (PermissionError, NotADirectoryError)) or bool(_UNUSABLE_DIR.search(str(err)))
+
+
+def _build(name, path, libs, cflags, so):
     if not os.path.exists(so):
-        os.makedirs(d, exist_ok=True)
+        os.makedirs(os.path.dirname(so), exist_ok=True)
         tmp = f"{so}.{os.getpid()}"
         try:
             subprocess.run(
@@ -78,10 +111,14 @@ def load(source, libs=(), *, csrc_dir=None, prebuilt_dir=None):
                 capture_output=True,
                 text=True,
             )
+        except FileNotFoundError:
+            raise OSError(f"building {name} failed: no C compiler (cc) on PATH") from None
         except subprocess.CalledProcessError as e:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
             raise OSError(f"building {name} failed:\n{e.stderr}") from None
         os.replace(tmp, so)  # atomic: concurrent processes may build at once
-    return ctypes.CDLL(so)
+    return so
 
 
 HOW = (

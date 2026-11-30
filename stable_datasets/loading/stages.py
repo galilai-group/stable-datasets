@@ -5,13 +5,14 @@ A CUDA loader splits every batch across two kinds of process so no worker ever c
 * **CPU stage** (``torch.utils.data.DataLoader`` workers): planning, reads, CPU decode, and any op that cannot run on a
   GPU (a plain Python / PIL / numpy callable, ``Tokenize``, ...). It hands a :class:`StagedBatch` of CPU tensors to the
   main process through PyTorch's shared-memory IPC (pinned by its ``pin_memory`` thread).
-* **CUDA stage** (the main process, one dedicated ``torch.cuda.Stream``): non-blocking host-to-device copy, Site-1 GPU
-  decode and Site-2 fused views. :func:`prefetch_cuda` runs it one batch ahead of the consumer, so GPU decode and views
-  overlap the consumer's compute on the default stream.
+* **CUDA stage** (the main process, one dedicated ``torch.cuda.Stream`` per loader, reused by every epoch):
+  non-blocking host-to-device copy, Site-1 GPU decode and Site-2 fused views. :func:`prefetch_cuda` runs it one batch
+  ahead of the consumer, so GPU decode and views overlap the consumer's compute on the default stream.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -77,11 +78,15 @@ def check_prefix_cuda_free(prefix: tuple[Node, ...], workers: int) -> None:
 
 
 def map_tensors(obj: Any, fn: Callable[[Any], Any]) -> Any:
-    """Apply ``fn`` to every ``torch.Tensor`` leaf of nested dicts / lists / tuples; other leaves pass through."""
+    """Apply ``fn`` to every ``torch.Tensor`` leaf of nested dicts / lists / tuples / dataclasses; others pass through."""
     import torch
 
     if isinstance(obj, torch.Tensor):
         return fn(obj)
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return dataclasses.replace(
+            obj, **{f.name: map_tensors(getattr(obj, f.name), fn) for f in dataclasses.fields(obj)}
+        )
     if isinstance(obj, Mapping):
         return {k: map_tensors(v, fn) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -115,7 +120,8 @@ def check_worker_stage_cpu(staged: StagedBatch, *, stage: str) -> None:
     if torch.utils.data.get_worker_info() is None:
         return
     if torch.cuda.is_initialized() or any(
-        _has_cuda_tensor(x) for x in (staged.batch, staged.src, staged.extras, staged.buf, staged.piece_start)
+        _has_cuda_tensor(x)
+        for x in (staged.batch, staged.src, staged.extras, staged.buf, staged.piece_start, staged.canvas)
     ):
         raise RuntimeError(WORKER_CUDA_MESSAGE.format(stage=stage))
 
@@ -129,7 +135,9 @@ class StagedBatch:
       * ``"view"``: dataset-backed; ``src`` holds the stacked source tensors, ``params`` the drawn Site-2 parameters and
         ``extras`` the collated passthrough columns. The CUDA stage runs the fused views.
       * ``"codec"``: codec-planned; ``plan`` plus the fetched compressed ``buf`` / ``piece_start`` (contiguous uint8 /
-        int64 tensors). The CUDA stage runs Site-1 GPU decode and Site-2.
+        int64 tensors). The CUDA stage runs Site-1 GPU decode and Site-2. When the Site-1 entry has a CPU ``prepare``
+        half, the worker ran it: ``canvas`` holds its result (offsets as tensors), ``plan`` is ``Plan.slim()`` and
+        ``piece_start`` is empty, so the main process unpickles a few KB instead of every unit's arrays.
       * ``"hybrid"``: codec-planned and decoded on the CPU; ``src["canvas"]`` is the padded pixel canvas after the CPU
         prefix, ``params`` its geometry and the drawn Site-2 parameters. The CUDA stage runs the fused Site-2 view.
     """
@@ -143,6 +151,7 @@ class StagedBatch:
     plan: Any = None
     buf: Any = None
     piece_start: Any = None
+    canvas: Any = None
 
     def pin_memory(self) -> StagedBatch:
         """Hook called by the ``DataLoader`` pin-memory thread."""
@@ -150,7 +159,7 @@ class StagedBatch:
         def _pin(t: Any) -> Any:
             return t if t.is_cuda or t.is_pinned() else t.pin_memory()
 
-        for name in ("batch", "src", "extras", "buf", "piece_start"):
+        for name in ("batch", "src", "extras", "buf", "piece_start", "canvas"):
             setattr(self, name, map_tensors(getattr(self, name), _pin))
         return self
 
@@ -201,8 +210,14 @@ def prefetch_cuda(
     device: Any,
     *,
     runtime: Any = None,
+    streams: dict[str, Any] | None = None,
 ) -> Iterator[Any]:
     """Run ``finish`` (H2D + GPU decode + views) on a dedicated CUDA stream, one batch ahead of the consumer.
+
+    ``streams`` is the owning loader's cache of loader streams (one per device): the stream is created on first use
+    and then reused by every later call. The caching allocator keeps a separate block pool per stream, so a fresh
+    stream per epoch would never reuse the previous epoch's cached blocks and the reserved pool would grow by the
+    epoch's working set every ``iter()``. Without a cache a private stream lives for this call only.
 
     Batch ``k + 1`` is enqueued on the loader stream before batch ``k`` is yielded, so it runs while the consumer
     computes on the default stream. Before yielding, the consumer's current stream waits on the loader stream and every
@@ -210,7 +225,12 @@ def prefetch_cuda(
     stay referenced until the stream's event for them completes (a non-blocking copy may still be reading them).
     """
     rt = _TorchCuda if runtime is None else runtime
-    stream = rt.Stream(device)
+    key = str(device)
+    stream = None if streams is None else streams.get(key)
+    if stream is None:
+        stream = rt.Stream(device)
+        if streams is not None:
+            streams[key] = stream
     in_flight: deque[tuple[Any, StagedBatch]] = deque()
 
     def _stage() -> Any:

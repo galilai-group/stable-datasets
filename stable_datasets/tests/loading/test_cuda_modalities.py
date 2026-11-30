@@ -13,7 +13,7 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.loading._batches import DatasetPlanBatches, make_control
-from stable_datasets.schema import Features, Sequence, Series, Tokens, Value, Video
+from stable_datasets.schema import Audio, Features, Sequence, Series, Tokens, Value, Video
 from stable_datasets.storage import VideoFramesStorage
 from stable_datasets.tests.loading.test_cuda_stages import _same, fake_cuda, needs_cuda  # noqa: F401
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
@@ -147,6 +147,82 @@ def test_trailing_compiled_callable_on_waveform_mel_runs_on_the_cuda_stream(tmp_
     for a, b in zip(got, ref):
         _same(a, b, atol=1e-4)
     assert fake_compile.calls > 0
+
+
+def _audio_ds(tmp_path, n=12):
+    rng = np.random.default_rng(4)
+    features = Features({"audio": Audio(sample_rate=16000), "label": Value("int64")})
+    rows = [
+        {"audio": {"array": rng.standard_normal(3000 + 50 * i).astype(np.float32), "sample_rate": 16000}, "label": i}
+        for i in range(n)
+    ]
+    return _make_lance_dataset(tmp_path, features, rows)
+
+
+def _spec_tf():
+    return T.Compose(
+        T.RandomCrop1D(2048),
+        T.LogMelSpectrogram(sample_rate=16000, n_fft=256, hop_length=128, n_mels=16),
+        T.TimeMask(8, p=1.0),
+        T.FreqMask(4, p=1.0),
+        warn_fusion_breaks=False,
+    )
+
+
+def _gain_tf():
+    return T.Compose(T.RandomCrop1D(2048), T.RandomGain((-3.0, 3.0)), T.PolarityInvert(0.5), warn_fusion_breaks=False)
+
+
+@use_fake_cuda
+@pytest.mark.parametrize("tf_factory", [_spec_tf, _gain_tf], ids=["log-mel", "waveform"])
+def test_audio_column_runs_site2_on_the_cuda_stream_and_matches_reference(tmp_path, tf_factory):
+    ds = _audio_ds(tmp_path)
+    loader = ds.loader(4, transforms=tf_factory(), device="cuda", workers=0, pin_memory=False, seed=3)
+    cs = loader._dataset_spec.cuda
+    assert cs is not None and cs.view_plan.branches[0].signature[0].startswith("audio.")
+    assert [type(op).__name__ for op in cs.prefix.ops] == ["RandomCrop1D"]
+    staged = _first_staged(loader)
+    assert staged.kind == "view" and staged.src["audio"].shape == (4, 2048)
+    assert ("audio_sample_rate" in staged.src) == (tf_factory is _gain_tf)
+    assert loader.explain().main_stages[-1].startswith("site-2 view FAST[audio.")
+
+    ref = list(ds.loader(4, transforms=tf_factory(), reference=True, seed=3))
+    got = list(loader)
+    assert len(got) == len(ref) == 3
+    for a, b in zip(got, ref):
+        assert a.keys() == b.keys()
+        _same(a, b, atol=1e-4)
+
+
+@pytest.mark.parametrize("tf_factory", [_spec_tf, _gain_tf], ids=["log-mel", "waveform"])
+def test_audio_column_cpu_loader_uses_the_fused_batch_path_and_matches_reference(tmp_path, tf_factory):
+    ds = _audio_ds(tmp_path)
+    got = list(ds.loader(4, transforms=tf_factory(), workers=0, seed=3))
+    ref = list(ds.loader(4, transforms=tf_factory(), reference=True, seed=3))
+    assert len(got) == len(ref) == 3
+    for a, b in zip(got, ref):
+        assert a.keys() == b.keys()
+        _same(a, b, atol=1e-5)
+
+
+@use_fake_cuda
+def test_ragged_audio_without_a_crop_falls_back_to_the_cpu_workers(tmp_path):
+    ds = _audio_ds(tmp_path)
+    tf = T.Compose(T.RandomGain((-3.0, 3.0)), warn_fusion_breaks=False)
+    loader = ds.loader(4, transforms=tf, device="cuda", workers=0, pin_memory=False, seed=3)
+    assert _first_staged(loader).kind == "ready"
+    ref = list(ds.loader(4, transforms=tf, reference=True, seed=3))
+    for a, b in zip(list(loader), ref):
+        _same(a, b, atol=1e-5)
+
+
+def test_freq_mask_binds_to_series_waveform_columns_without_an_explicit_source(tmp_path):
+    ds = _wave_ds(tmp_path)
+    got = list(ds.loader(4, transforms=_spec_tf(), workers=0, seed=3))
+    ref = list(ds.loader(4, transforms=_spec_tf(), reference=True, seed=3))
+    assert got[0]["wave"].shape == (4, 16, 17)
+    for a, b in zip(got, ref):
+        _same(a, b, atol=1e-5)
 
 
 def _text_tf(**kw):

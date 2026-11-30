@@ -950,7 +950,7 @@ def test_plan_loader_rejects_unknown_backend_and_layout(jpeg_store):
         PlanLoader(planner, source, 2, backend="numpy")
     with pytest.raises(ValueError):
         PlanLoader(planner, source, 2, backend="jax", layout="HWCN")
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError, match="optimize must be one of"):
         PlanLoader(planner, source, 2, backend="jax", optimize=True)
 
 

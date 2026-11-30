@@ -121,6 +121,10 @@ def grid_cover_regions(
     ``shape``, ``unit``: ``(n, ndim)`` record sizes and cell sizes; ``boxes``: ``(M, 2 * ndim)`` starts then stops;
     ``offsets``: ``(n + 1,)`` CSR offsets assigning boxes to samples. Every grid cell overlapped by one or more
     boxes of sample ``i`` is returned at most once, in ascending row-major cell-id order.
+
+    Each box covers one contiguous run of cells per row of its footprint, so the union is a difference array over the
+    batch's cells (``O(cells + runs)``) rather than a sort of every (box, cell) pair. Batches whose grids are far
+    larger than their footprints (huge slides, tiny patches) take :func:`_grid_cover_regions_sorted`.
     """
     shape = np.atleast_2d(np.asarray(shape, dtype=np.int64))
     unit = np.broadcast_to(np.atleast_2d(np.asarray(unit, dtype=np.int64)), shape.shape)
@@ -129,9 +133,64 @@ def grid_cover_regions(
     n = len(offsets) - 1
     if len(shape) != n:
         raise ValueError(f"shape length {len(shape)} does not match {n} samples")
+    empty_units = Units(np.zeros(n + 1, dtype=np.int64), np.zeros(0, dtype=np.int64))
     if len(boxes) == 0:
-        return Units(np.zeros(n + 1, dtype=np.int64), np.zeros(0, dtype=np.int64))
+        return empty_units
+    ndim = shape.shape[1]
+    if boxes.shape != (len(boxes), 2 * ndim):
+        raise ValueError(f"boxes must be (M, {2 * ndim}), got {boxes.shape}")
 
+    box_sample = np.repeat(np.arange(n, dtype=np.int64), np.diff(offsets))
+    shp, un = shape[box_sample], unit[box_sample]
+    lo = np.clip(boxes[:, :ndim], 0, shp)
+    hi = np.clip(boxes[:, ndim:], 0, shp)
+    first = lo // un
+    live = ~(hi <= lo).any(axis=1)
+    span = np.where(live[:, None], (np.maximum(hi, 1) - 1) // un - first + 1, 0)
+    if not live.any():
+        return empty_units
+
+    cells = -(-shape // unit)
+    cells_per_sample = np.prod(cells, axis=1, dtype=np.int64)
+    total_cells = int(cells_per_sample.sum())
+    covered_pairs = int(np.prod(span, axis=1, dtype=np.int64).sum())
+    if total_cells > 4 * covered_pairs + (1 << 16):
+        return _grid_cover_regions_sorted(shape, unit, boxes, offsets)
+
+    live_idx = np.flatnonzero(live)
+    first, span, sample = first[live_idx], span[live_idx], box_sample[live_idx]
+    strides = np.ones((n, ndim), np.int64)
+    for d in range(ndim - 2, -1, -1):
+        strides[:, d] = strides[:, d + 1] * cells[:, d + 1]
+    cell_off = np.zeros(n + 1, np.int64)
+    np.cumsum(cells_per_sample, out=cell_off[1:])
+
+    lines_per_box = np.prod(span[:, :-1], axis=1, dtype=np.int64)
+    box_of_line = np.repeat(np.arange(len(sample), dtype=np.int64), lines_per_box)
+    rem = np.arange(len(box_of_line), dtype=np.int64) - np.repeat(
+        np.cumsum(lines_per_box) - lines_per_box, lines_per_box
+    )
+    line_sample = sample[box_of_line]
+    run_start = cell_off[line_sample] + first[box_of_line, ndim - 1]
+    for d in range(ndim - 2, -1, -1):
+        rem, coord = np.divmod(rem, span[box_of_line, d])
+        run_start += (first[box_of_line, d] + coord) * strides[line_sample, d]
+    run_end = run_start + span[box_of_line, ndim - 1]
+
+    delta = np.bincount(run_start, minlength=total_cells + 1) - np.bincount(run_end, minlength=total_cells + 1)
+    covered = np.flatnonzero(np.cumsum(delta[:total_cells]) > 0)
+    offsets_out = np.searchsorted(covered, cell_off).astype(np.int64)
+    return Units(offsets_out, covered - np.repeat(cell_off[:-1], np.diff(offsets_out)))
+
+
+def _grid_cover_regions_sorted(
+    shape: np.ndarray,
+    unit: np.ndarray,
+    boxes: np.ndarray,
+    offsets: np.ndarray,
+) -> Units:
+    """:func:`grid_cover_regions` by expanding every (box, cell) pair, sorting and dropping duplicates."""
+    n = len(offsets) - 1
     counts = np.diff(offsets)
     box_sample = np.repeat(np.arange(n, dtype=np.int64), counts)
     box_units = grid_cover(shape[box_sample], unit[box_sample], boxes)

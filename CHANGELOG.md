@@ -1,5 +1,27 @@
 # Unreleased
 
+- Stage 2/3 stability, usability and throughput (Hydra `qed` findings)
+  - `optimize="exact" | "approx" | "off"` and `disable={"dct_downscale", "sparse_c2_pivot", "sparse_decode",
+    "fused_views"}` on `ds.loader(...)` / `PlanLoader` (`stable_datasets.loading.optimize`). `exact` (default) is
+    lossless; `approx` adds reduced-size DCT decode (`dct_scale="auto"`) and the C2 view contrast pivot in front of a
+    sparse `PatchMask`; `off` is the reference path and `reference=True` is its alias. Explicit `dct_scale=` /
+    `contrast_pivot="view"` settings are kept (also under `off`, which only turns `dct_scale="auto"` into `1/1`)
+    unless the matching `disable` removes them
+  - one `torch.cuda.Stream` per loader instead of one per `iter()`: reserved CUDA memory no longer grows with every
+    epoch or early break; `close()` synchronizes it
+  - workers exit through `os._exit(0)` after flushing (`worker_init`), so `close()` after an early break no longer
+    aborts workers with `terminate called without an active exception`
+  - throughput: `Planner.plan()` is 1.6x to 2.7x faster (difference-array `grid_cover_regions`, vectorized
+    coalescing); a CUDA `bytes` stage builds the Site-1 decode's CPU half (`FastEntry.prepare`) in the worker and
+    ships `Plan.slim()` plus offset tensors, taking the plan unpickle and canvas prepare off the main process
+    (`profiling/planner_microbench.py`); `RandomResizedCrop.sampling_ratios` is vectorized
+  - `Audio` columns run the fused Site-2 views (CPU and CUDA stream) like `Series` waveforms, with
+    `<col>_sample_rate` kept when the chain stays a waveform; `FreqMask` binds to `Series` waveform columns
+    without `source="wave"`
+  - `_native` falls back to `<tempdir>/stable-datasets-<uid>` when `~/.cache/stable-datasets` is read-only, over
+    quota or `noexec`, and warns only when compiling itself fails
+  - `ColorJitter(contrast_pivot="view")` in front of a tubelet `PatchMask` raises when the `Compose` is built
+
 - `materialize`: a lossy or task-specific copy of a dataset, made once and reused (`docs/source/introduction/materialize.rst`)
   - `codec.prepare(raw, **opts)` for every media feature (`ImagePrep`, `AudioPrep`, `SeriesPrep`, `TextPrep`,
     `VideoPrep`): frozen options validated when built, `describe()` as JSON, `check_chain` for provenance warnings

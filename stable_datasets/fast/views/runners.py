@@ -69,7 +69,7 @@ def extract_branch_arrays(
         boxes[:, 1] -= orig[:, 1]
         boxes[:, 3] -= orig[:, 1]
 
-    sr = np.array([rrc.sampling_ratio(in_shapes[i]) for i in range(b)], dtype=np.int32)
+    sr = rrc.sampling_ratios(in_shapes)
 
     jitter = None
     hue = None
@@ -992,7 +992,7 @@ def fast_img2d_paired_spatial(
                 img_boxes[:, 1] = np.where(pre_flip, w_full - boxes[:, 3], img_boxes[:, 1])
                 img_boxes[:, 3] = np.where(pre_flip, w_full - boxes[:, 1], img_boxes[:, 3])
             total_flip = pre_flip ^ post_flip
-            sr = np.array([spatial_op.sampling_ratio(in_shapes[i]) for i in range(b)], dtype=np.int32)
+            sr = spatial_op.sampling_ratios(in_shapes)
             src_t, ly0, lx0, vh, vw, frames_t, is_video, _, ch_last = _unpack_source_for_canvas(img_t)
             ch = src_t.shape[-1] if ch_last else src_t.shape[-3]
             info = {

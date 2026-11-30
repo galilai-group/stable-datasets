@@ -105,6 +105,31 @@ def sparse_contrast_mask(
     return mask
 
 
+def check_contrast_pivot(ops: Sequence[Any]) -> None:
+    """Raise ``ValueError`` when ``ColorJitter(contrast_pivot="view")`` reaches a tubelet ``PatchMask`` (unsupported).
+
+    Runs when a ``Compose`` is built, so the mistake surfaces at construction instead of inside a worker's first batch.
+    """
+    for i, op in enumerate(ops):
+        if not isinstance(op, ColorJitter) or op.contrast == 0.0 or op.contrast_pivot != "view":
+            continue
+        stream = set(op.sources)
+        for nxt in ops[i + 1 :]:
+            if not isinstance(nxt, Op):
+                break
+            if not stream & set(nxt.sources):
+                continue
+            if isinstance(nxt, PatchMask):
+                if nxt.is_tubelet:
+                    raise ValueError(
+                        "ColorJitter(contrast_pivot='view') is not supported in front of a tubelet PatchMask"
+                    )
+                break
+            if not (isinstance(nxt, Flip) or getattr(nxt, "pointwise", False)):
+                break
+            stream = set(nxt.targets)
+
+
 class Compose(Combinator):
     """Sequential composition of ops and combinators.
 
@@ -166,6 +191,7 @@ class Compose(Combinator):
         from .random import fold_random_apply
 
         flat = [fold_random_apply(op) for op in flat]
+        check_contrast_pivot(flat)
         self.ops: tuple[Any, ...] = tuple(flat)
         self.record_params = bool(record_params)
         self.warn_fusion_breaks = bool(warn_fusion_breaks)

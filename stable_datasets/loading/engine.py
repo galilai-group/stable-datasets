@@ -10,15 +10,17 @@ Supports two execution surfaces through one ``PlanLoader`` class:
    v2 dict transforms into integer slots, and collates uniform tensors, nested ``MultiView`` outputs, metadata,
    and ragged 1D sequences (with right-padding and ``<col>_lengths``).
 
-Lossless speedups (partial multi-box decode, vectorized planner, slot compiler) are always active. Pass
-``reference=True`` for debugging / equivalence checks (forces full-record decode and uncompiled reference
-``apply``), and call ``loader.explain(analyze=True)`` for real byte/read/unit/ms profiling.
+Lossless speedups (partial multi-box decode, vectorized planner, slot compiler) are on by default
+(``optimize="exact"``). ``optimize="approx"`` adds reduced-size DCT decode and the C2 sparse contrast pivot,
+``optimize="off"`` (alias ``reference=True``) forces full-record decode and uncompiled reference ``apply``, and
+``disable={...}`` removes single rules (see :mod:`stable_datasets.loading.optimize`). Call
+``loader.explain(analyze=True)`` for real byte/read/unit/ms profiling.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -36,7 +38,8 @@ from ..transforms.explain import explain as explain_transform
 from ..transforms.node import first_ops_by_key, node_of, walk
 from ..transforms.random import fold_random_apply
 from ..transforms.sources import resolve_sources
-from .collate import collate_samples, collate_values
+from .collate import _is_audio_mapping, collate_samples, collate_values
+from .optimize import OptimizeMode, resolve_optimization
 from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch
 from .sampling import EpochSampler, Sampler, SamplingIndex, coerce_sampler
 from .stages import (
@@ -412,8 +415,12 @@ def decode_batch_bytes(
     view_plan: Any = None,
     backend: Literal["torch", "jax"] = "torch",
     layout: Literal["NCHW", "NHWC"] | None = None,
+    prepared: Any = None,
+    fused_views: bool = True,
 ) -> dict:
-    """Decode a fetched batch (Site-1), run its views / chain (Site-2), and collate it."""
+    """Decode a fetched batch (Site-1), run its views / chain (Site-2), and collate it.
+
+    ``prepared`` is the CPU half of the Site-1 decode when a worker already ran it (see ``prepare_decode``)."""
     eff_backend, eff_layout = resolve_backend_layout(backend, layout)
     if eff_backend == "jax":
         from ..fast.jax import require_jax
@@ -423,14 +430,15 @@ def decode_batch_bytes(
     sel = decode_fast if decode_fast is not None else _select_site1_decode(planner, device, reference)
     mod = _infer_loader_modality(planner, None, planner.chain)
     view_dev = "jax" if eff_backend == "jax" else device
-    if view_plan is None and not reference and planner.chain is not None:
+    use_views = fused_views and not reference
+    if view_plan is None and use_views and planner.chain is not None:
         view_fast, _, view_plan = _select_site2_view(planner.chain, view_dev, reference, modality=mod)
 
     canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
-        plan, planner, buf, piece_start, decode_fast=sel, device=device
+        plan, planner, buf, piece_start, decode_fast=sel, device=device, prepared=prepared
     )
 
-    if canvas is not None and not reference and view_plan is not None and view_plan.matched_all:
+    if canvas is not None and use_views and view_plan is not None and view_plan.matched_all:
         fast_res = execute_view_fast_canvas(
             canvas,
             view_plan,
@@ -477,6 +485,7 @@ def build_batch(
     view_plan: Any = None,
     backend: Literal["torch", "jax"] = "torch",
     layout: Literal["NCHW", "NHWC"] | None = None,
+    fused_views: bool = True,
 ) -> dict:
     """Build batch ``b`` from a codec ``Planner`` and ``ByteSource``."""
     plan, buf, piece_start = fetch_batch_bytes(
@@ -497,6 +506,7 @@ def build_batch(
         view_plan=view_plan,
         backend=backend,
         layout=layout,
+        fused_views=fused_views,
     )
 
 
@@ -671,9 +681,15 @@ def _prepare_site2(
         return None
 
     stacked_src: dict[str, torch.Tensor] = {}
+    sample_rates: dict[str, torch.Tensor] = {}
+    mel_out = any(bp.signature == ("audio.waveform_to_mel",) for bp in view_plan.branches if bp)
     for src in sources:
         vals = [get_path(s, src) for s in samples]
         if whole:
+            if all(_is_audio_mapping(v) for v in vals):
+                if not mel_out:
+                    sample_rates[f"{src}_sample_rate"] = torch.tensor([int(v["sample_rate"]) for v in vals])
+                vals = [v["array"] for v in vals]
             vals = [_as_tensor(v) for v in vals]
             if any(v is None for v in vals):
                 return None
@@ -697,7 +713,7 @@ def _prepare_site2(
     from ..transforms._paths import set_path
 
     src_batch: dict[str, Any] = {}
-    for src, tensor in stacked_src.items():
+    for src, tensor in {**stacked_src, **sample_rates}.items():
         src_batch = set_path(src_batch, src, tensor)
     return src_batch, params, raw
 
@@ -972,7 +988,6 @@ def _plan_cuda_stage(
     input_keys: Sequence[str],
     modality: str | None,
     workers: int,
-    dict_columns: frozenset[str] = frozenset(),
 ) -> _CudaStage | None:
     """Split ``transform`` for a CUDA loader, or ``None`` when the whole pipeline must run in the CPU workers.
 
@@ -993,9 +1008,7 @@ def _plan_cuda_stage(
         candidates.append((prefix_ops, suffix_ops))
     for pre, suf in candidates:
         if suf:
-            stage = _cuda_stage_for(
-                raw, pre, suf, device=device, input_keys=input_keys, modality=modality, dict_columns=dict_columns
-            )
+            stage = _cuda_stage_for(raw, pre, suf, device=device, input_keys=input_keys, modality=modality)
             if stage is not None:
                 return stage
     return None
@@ -1009,7 +1022,6 @@ def _cuda_stage_for(
     device: str,
     input_keys: Sequence[str],
     modality: str | None,
-    dict_columns: frozenset[str],
 ) -> _CudaStage | None:
     if isinstance(raw, Compose):
         suffix = Compose(*suffix_ops, warn_fusion_breaks=False)
@@ -1018,8 +1030,6 @@ def _cuda_stage_for(
         suffix, prefix = raw, None
     view_fast, branch_view_fast, view_plan = _select_site2_view(suffix, device, False, modality=modality)
     if view_plan is None or not view_plan.matched_all or not _selections_matched(view_fast, branch_view_fast):
-        return None
-    if any(bp.whole_batch and s in dict_columns for bp in view_plan.branches if bp for s in bp.sources):
         return None
     prefix_compiled = (
         compile_pipeline(prefix, input_keys=list(input_keys), warn_fusion_breaks=False) if prefix is not None else None
@@ -1259,6 +1269,8 @@ class PlanLoader:
         persistent_workers: bool | None = None,
         key: str = "image",
         reference: bool = False,
+        optimize: OptimizeMode | None = None,
+        disable: Collection[str] | None = None,
         drop_last: bool = False,
         pad_value: float | int | Mapping[str, float | int] = 0,
         device: Any = "cpu",
@@ -1278,6 +1290,9 @@ class PlanLoader:
             from ..fast.jax import require_jax
 
             require_jax()
+        self.optimization = resolve_optimization(optimize, disable, reference)
+        if planner is not None:
+            planner = self.optimization.apply_to_planner(planner)
         self.planner = planner
         self.source = source
         self.batch_size = int(batch_size)
@@ -1288,7 +1303,8 @@ class PlanLoader:
         self.batches = None if batches is None else int(batches)
         self.workers = int(workers)
         self.prefetch = int(prefetch)
-        self.reference = bool(reference)
+        self.reference = self.optimization.off or (_dataset_spec is not None and _dataset_spec.reference)
+        self.fused_views = self.optimization.fused_views and not self.reference
         self.drop_last = bool(drop_last)
         self.pad_value = pad_value
         self.device = _canonical_device(device, self.array_backend)
@@ -1302,6 +1318,7 @@ class PlanLoader:
         self._dataset_spec = _dataset_spec
         self._data_loader: Any = None
         self._ctrl: Any = None
+        self._cuda_streams: dict[str, Any] = {}
 
         tf_for_view = (
             _dataset_spec.transform if _dataset_spec is not None else (None if planner is None else planner.chain)
@@ -1324,11 +1341,11 @@ class PlanLoader:
         if self.cuda and planner is not None:
             cuda_decode = self._cuda_decode = _select_site1_decode(planner, self.device, self.reference)
             chain_cpu_only = any(n.cpu_only for n in walk(planner.chain)) if planner.chain is not None else False
-            if cuda_decode is not None and cuda_decode.matched and not self.reference and not chain_cpu_only:
+            if cuda_decode is not None and cuda_decode.matched and self.fused_views and not chain_cpu_only:
                 self.codec_stage, self.exec_device = "bytes", self.device
             else:
                 self._hybrid = (
-                    None if self.reference else _plan_hybrid(planner, self.device, mod_for_view, self.workers)
+                    _plan_hybrid(planner, self.device, mod_for_view, self.workers) if self.fused_views else None
                 )
                 self.codec_stage = "ready" if self._hybrid is None else "hybrid"
         elif self.cuda:
@@ -1345,7 +1362,7 @@ class PlanLoader:
             self.view_fast, self.branch_view_fast, self._view_plan = _select_site2_view(
                 tf_for_view,
                 "jax" if self.array_backend == "jax" else self.exec_device,
-                self.reference,
+                not self.fused_views,
                 modality=mod_for_view,
             )
 
@@ -1372,6 +1389,8 @@ class PlanLoader:
         drop_last: bool = False,
         columns: Sequence[str] | None = None,
         reference: bool = False,
+        optimize: OptimizeMode | None = None,
+        disable: Collection[str] | None = None,
         pad_value: float | int | Mapping[str, float | int] | None = None,
         index: SamplingIndex | None = None,
         backend: Literal["torch", "jax"] = "torch",
@@ -1390,9 +1409,15 @@ class PlanLoader:
         ``pin_memory`` defaults to ``True`` for CUDA, and ``persistent_workers`` to ``workers > 0``; ``prefetch`` is
         the DataLoader's ``prefetch_factor``.
 
+        ``optimize`` (``"exact"`` default, ``"approx"``, ``"off"``) and ``disable`` select the optimization level; see
+        :mod:`stable_datasets.loading.optimize`. ``reference=True`` is ``optimize="off"``. A dataset loader has no
+        decode to approximate, so only the pivot rule and ``fused_views`` apply here.
+
         Plain callables in ``transforms`` that no translator lowers into a native op break fusion and emit one
         ``FusionBreakWarning`` per pipeline; pass ``warn_fusion_breaks=False`` to silence it.
         """
+        optimization = resolve_optimization(optimize, disable, reference)
+        reference = not optimization.fused_views
         eff_backend, eff_layout = resolve_backend_layout(backend, layout)
         if eff_backend == "jax":
             from ..fast.jax import require_jax
@@ -1417,6 +1442,7 @@ class PlanLoader:
             active_transform = resolve_sources(
                 fold_random_apply(active_transform), features=base_ds.features, columns=col_tuple
             )
+            active_transform = optimization.apply_to_chain(active_transform)
 
         input_keys = list(base_ds.features.keys()) if col_tuple is None else list(col_tuple)
         compiled: CompiledPipeline | None = None
@@ -1455,15 +1481,12 @@ class PlanLoader:
 
         cuda_stage = None
         if normalize_device(dev) == "cuda" and not reference:
-            from ..features.audio import Audio
-
             cuda_stage = _plan_cuda_stage(
                 active_transform,
                 device=dev,
                 input_keys=input_keys,
                 modality=_infer_loader_modality(None, base_ds, active_transform),
                 workers=int(workers),
-                dict_columns=frozenset(k for k in input_keys if isinstance(base_ds.features.get(k), Audio)),
             )
 
         spec = _DatasetBatchSpec(
@@ -1499,7 +1522,8 @@ class PlanLoader:
             prefetch=prefetch,
             pin_memory=pin_memory,
             persistent_workers=persistent_workers,
-            reference=reference,
+            optimize=optimization.mode,
+            disable=optimization.disable,
             drop_last=drop_last,
             pad_value=resolved_pad_value,
             device=dev,
@@ -1559,7 +1583,7 @@ class PlanLoader:
     def _build_data_loader(self):
         import torch
 
-        from ._batches import DatasetPlanBatches, PlanBatches, make_control
+        from ._batches import DatasetPlanBatches, PlanBatches, make_control, worker_init
 
         self._ctrl = make_control(self.epoch, self.start, None, shared=self.workers > 0)
         stage = self._worker_stage()
@@ -1580,6 +1604,7 @@ class PlanLoader:
                 self.layout,
                 stage,
                 self._hybrid,
+                self.fused_views,
             )
         kw: dict[str, Any] = {}
         if self.workers > 0:
@@ -1587,6 +1612,7 @@ class PlanLoader:
                 "multiprocessing_context": "spawn",
                 "prefetch_factor": self.prefetch,
                 "persistent_workers": self.persistent_workers,
+                "worker_init_fn": worker_init,
             }
         return torch.utils.data.DataLoader(
             data, batch_size=None, num_workers=self.workers, pin_memory=self.pin_memory, **kw
@@ -1610,6 +1636,8 @@ class PlanLoader:
                 view_plan=self._view_plan,
                 backend=self.array_backend,
                 layout=self.layout,
+                prepared=staged.canvas,
+                fused_views=self.fused_views,
             )
             return to_device(batch, device)
         if staged.kind == "hybrid":
@@ -1649,10 +1677,14 @@ class PlanLoader:
             device = torch.device("cuda", torch.cuda.current_device())
         with torch.cuda.device(device):
             batches = iter(loader)
-        yield from prefetch_cuda(batches, lambda staged: self._finish_staged(staged, device), device)
+        yield from prefetch_cuda(
+            batches, lambda staged: self._finish_staged(staged, device), device, streams=self._cuda_streams
+        )
 
     def close(self) -> None:
         """Stop the DataLoader workers now (persistent workers otherwise live until the loader is collected)."""
+        for stream in self._cuda_streams.values():
+            stream.synchronize()
         loader, self._data_loader = self._data_loader, None
         iterator = None if loader is None else getattr(loader, "_iterator", None)
         if iterator is not None and hasattr(iterator, "_shutdown_workers"):
@@ -1721,6 +1753,9 @@ class PlanLoader:
             view = _view_label(self.view_fast, self.branch_view_fast)
             if self.codec_stage == "bytes":
                 worker = ["plan", "fetch compressed bytes", "pack into contiguous uint8 tensor"]
+                if self.decode_fast is not None and self.decode_fast.entry is not None:
+                    if self.decode_fast.entry.prepare is not None:
+                        worker.insert(2, "prepare decode (canvas geometry, per-MCU offsets)")
                 main = [
                     h2d,
                     f"site-1 decode {dec}",
@@ -1968,7 +2003,7 @@ class PlanLoader:
                 fast_res = None
                 if (
                     canvas is not None
-                    and not self.reference
+                    and self.fused_views
                     and self._view_plan is not None
                     and self._view_plan.matched_all
                 ):
