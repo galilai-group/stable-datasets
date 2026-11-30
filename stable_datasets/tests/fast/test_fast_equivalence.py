@@ -171,7 +171,7 @@ def _assert_batch_equivalent(
     exact_uint8: bool = False,
 ):
     """Reusable assertion comparing FAST output against reference=True output on identical drawn params."""
-    assert torch.equal(fast_batch["record"], ref_batch["record"])
+    assert torch.equal(fast_batch["record"].cpu(), ref_batch["record"].cpu())
     for key in fast_batch:
         if key in ("record", "batch", "label"):
             continue

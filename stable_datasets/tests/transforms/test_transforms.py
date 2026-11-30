@@ -207,14 +207,29 @@ def test_the_fused_view_kernel_takes_the_same_parameters():
     rrc = RandomResizedCrop(64, scale=(0.3, 1.0))
     chain = Compose(rrc, Flip(), ColorJitter(p=1.0, gray_p=0.3), Normalize())
     params = chain.draw(np.random.default_rng(0), [[H, W]] * B)
-    box = torch.tensor(params[0]["box"][:, [1, 0, 3, 2]], dtype=torch.float32, device="cuda")
+    box = torch.tensor(params[0]["box"][:, [1, 0, 3, 2]], dtype=torch.float32, device="cuda").contiguous()
     max_side = math.sqrt(rrc.scale[1] * H * W * rrc.ratio[1])
     views = Views(box, torch.tensor(params[1]["flip"], device="cuda"),
-                  torch.tensor(params[2]["jitter"], dtype=torch.float32, device="cuda"), rrc.size,
+                  torch.tensor(params[2]["jitter"], dtype=torch.float32, device="cuda").contiguous(), rrc.size,
                   rrc.sampling_ratio((H, W)), B, min(max_side, max(H, W)))  # fmt: skip
     fused = view_frames(clip, views)
     ref = torch.stack([chain.apply(clip[b].permute(0, 3, 1, 2), params, b) for b in range(B)])
     assert (fused - ref).abs().max() < 2e-4
+
+
+def test_the_view_kernels_reject_non_contiguous_parameters():
+    """The kernels index box / flip / jitter by row * width: a column-indexed (strided) box would silently read the
+    wrong rows for B > 1, so Views must hand them over contiguous."""
+    pytest.importorskip("triton")
+    from stable_datasets.fast.views import Views, view_frames
+
+    clip = torch.zeros(2, 1, 32, 32, 3, dtype=torch.uint8)
+    boxes = np.array([[0, 0, 32, 32], [0, 0, 32, 32]], dtype=np.float32)[:, [1, 0, 3, 2]]
+    strided = torch.tensor(boxes, dtype=torch.float32).t().contiguous().t()
+    assert not strided.is_contiguous()
+    flip = torch.zeros(2, dtype=torch.bool)
+    with pytest.raises(ValueError, match="Views.box"):
+        view_frames(clip, Views(strided, flip, None, 16, 1, 2, 32.0))
 
 
 def test_primitive_ops_default_to_neutral_probabilities():

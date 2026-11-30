@@ -127,7 +127,8 @@ def test_fit():
 
 def test_decode_resized(store):
     s = Mp4Store(store[0])
-    assert s.decode(1, 4, 16, size=(64, 80)).shape == (16, 64, 80, 3)
+    v = int(np.flatnonzero(s.n >= 20)[0])  # the store lists videos in worker-finish order; one has only 15 frames
+    assert s.decode(v, 4, 16, size=(64, 80)).shape == (16, 64, 80, 3)
 
 
 def test_encode_keyframes_every_keyint():

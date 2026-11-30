@@ -549,6 +549,7 @@ class _Info:
 
 def test_worker_guard_raises_pointing_at_workers_0_when_cuda_is_initialized(monkeypatch):
     staged = StagedBatch("ready", batch={"x": torch.zeros(1)})
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)  # a GPU host's earlier tests may have set it
     check_worker_stage_cpu(staged, stage="t")  # main process: allowed
     monkeypatch.setattr(torch.utils.data, "get_worker_info", lambda: _Info())
     check_worker_stage_cpu(staged, stage="t")  # CPU-only worker: fine

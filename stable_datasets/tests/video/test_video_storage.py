@@ -61,11 +61,14 @@ def test_mp4_store_windows(tmp_path):
     clips = ds.set_video_decode(num_frames=8, output="numpy", dtype="uint8", scale="none", layout="THWC")
     # windows start on keyframes (every 4 frames): (23 - 8) // 4 + 1 + (30 - 8) // 4 + 1
     assert len(clips) == 4 + 6
-    first, last = clips[0], clips[len(clips) - 1]
-    assert first["video"].shape == (8, 96, 128, 3) and first["video"].dtype == np.uint8
-    assert last["video"].shape == (8, 128, 96, 3)  # the portrait video, read back portrait
-    assert {first["label"], last["label"]} == {10, 11}
-    assert clips[1]["start_frame"] - clips[0]["start_frame"] == 4
+    # the store lists videos in the order its workers finish them, so identify each clip by its label
+    shapes = {10: (8, 96, 128, 3), 11: (8, 128, 96, 3)}  # the portrait video (11) is read back portrait
+    rows = [clips[i] for i in range(len(clips))]
+    assert sorted(r["label"] for r in rows) == [10] * 4 + [11] * 6
+    for r in rows:
+        assert r["video"].shape == shapes[r["label"]] and r["video"].dtype == np.uint8
+    starts = {label: [r["start_frame"] for r in rows if r["label"] == label] for label in shapes}
+    assert all(np.diff(s).tolist() == [4] * (len(s) - 1) for s in starts.values())
     with pytest.raises(ValueError, match="frame_skip must be 0"):
         ds.set_video_decode(num_frames=4, frame_stride=2)
 

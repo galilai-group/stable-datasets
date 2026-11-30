@@ -130,8 +130,8 @@ if triton is not None:
         f = (row % B) * T + t
         # the window: clamped to the frame, a pixel past every bilinear tap from its edges (the frame's own edges
         # where it is clamped, so roi_align's border rules apply unchanged)
-        r0 = tl.minimum(tl.maximum(tl.extra.cuda.libdevice.floor(py - 0.5) - 1, 0.0), (H - KK) * 1.0).to(tl.int32)
-        c0 = tl.minimum(tl.maximum(tl.extra.cuda.libdevice.floor(px - 0.5) - 1, 0.0), (W - KK) * 1.0).to(tl.int32)
+        r0 = tl.minimum(tl.maximum(tl.floor(py - 0.5) - 1, 0.0), (H - KK) * 1.0).to(tl.int32)
+        c0 = tl.minimum(tl.maximum(tl.floor(px - 0.5) - 1, 0.0), (W - KK) * 1.0).to(tl.int32)
         ys = r0 + tl.arange(0, KK)
         xs = c0 + tl.arange(0, KK)
         win = tl.load(frames + f.to(tl.int64) * sf + ys[:, None] * sh + xs[None, :] * 3 + ch).to(tl.float32)
@@ -659,6 +659,9 @@ def _run(clip, p, idx, out, pivot, mean, std):
     B, T, H, W, C = clip.shape
     if C != 3 or clip.dtype != torch.uint8 or not clip.is_contiguous():
         raise ValueError("clip: a contiguous (B, T, H, W, 3) uint8 tensor")
+    for name, t in (("box", p.box), ("flip", p.flip), ("jitter", p.jitter)):
+        if t is not None and not t.is_contiguous():  # the kernels index these by row * width
+            raise ValueError(f"Views.{name}: a contiguous tensor (call .contiguous() after column indexing)")
     if p.size % PATCH:
         raise ValueError(f"view size {p.size}: not a multiple of {PATCH}")
     G = p.size // PATCH

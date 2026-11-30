@@ -347,7 +347,8 @@ if triton is not None:
                     tl.store(mv + o * 2 + 1, zero8.to(tl.int16), mask=intr)
                 tl.store(mbtype + mb, zero8 + 2, mask=i4m)
                 tl.store(mbtype + mb, zero8 + 3, mask=i16m)
-                tl.store(modes + mb * 2, ((t - 1) % 4).to(tl.int8), mask=i16m)
+                # I4x4 has no 16x16 mode: 0, as in h264_parse (the buffer is reused, so it must be written)
+                tl.store(modes + mb * 2, tl.where(i16m, (t - 1) % 4, 0).to(tl.int8), mask=intr)
             if tl.max(i4m.to(tl.int32), 0) > 0:
                 for n in range(16):
                     x = tl.load(blk_x + n)
@@ -959,8 +960,8 @@ def decode(batch, device="cuda", stream=None, clear=False):
     data = torch.as_tensor(batch.data).to(dev, non_blocking=True)
     info = torch.as_tensor(batch.info).to(dev, non_blocking=True)
     S = info.shape[0]
-    # per-batch arrays, reused across calls of one shape: parse writes every macroblock's entries, so nothing needs
-    # clearing (coefficients: only decoded blocks are written, and only those are read)
+    # per-batch arrays, reused across calls of one shape: parse writes every entry reconstruction reads (modes: those
+    # of intra macroblocks; coefficients: only decoded blocks), so nothing needs clearing
     key = (dev, F, H, W, S)
     if key not in _BUFFERS:
         _BUFFERS.clear()

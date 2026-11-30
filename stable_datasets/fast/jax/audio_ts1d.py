@@ -656,7 +656,8 @@ def jax_log_mel_spectrogram(
                     spec = jnp.abs(stft)
                 else:
                     spec = jnp.abs(stft) ** jnp.float32(power)
-                mel = jnp.matmul(fb, spec)  # (n_mels, n_frames)
+                # HIGHEST: XLA's default float32 matmul on Ampere+ GPUs is TF32, which would cost ~3 decimal digits
+                mel = jnp.matmul(fb, spec, precision=jax.lax.Precision.HIGHEST)  # (n_mels, n_frames)
                 return jnp.log(jnp.maximum(mel, jnp.float32(log_eps)))
 
             out = jax.vmap(_one_stft)(flat)
