@@ -87,7 +87,6 @@ from stable_datasets.transforms import (
     Grayscale,
     MultiView,
     Normalize,
-    Opaque,
     PatchMask,
     PercentileScaler,
     RandomCrop,
@@ -378,7 +377,7 @@ def test_multiview_named_and_list_preserve_structure_and_metadata(layout):
 
 
 def test_unmatched_pipeline_falls_back_to_reference_and_converts():
-    tf = Compose(Opaque(lambda x: x * 0.5, name="half"), RandomResizedCrop(32, scale=(0.4, 0.9)), Normalize())
+    tf = Compose(lambda x: x * 0.5, RandomResizedCrop(32, scale=(0.4, 0.9)), Normalize())
     compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
     batch = {"image": _make_img_batch(3, 64, 64).float() / 255.0}
     params = compiled.draw(np.random.default_rng(2), {"image": np.tile([64, 64], (3, 1))})

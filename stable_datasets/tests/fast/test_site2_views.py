@@ -24,13 +24,13 @@ from stable_datasets.loading import EpochSampler, PlanLoader, Planner
 from stable_datasets.tests.fast.test_fast_equivalence import build_heterogeneous_jpeg_store
 from stable_datasets.transforms import (
     ColorJitter,
+    CompileFallbackWarning,
     Compose,
     Flip,
     GaussianBlur,
     Grayscale,
     MultiView,
     Normalize,
-    Opaque,
     PatchMask,
     RandomResizedCrop,
     Solarize,
@@ -442,10 +442,10 @@ def test_site1_canvas_to_site2_view_plan_loader_equivalence_and_explain(
     assert "site-2 view: reference (fallback: reference=True" in str(rep_ref)
 
 
-def test_explain_reports_site2_fallback_for_unmatched_opaque_op(jpeg_store):
+def test_explain_reports_site2_fallback_for_unmatched_custom_callable(jpeg_store):
     records, source = jpeg_store
-    # Opaque BEFORE RRC breaks Site-2 fusion -> cleanly falls back to reference
-    chain_break = Compose(Opaque(lambda x: x * 0.5, name="half"), RandomResizedCrop(48, scale=(0.3, 0.7)))
+    # A custom callable BEFORE RRC breaks Site-2 fusion -> cleanly falls back to reference
+    chain_break = Compose(lambda x: x * 0.5, RandomResizedCrop(48, scale=(0.3, 0.7)))
     planner = Planner(RestartJpeg(), records, chain_break, sampler=EpochSampler(len(records), shuffle=False))
     loader = PlanLoader(planner, source, batch_size=2, batches=1, seed=0)
     rep = loader.explain(analyze=True)
@@ -454,8 +454,8 @@ def test_explain_reports_site2_fallback_for_unmatched_opaque_op(jpeg_store):
     assert rep.view_fast.fallback_reason is not None
     assert "site-2 view: reference (fallback:" in str(rep)
 
-    # Opaque AFTER RRC stays fused in Site-2 (executed via trailing op helper) and matches reference=True
-    chain_trail = Compose(RandomResizedCrop(48, scale=(0.3, 0.7)), Opaque(lambda x: x * 0.5, name="half"))
+    # A custom callable AFTER RRC stays fused in Site-2 (executed via trailing op helper) and matches reference=True
+    chain_trail = Compose(RandomResizedCrop(48, scale=(0.3, 0.7)), lambda x: x * 0.5)
     planner_t = Planner(RestartJpeg(), records, chain_trail, sampler=EpochSampler(len(records), shuffle=False))
     fast_t = PlanLoader(planner_t, source, batch_size=2, batches=1, seed=5, reference=False)
     ref_t = PlanLoader(planner_t, source, batch_size=2, batches=1, seed=5, reference=True)
@@ -484,7 +484,7 @@ def test_separable_gaussian_blur_23_and_trailing_compile_helper():
     assert torch.equal(batched[2], x[2])
 
     # Trailing compile helper respects reference=True and produces identical output
-    op_trailing = Opaque(lambda t: t * 0.75 + 0.1, name="affine")
+    op_trailing = Compose(lambda t: t * 0.75 + 0.1).ops[0]
     p_trailing = op_trailing.draw(np.random.default_rng(0), np.tile([48, 48], (4, 1)))
     wrapped = compile_trailing_op(lambda t: t * 0.75 + 0.1, reference=True)
     assert isinstance(wrapped, TrailingCompiled)
@@ -492,8 +492,8 @@ def test_separable_gaussian_blur_23_and_trailing_compile_helper():
     assert wrapped.fallback_reason == "reference=True"
     assert torch.allclose(wrapped(x), x * 0.75 + 0.1)
 
-    y_ref = run_trailing_ops((blur, op_trailing), (params, p_trailing), x, reference=True, compile_trailing=True)
-    y_fast = run_trailing_ops((blur, op_trailing), (params, p_trailing), x, reference=False, compile_trailing=False)
+    y_ref = run_trailing_ops((blur, op_trailing), (params, p_trailing), x, reference=True)
+    y_fast = run_trailing_ops((blur, op_trailing), (params, p_trailing), x, reference=False)
     assert torch.allclose(y_fast, y_ref, rtol=0, atol=1e-5)
 
     # Verify runtime eager fallback if compiled path raises
@@ -504,9 +504,10 @@ def test_separable_gaussian_blur_23_and_trailing_compile_helper():
             raise RuntimeError("synthetic dynamo failure")
 
         wrapped_fb._compiled = _boom
-        out_fb = wrapped_fb(x)
+        with pytest.warns(CompileFallbackWarning, match="synthetic dynamo failure"):
+            out_fb = wrapped_fb(x)
         assert not wrapped_fb.is_compiled
-        assert "runtime fallback" in (wrapped_fb.fallback_reason or "")
+        assert "synthetic dynamo failure" in (wrapped_fb.fallback_reason or "")
         assert torch.allclose(out_fb, x + 1.0)
 
 

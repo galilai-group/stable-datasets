@@ -1,30 +1,61 @@
-"""Optional ``torch.compile`` fallback helper for uncommon trailing ops after Site-2 fused views.
+"""Opt-in ``torch.compile`` / ``jax.jit`` for custom callables, and trailing-op execution after Site-2 views.
 
 Built-in high-volume trailing ops like separable ``GaussianBlur(23)`` and ``Normalize`` execute directly via
-vectorized PyTorch kernels right after Site-2 without breaking Site-1/Site-2 fusion. Uncommon trailing ops
-(custom tensor ops or ``Opaque`` callables) can opt into ``compile_trailing_op(...)`` which wraps ``torch.compile``
-with safe eager fallback and always bypasses compilation when ``reference=True``.
+vectorized kernels right after Site-2 without breaking Site-1/Site-2 fusion. Plain custom callables run per sample;
+``Compose(..., compile_custom_ops=True)`` is the explicit opt-in that compiles each of them with ``torch.compile``
+(torch tensors) or ``jax.jit`` (JAX arrays), cached per backend, falling back to eager execution with a
+``CompileFallbackWarning`` if compilation fails, and to plain eager execution for numpy / PIL inputs. Compilation is
+always bypassed under ``custom_ops_reference(True)`` (``reference=True`` loaders and ``apply_batch``).
+
+Nothing here imports ``torch`` or ``jax`` until a callable is actually compiled.
 """
 
 from __future__ import annotations
 
-import weakref
+import sys
+import warnings
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, Literal
+
+from ..transforms._custom_ops import custom_ops_reference, in_reference_mode
+
+
+Kind = Literal["torch", "jax"]
+
+
+def array_kind(x: Any) -> Kind | None:
+    """``"torch"`` for a ``torch.Tensor``, ``"jax"`` for a ``jax.Array``, else ``None`` (numpy, PIL, ...)."""
+    torch = sys.modules.get("torch")
+    if torch is not None and isinstance(x, torch.Tensor):
+        return "torch"
+    jax = sys.modules.get("jax")
+    if jax is not None and isinstance(x, getattr(jax, "Array", ())):
+        return "jax"
+    return None
+
+
+def _warn_fallback(message: str) -> None:
+    from ..transforms.explain import CompileFallbackWarning
+
+    warnings.warn(message, CompileFallbackWarning, stacklevel=3)
 
 
 class TrailingCompiled:
-    """Thin callable wrapper applying optional ``torch.compile`` with safe eager fallback.
+    """Callable wrapper applying ``torch.compile`` / ``jax.jit`` with a warned, clean eager fallback.
 
-    Always executes the original eager callable unmodified when ``reference=True`` or ``enabled=False``.
+    Always executes the original eager callable unmodified when ``reference=True`` or ``enabled=False``. A compile or
+    runtime failure emits one ``CompileFallbackWarning`` and permanently falls back to eager execution; an exception
+    raised by the eager callable itself propagates unchanged.
     """
 
     def __init__(
         self,
         fn: Callable[..., Any],
         *,
+        kind: Kind = "torch",
         enabled: bool = True,
         reference: bool = False,
+        compile_fn: Callable[..., Any] | None = None,
         backend: str | None = None,
         mode: str | None = None,
         dynamic: bool = True,
@@ -32,7 +63,10 @@ class TrailingCompiled:
     ) -> None:
         if not callable(fn):
             raise TypeError(f"compile_trailing_op expects a callable, got {type(fn).__name__}")
+        if kind not in ("torch", "jax"):
+            raise ValueError(f"kind must be 'torch' or 'jax', got {kind!r}")
         self.fn = fn
+        self.kind = kind
         self.enabled = bool(enabled)
         self.reference = bool(reference)
         self.backend = backend
@@ -46,28 +80,37 @@ class TrailingCompiled:
         if self.reference:
             self.fallback_reason = "reference=True"
         elif not self.enabled:
-            self.fallback_reason = "compile_trailing=False"
+            self.fallback_reason = "compile_custom_ops=False"
         else:
-            self._init_compile()
+            self._init_compile(compile_fn if compile_fn is not None else fn)
 
-    def _init_compile(self) -> None:
+    def _fail(self, reason: str) -> None:
+        self._compiled = None
+        self._failed = True
+        self.fallback_reason = reason
+        name = getattr(self.fn, "__name__", type(self.fn).__name__)
+        _warn_fallback(f"compile_custom_ops: {self.kind} compile of {name!r} failed ({reason}); running it eagerly")
+
+    def _init_compile(self, target: Callable[..., Any]) -> None:
         try:
+            if self.kind == "jax":
+                import jax
+
+                self._compiled = jax.jit(target)
+                return
             import torch
 
             if not hasattr(torch, "compile"):
-                self._failed = True
-                self.fallback_reason = "torch.compile unavailable"
+                self._fail("torch.compile unavailable")
                 return
             kwargs: dict[str, Any] = {"dynamic": self.dynamic, "fullgraph": self.fullgraph}
             if self.backend is not None:
                 kwargs["backend"] = self.backend
             if self.mode is not None:
                 kwargs["mode"] = self.mode
-            self._compiled = torch.compile(self.fn, **kwargs)
-        except Exception as exc:  # pragma: no cover - defensive across torch versions
-            self._compiled = None
-            self._failed = True
-            self.fallback_reason = f"torch.compile unavailable: {exc}"
+            self._compiled = torch.compile(target, **kwargs)
+        except Exception as exc:
+            self._fail(f"{type(exc).__name__}: {exc}")
 
     @property
     def is_compiled(self) -> bool:
@@ -79,56 +122,53 @@ class TrailingCompiled:
         try:
             return self._compiled(*args, **kwargs)
         except Exception as exc:
-            # Cleanly fall back to eager execution if Dynamo/Inductor rejects a custom op at runtime.
-            self._compiled = None
-            self._failed = True
-            self.fallback_reason = f"torch.compile runtime fallback: {exc}"
-            return self.fn(*args, **kwargs)
+            result = self.fn(*args, **kwargs)
+            self._fail(f"{type(exc).__name__}: {exc}")
+            return result
 
     def __repr__(self) -> str:
         name = getattr(self.fn, "__name__", type(self.fn).__name__)
-        state = "compiled" if self.is_compiled else f"eager({self.fallback_reason})"
+        state = f"compiled[{self.kind}]" if self.is_compiled else f"eager({self.fallback_reason})"
         return f"TrailingCompiled({name!r}, state={state!r})"
 
 
-def compile_trailing_op(
-    fn: Callable[..., Any],
-    *,
-    enabled: bool = True,
-    reference: bool = False,
-    backend: str | None = None,
-    mode: str | None = None,
-    dynamic: bool = True,
-    fullgraph: bool = False,
-) -> TrailingCompiled:
-    """Wrap an uncommon trailing op with optional ``torch.compile`` (always bypassed when ``reference=True``)."""
-    return TrailingCompiled(
-        fn,
-        enabled=enabled,
-        reference=reference,
-        backend=backend,
-        mode=mode,
-        dynamic=dynamic,
-        fullgraph=fullgraph,
-    )
+def compile_trailing_op(fn: Callable[..., Any], **kwargs: Any) -> TrailingCompiled:
+    """Wrap a custom callable with ``torch.compile`` / ``jax.jit`` (see :class:`TrailingCompiled`)."""
+    return TrailingCompiled(fn, **kwargs)
 
 
-_TRAILING_CACHE: weakref.WeakKeyDictionary[Any, TrailingCompiled] = weakref.WeakKeyDictionary()
+def resolve_custom_callable(op: Any, x: Any) -> Callable[[Any], Any]:
+    """The callable to run for ``op`` on input ``x``: the compiled variant for torch / JAX inputs (cached per
+    backend on ``op``), the plain callable for reference mode and for numpy / PIL inputs."""
+    if in_reference_mode():
+        return op.fn
+    kind = array_kind(x)
+    if kind is None:
+        return op.fn
+    cached = op._compiled.get(kind)
+    if cached is None:
+        cached = op._compiled[kind] = TrailingCompiled(op.fn, kind=kind)
+    return cached
 
 
-def _get_compiled_op_callable(op: Any, *, backend: str | None = None, mode: str | None = None) -> TrailingCompiled:
-    cached = _TRAILING_CACHE.get(op)
-    if cached is not None and cached.backend == backend and cached.mode == mode:
-        return cached
-    fn = op.fn if hasattr(op, "fn") and callable(op.fn) else None
-    if fn is None:
-        raise TypeError(f"Cannot compile trailing op {op!r}")
-    wrapped = compile_trailing_op(fn, enabled=True, reference=False, backend=backend, mode=mode)
-    try:
-        _TRAILING_CACHE[op] = wrapped
-    except TypeError:
-        pass
-    return wrapped
+def run_custom_callable_jax(op: Any, batch: Any) -> Any:
+    """Run a per-sample callable over a JAX batch (``jax.jit(jax.vmap(fn))`` when ``compile_custom_ops`` is on)."""
+    from .jax._core import require_jax, to_jax_array
+
+    _, jnp = require_jax()
+    fn = op.fn
+
+    def _eager(xs: Any) -> Any:
+        return jnp.stack([to_jax_array(fn(xs[i])) for i in range(xs.shape[0])])
+
+    if not op.compile_custom_ops or in_reference_mode():
+        return _eager(batch)
+    cached = op._compiled.get("jax_batch")
+    if cached is None:
+        import jax
+
+        cached = op._compiled["jax_batch"] = TrailingCompiled(_eager, kind="jax", compile_fn=jax.vmap(fn))
+    return to_jax_array(cached(batch))
 
 
 def run_trailing_ops(
@@ -136,26 +176,21 @@ def run_trailing_ops(
     params: Sequence[Any],
     x: Any,
     *,
-    compile_trailing: bool = False,
     reference: bool = False,
-    compile_backend: str | None = None,
-    compile_mode: str | None = None,
 ) -> Any:
     """Execute trailing ops cleanly after a Site-2 fused view kernel on a batched tensor ``x``.
 
     Built-in ops (e.g. separable ``GaussianBlur(23)``, ``Normalize``) run their vectorized ``apply_batch_tensor``.
-    Uncommon callable trailing ops (``Opaque`` / raw callables) optionally run via ``torch.compile`` when
-    ``compile_trailing=True`` and ``reference=False``.
+    Plain custom callables run per sample, compiled when their ``Compose`` set ``compile_custom_ops=True`` unless
+    ``reference=True``.
     """
-    from ..transforms.ops import Op, Opaque, _UnmarkedCallable
+    from ..transforms.ops import Op
 
     cur = x
-    for op, p in zip(ops, params):
-        if isinstance(op, (Opaque, _UnmarkedCallable)) and compile_trailing and not reference:
-            runner = _get_compiled_op_callable(op, backend=compile_backend, mode=compile_mode)
-            cur = runner(cur)
-        elif isinstance(op, Op):
-            cur = op.apply_batch_tensor(cur, p)
-        else:
-            cur = op.apply_batch(cur, p)
+    with custom_ops_reference(reference):
+        for op, p in zip(ops, params):
+            if isinstance(op, Op):
+                cur = op.apply_batch_tensor(cur, p)
+            else:
+                cur = op.apply_batch(cur, p)
     return cur

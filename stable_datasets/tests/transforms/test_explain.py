@@ -13,13 +13,6 @@ class _UnmarkedCustomOp(T.Op):
         return x
 
 
-class _SilencedCustomOp(T.Op):
-    opaque = True
-
-    def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        return x
-
-
 def test_explain_clean_pipelines_emit_no_warnings():
     # 1. Standard SSL Compose
     ssl = T.Compose(
@@ -98,47 +91,43 @@ def test_explain_clean_pipelines_emit_no_warnings():
     assert rep_exact.branches[0].fast_view_signature == ("video.sparse_patches", "image")
 
 
-def test_unrecognized_ops_emit_fusion_break_warning_and_opaque_silences_it():
-    # Raw Python callable emits FusionBreakWarning on explain() and compile().
+def test_unrecognized_callables_emit_fusion_break_warning_and_flag_silences_it():
+    # Plain callable emits FusionBreakWarning on explain() and compile().
     tf_raw = T.Compose(T.RandomResizedCrop(64), lambda x: x * 2.0, T.Normalize())
-    with pytest.warns(T.FusionBreakWarning, match="Opaque"):
+    with pytest.warns(T.FusionBreakWarning, match="warn_fusion_breaks=False"):
         rep_raw = tf_raw.explain()
     assert rep_raw.has_fusion_breaks is True
     assert len(rep_raw.warnings_emitted) == 1
     assert rep_raw.branches[0].fusion_breaks[0].silenced is False
 
-    with pytest.warns(T.FusionBreakWarning, match="Opaque"):
+    # compile() reports each break once per pipeline: not again after explain() already did.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", T.FusionBreakWarning)
         tf_raw.compile()
+    with pytest.warns(T.FusionBreakWarning, match="warn_fusion_breaks=False"):
+        T.Compose(T.RandomResizedCrop(64), lambda x: x * 2.0, T.Normalize()).compile()
 
-    # Custom Op subclass without opaque=True also emits FusionBreakWarning.
+    # Custom Op subclass is also an unrecognized fusion break.
     tf_custom = T.Compose(_UnmarkedCustomOp(), T.RandomCrop(32))
-    with pytest.warns(T.FusionBreakWarning, match="opaque=True"):
+    with pytest.warns(T.FusionBreakWarning, match="_UnmarkedCustomOp"):
         rep_custom = tf_custom.explain()
     assert rep_custom.partial_decode is False
     assert rep_custom.has_fusion_breaks is True
 
-    # Wrapping in Opaque(fn) silences the warning while still recording the break in explain().
-    tf_opaque = T.Compose(T.Opaque(lambda x: x * 2.0, name="scale2x"), T.RandomCrop(32))
+    # warn_fusion_breaks=False silences the warning while still recording the break in explain().
+    tf_quiet = T.Compose(lambda x: x * 2.0, T.RandomCrop(32), warn_fusion_breaks=False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        rep_op = tf_opaque.explain()
-        tf_opaque.compile()
+        rep_q = tf_quiet.explain()
+        tf_quiet.compile()
+        out = tf_quiet({"image": np.ones((3, 64, 64), dtype=np.float32)}, rng=np.random.default_rng(0))
     assert not [w for w in caught if issubclass(w.category, T.FusionBreakWarning)]
-    assert rep_op.partial_decode is False
-    assert rep_op.has_fusion_breaks is True
-    assert rep_op.branches[0].fusion_breaks[0].silenced is True
-    assert len(rep_op.warnings_emitted) == 0
-    assert "silenced (Opaque)" in str(rep_op)
+    assert rep_q.partial_decode is False
+    assert rep_q.has_fusion_breaks is True
+    assert rep_q.branches[0].fusion_breaks[0].silenced is True
+    assert len(rep_q.warnings_emitted) == 0
+    assert "silenced (warn_fusion_breaks=False)" in str(rep_q)
 
-    # Custom Op with opaque=True also silences the warning.
-    tf_silenced = T.Compose(_SilencedCustomOp(), T.RandomCrop(32))
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        rep_sil = tf_silenced.explain()
-    assert not [w for w in caught if issubclass(w.category, T.FusionBreakWarning)]
-    assert rep_sil.branches[0].fusion_breaks[0].silenced is True
-
-    # Opaque executes cleanly as an op and forces whole-input regions.
-    out = tf_opaque({"image": np.ones((3, 64, 64), dtype=np.float32)}, rng=np.random.default_rng(0))
+    # Plain callables execute cleanly as ops and force whole-input regions.
     assert out["image"].shape == (3, 32, 32)
     assert np.all(out["image"] == 2.0)

@@ -89,11 +89,45 @@ def _sparse_contrast_mask(
 
 
 def _coerce_op(op: Any) -> Any:
+    """Turn ``op`` into a native node: external callables are lowered by the translator registry when recognized
+    (zero fusion break); any other callable runs as-is inside an ``_UnmarkedCallable``."""
     if isinstance(op, (Op, Compose, MultiView, RandomApply, RandomChoice)):
         return op
     if callable(op):
-        return _UnmarkedCallable(op)
+        from .translate import translate_callable
+
+        res = translate_callable(op)
+        if res.node is None:
+            return _UnmarkedCallable(op, external=res.origin if res.matched else None, untranslated_reason=res.reason)
+        node = res.node
+        if not isinstance(node, (Op, Compose, MultiView, RandomApply, RandomChoice)):
+            node = _UnmarkedCallable(node)
+        object.__setattr__(node, "translated_from", res.origin)
+        return node
     raise TypeError(f"Expected an Op, combinator, or callable, got {type(op).__name__}")
+
+
+def _enable_compile_custom_ops(node: Any) -> None:
+    """Opt every plain-callable wrapper inside ``node`` into ``torch.compile`` / ``jax.jit``."""
+    if isinstance(node, _UnmarkedCallable):
+        node.compile_custom_ops = True
+    elif isinstance(node, Compose):
+        for sub in node.ops:
+            _enable_compile_custom_ops(sub)
+    elif isinstance(node, MultiView):
+        for br in node.branches:
+            _enable_compile_custom_ops(br)
+    elif isinstance(node, RandomApply):
+        _enable_compile_custom_ops(node.op)
+    elif isinstance(node, RandomChoice):
+        for sub in node.ops:
+            _enable_compile_custom_ops(sub)
+
+
+def _check_fusion_breaks_once(node: Any) -> None:
+    from .explain import check_fusion_breaks_once
+
+    check_fusion_breaks_once(node)
 
 
 def _node_preserves_origin(node: Any) -> bool:
@@ -254,9 +288,27 @@ class Compose:
     - Raw tensor execution (``apply(tensor, params, i, origin=...)``) for ``Planner`` and reference tests.
     - Backward multi-box ``Regions`` propagation (handling ``Flip -> Crop``, ``Flip -> RRC``, and
       ``PatchMask`` sparse ``token_footprints``).
+
+    Plain callables (including ``torchvision`` / ``torchaudio`` transforms) work directly as ops. Recognized external
+    ops are lowered into native fused ops (see ``register_translator``); any other callable runs as-is per sample,
+    breaks partial decode / GPU fusion, and emits a ``FusionBreakWarning`` once per pipeline.
+
+    Args:
+        record_params: write each sample's drawn parameters to ``_params``.
+        warn_fusion_breaks: set ``False`` to silence ``FusionBreakWarning`` for this pipeline.
+        compile_custom_ops: explicit opt-in (default ``False``, never silent) wrapping every unrecognized custom
+            callable with ``torch.compile`` (torch tensors) or ``jax.jit`` (JAX arrays), cached per backend, with a
+            warning plus eager fallback if compilation fails and eager execution for numpy / PIL inputs. Always
+            bypassed when a loader runs with ``reference=True``.
     """
 
-    def __init__(self, *ops: Any, record_params: bool = False):
+    def __init__(
+        self,
+        *ops: Any,
+        record_params: bool = False,
+        warn_fusion_breaks: bool = True,
+        compile_custom_ops: bool = False,
+    ):
         if len(ops) == 1 and isinstance(ops[0], (list, tuple)):
             raw = ops[0]
         else:
@@ -270,6 +322,10 @@ class Compose:
                 flat.append(coerced)
         self.ops: tuple[Any, ...] = tuple(flat)
         self.record_params = bool(record_params)
+        self.warn_fusion_breaks = bool(warn_fusion_breaks)
+        self.compile_custom_ops = bool(compile_custom_ops)
+        if self.compile_custom_ops:
+            _enable_compile_custom_ops(self)
 
     def __repr__(self) -> str:
         return f"Compose({', '.join(map(repr, self.ops))})"
@@ -622,6 +678,7 @@ class Compose:
         vectorized PyTorch kernels on their current device (CPU or GPU) with zero disk decode or CPU transfers.
         """
         rec = self.record_params if record_params is None else bool(record_params)
+        _check_fusion_breaks_once(self)
         if isinstance(xs, Mapping):
             n = _batch_size_of(xs)
             if params is None:
@@ -723,6 +780,7 @@ class Compose:
     ) -> Any:
         """Single-sample execution on a plain Python dict or raw tensor (matches batched reference)."""
         rng = np.random.default_rng() if rng is None else rng
+        _check_fusion_breaks_once(self)
         if isinstance(sample, Mapping):
             shapes = _shapes_from_sample(self, sample)
             params = self.draw(rng, shapes)
@@ -752,7 +810,6 @@ class Compose:
         return explain(self, input_shape=input_shape, emit_warnings=emit_warnings)
 
 
-# Clean alias so existing Planner/loader tests importing Chain continue to work directly.
 Chain = Compose
 
 
@@ -946,6 +1003,7 @@ class MultiView:
         record_params: bool | None = None,
     ) -> Any:
         rec = self.record_params if record_params is None else bool(record_params)
+        _check_fusion_breaks_once(self)
         if isinstance(xs, Mapping):
             n = _batch_size_of(xs)
             if params is None:
@@ -1010,6 +1068,7 @@ class MultiView:
         record_params: bool | None = None,
     ) -> Any:
         rng = np.random.default_rng() if rng is None else rng
+        _check_fusion_breaks_once(self)
         if isinstance(sample, Mapping):
             shapes = _shapes_from_sample(self, sample)
             params = self.draw(rng, shapes)
@@ -1148,6 +1207,7 @@ class RandomApply:
         record_params: bool | None = None,
     ) -> Any:
         rec = self.record_params if record_params is None else bool(record_params)
+        _check_fusion_breaks_once(self)
         if isinstance(xs, Mapping):
             n = _batch_size_of(xs)
             if params is None:
@@ -1223,6 +1283,7 @@ class RandomApply:
         record_params: bool | None = None,
     ) -> Any:
         rng = np.random.default_rng() if rng is None else rng
+        _check_fusion_breaks_once(self)
         if isinstance(sample, Mapping):
             shapes = _shapes_from_sample(self, sample)
             params = self.draw(rng, shapes)
@@ -1397,6 +1458,7 @@ class RandomChoice:
         record_params: bool | None = None,
     ) -> Any:
         rec = self.record_params if record_params is None else bool(record_params)
+        _check_fusion_breaks_once(self)
         if isinstance(xs, Mapping):
             n = _batch_size_of(xs)
             if params is None:
@@ -1463,6 +1525,7 @@ class RandomChoice:
         record_params: bool | None = None,
     ) -> Any:
         rng = np.random.default_rng() if rng is None else rng
+        _check_fusion_breaks_once(self)
         if isinstance(sample, Mapping):
             shapes = _shapes_from_sample(self, sample)
             params = self.draw(rng, shapes)

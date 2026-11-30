@@ -15,7 +15,7 @@ from stable_datasets.transforms import (
     Grayscale,
     MultiView,
     Normalize,
-    Opaque,
+    Op,
     PatchMask,
     PercentileScaler,
     RandomApply,
@@ -149,13 +149,22 @@ def test_apply_batch_patch_mask_and_multiview_and_combinators():
     _assert_matches_per_sample(rc_out, _reference_per_sample(rc_tf, batch, rc_params), atol=1e-5)
 
 
-def test_apply_batch_fitted_scalers_and_opaque_and_standalone_op():
+class _Double(Op):
+    def __init__(self, *, source="image"):
+        self.source, self.target = source, None
+        self._validate_keys()
+
+    def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
+        return x * 2.0
+
+
+def test_apply_batch_fitted_scalers_custom_op_and_standalone_op():
     data = np.random.default_rng(3).standard_normal((32, 4)).astype(np.float32)
     zs = ZScoreScaler(source="obs").fit(data)
     ps = PercentileScaler(5.0, 95.0, source="act").fit(data)
 
     batch = {"obs": torch.from_numpy(data[:6]), "act": torch.from_numpy(data[6:12]), "reward": torch.ones(6)}
-    pipe = compile_pipeline(Compose(zs, ps, Opaque(lambda x: x * 2.0, source="obs")))
+    pipe = compile_pipeline(Compose(zs, ps, _Double(source="obs")), warn_fusion_breaks=False)
     out = pipe.apply_batch(batch)
     assert torch.allclose(out["obs"], zs(batch["obs"]) * 2.0, atol=1e-6)
     assert torch.allclose(out["act"], ps(batch["act"]), atol=1e-6)

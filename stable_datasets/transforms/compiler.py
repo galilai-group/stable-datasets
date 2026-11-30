@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from ._custom_ops import custom_ops_reference
 from ._paths import get_segments, parse_path
 from .combinators import (
     Compose,
@@ -684,7 +685,35 @@ class CompiledPipeline:
         rng: np.random.Generator | None = None,
         record_params: bool | None = None,
         reference: bool = False,
-        compile_trailing: bool = False,
+        backend: Literal["torch", "jax"] = "torch",
+        layout: Literal["NCHW", "NHWC"] | None = None,
+    ) -> dict[str, Any]:
+        """Apply this compiled pipeline directly to a pre-loaded CPU, GPU, or JAX tensor batch dict (no disk decode).
+
+        ``reference=True`` skips fused fast paths and never compiles custom callables
+        (``Compose(..., compile_custom_ops=True)``). See ``_apply_batch`` for backend / layout semantics.
+        """
+        with custom_ops_reference(reference):
+            return self._apply_batch(
+                batch,
+                params,
+                origins,
+                rng=rng,
+                record_params=record_params,
+                reference=reference,
+                backend=backend,
+                layout=layout,
+            )
+
+    def _apply_batch(
+        self,
+        batch: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        params: Any = None,
+        origins: Any = None,
+        *,
+        rng: np.random.Generator | None = None,
+        record_params: bool | None = None,
+        reference: bool = False,
         backend: Literal["torch", "jax"] = "torch",
         layout: Literal["NCHW", "NHWC"] | None = None,
     ) -> dict[str, Any]:
@@ -771,7 +800,6 @@ class CompiledPipeline:
                 rng=rng,
                 record_params=record_params,
                 reference=True,
-                compile_trailing=compile_trailing,
                 backend="torch",
                 layout="NCHW",
             )
@@ -809,7 +837,6 @@ class CompiledPipeline:
                             params,
                             device=dev_str,
                             reference=False,
-                            compile_trailing=compile_trailing,
                             keep_unused=getattr(self.transform, "keep_unused", True),
                         )
                         if fast_out is not None:
@@ -902,9 +929,9 @@ def compile_pipeline(
     """Compile a transform tree once into integer tensor slots and a static output template."""
     node = _coerce_op(transform)
     if warn_fusion_breaks:
-        from .explain import explain
+        from .explain import emit_fusion_break_warnings
 
-        explain(node, emit_warnings=True)
+        emit_fusion_break_warnings(node)
 
     table = _SlotTable()
     req_inputs: list[str] = []

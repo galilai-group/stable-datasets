@@ -6,8 +6,10 @@ Inspects a transform tree without decoding any data, reporting:
   or full-frame decode and why)
 - Site-2 ``view`` fusion eligibility (``view_patches``, ``view_frames``, ``paired_spatial``, or ``reference``)
 - Multi-view union decode sharing
-- Any fusion / partial-decode breaks, emitting ``FusionBreakWarning`` for unrecognized ops unless silenced
-  via ``Opaque(fn)`` or ``opaque = True``.
+- External callables (``torchvision`` / ``torchaudio`` ...) that a translator lowered into native fused ops
+  (``torchvision.transforms.v2.Resize -> Resize``, zero fusion break)
+- Any fusion / partial-decode breaks, emitting ``FusionBreakWarning`` for unrecognized callables and ops unless
+  silenced with ``warn_fusion_breaks=False``.
 """
 
 from __future__ import annotations
@@ -27,7 +29,6 @@ from .ops import (
     Grayscale,
     Normalize,
     Op,
-    Opaque,
     PatchMask,
     RandomCrop,
     RandomResizedCrop,
@@ -39,10 +40,15 @@ from .ops import (
 
 
 class FusionBreakWarning(UserWarning):
-    """Emitted when an unrecognized op breaks partial decode or GPU view fusion.
+    """Emitted when an unrecognized callable or op breaks partial decode or GPU view fusion.
 
-    Silence intentionally by wrapping callables with ``Opaque(fn)`` or setting ``opaque = True`` on custom ops.
+    Silence with ``warn_fusion_breaks=False`` on ``Compose``, ``PlanLoader`` / ``PlanLoader.from_dataset`` or
+    ``ds.loader(...)``.
     """
+
+
+class CompileFallbackWarning(RuntimeWarning):
+    """Emitted when ``Compose(..., compile_custom_ops=True)`` cannot compile a callable and runs it eagerly."""
 
 
 _VIEW_FUSABLE_TYPES = (Flip, ColorJitter, Grayscale, Solarize, Normalize)
@@ -70,6 +76,7 @@ class OpExplain:
     role: str
     partial_decode: bool
     fusable: bool
+    translated_from: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,17 +129,39 @@ class ExplainReport:
                 src = ", ".join(op_e.sources)
                 tgt = ", ".join(op_e.targets)
                 arrow = f"{src} -> {tgt}" if src != tgt else src
-                lines.append(f"    {op_e.index}: {op_e.name} ({arrow}) [{op_e.role}]")
+                lines.append(f"    {op_e.index}: {op_e.name} ({arrow}) [{op_e.role}]{_translation_note(op_e)}")
             for fb in br.fusion_breaks:
-                tag = "silenced (Opaque)" if fb.silenced else "WARNING"
+                tag = "silenced (warn_fusion_breaks=False)" if fb.silenced else "WARNING"
                 lines.append(f"    ! fusion break @ {fb.op_index} ({fb.op_name}) [{tag}]: {fb.reason}")
         return "\n".join(lines)
 
 
+def _translation_note(op_e: OpExplain) -> str:
+    if op_e.translated_from is None:
+        return ""
+    return f"  <- {op_e.translated_from} (translated to native fused op, zero fusion break)"
+
+
 def _op_name(op: Any) -> str:
-    if isinstance(op, (Opaque, _UnmarkedCallable)):
+    if isinstance(op, _UnmarkedCallable):
         return op.name
     return type(op).__name__
+
+
+def _unrecognized_reason(op: Any) -> str:
+    base = f"Unrecognized callable {_op_name(op)!r} breaks partial decode / GPU fusion"
+    if isinstance(op, _UnmarkedCallable):
+        if op.external is not None:
+            why = op.untranslated_reason or "translator declined"
+            base = (
+                f"External {op.external} was not lowered to a native op ({why}); "
+                f"it runs as a plain callable and breaks partial decode / GPU fusion"
+            )
+        if op.compile_custom_ops:
+            base += " (compile_custom_ops=True wraps it with torch.compile / jax.jit)"
+        hint = "register_translator(...) lowers it into a native op" if op.external is None else "use a native op"
+        return f"{base}; {hint}, or pass warn_fusion_breaks=False to silence this warning"
+    return f"Unrecognized op {_op_name(op)!r} breaks partial decode / GPU fusion; pass warn_fusion_breaks=False to silence this warning"
 
 
 def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
@@ -159,28 +188,8 @@ def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
         brk = next((x[3] for x in sub_info if x[3] is not None), None)
         sil = all(x[4] for x in sub_info if x[3] is not None) if brk is not None else False
         return ("choice", all(x[1] for x in sub_info), all(x[2] for x in sub_info), brk, sil)
-    if isinstance(op, Opaque):
-        return ("opaque", False, False, "Opaque op stops partial decode and GPU fusion", True)
-    if isinstance(op, _UnmarkedCallable):
-        return (
-            "unrecognized_break",
-            False,
-            False,
-            f"Unrecognized callable {_op_name(op)!r} breaks partial decode / GPU fusion; "
-            f"wrap with Opaque(fn) to silence this warning",
-            False,
-        )
-    if isinstance(op, Op) and not is_recognized_op(op):
-        if getattr(op, "opaque", False):
-            return ("opaque", False, False, f"Custom op {_op_name(op)!r} marked opaque=True", True)
-        return (
-            "unrecognized_break",
-            False,
-            False,
-            f"Unrecognized op {_op_name(op)!r} breaks partial decode / GPU fusion; "
-            f"set opaque=True or wrap with Opaque(...) to silence this warning",
-            False,
-        )
+    if isinstance(op, _UnmarkedCallable) or (isinstance(op, Op) and not is_recognized_op(op)):
+        return ("unrecognized_break", False, False, _unrecognized_reason(op), False)
     return ("trailing_eager", False, False, None, False)
 
 
@@ -195,9 +204,10 @@ def _classify_node(node: Any) -> tuple[str, bool, bool, str | None, bool]:
     return _classify_op(node)
 
 
-def _analyze_branch(name: str, branch: Compose) -> BranchExplain:
+def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> BranchExplain:
     op_explains: list[OpExplain] = []
     breaks: list[FusionBreak] = []
+    enabled = fusion_warnings_enabled(branch)
 
     has_crop = False
     crop_idx: int | None = None
@@ -214,13 +224,17 @@ def _analyze_branch(name: str, branch: Compose) -> BranchExplain:
         role, dec_ok, fusable, brk_reason, brk_silenced = _classify_op(op)
         srcs = op.sources if hasattr(op, "sources") else ("image",)
         tgts = op.targets if hasattr(op, "targets") else srcs
-        op_explains.append(OpExplain(idx, _op_name(op), srcs, tgts, role, dec_ok, fusable))
+        op_explains.append(
+            OpExplain(idx, _op_name(op), srcs, tgts, role, dec_ok, fusable, getattr(op, "translated_from", None))
+        )
 
         if len(srcs) > 1 and isinstance(op, (RandomResizedCrop, Resize, RandomCrop, CenterCrop, Flip)):
             has_paired = True
 
         if brk_reason is not None:
-            breaks.append(FusionBreak(name, idx, _op_name(op), brk_reason, silenced=brk_silenced))
+            breaks.append(
+                FusionBreak(name, idx, _op_name(op), brk_reason, silenced=brk_silenced or silence or not enabled)
+            )
 
         if isinstance(op, PatchMask):
             has_patch_mask = True
@@ -328,6 +342,19 @@ def _count_slots(transform: Any) -> int:
     return compiled.num_slots
 
 
+def fusion_warnings_enabled(node: Any) -> bool:
+    """Whether ``FusionBreakWarning`` is enabled for ``node`` (``Compose(..., warn_fusion_breaks=False)`` silences)."""
+    if isinstance(node, Compose):
+        return node.warn_fusion_breaks
+    if isinstance(node, MultiView):
+        return any(fusion_warnings_enabled(b) for b in node.branches)
+    if isinstance(node, RandomApply):
+        return fusion_warnings_enabled(node.op)
+    if isinstance(node, RandomChoice):
+        return any(fusion_warnings_enabled(o) for o in node.ops)
+    return True
+
+
 def explain(
     transform: Any,
     *,
@@ -338,11 +365,12 @@ def explain(
     del input_shape  # reserved for M1.C/M2 cost & analyze=True extensions
     branches: list[BranchExplain] = []
     union_decode = False
+    silence = not fusion_warnings_enabled(transform)
 
     if isinstance(transform, MultiView):
         union_decode = len(transform.branches) > 1
         for name, br in zip(transform.names, transform.branches):
-            branches.append(_analyze_branch(name, br))
+            branches.append(_analyze_branch(name, br, silence=silence))
     elif isinstance(transform, Compose):
         # If Compose contains a MultiView, explain its branches too.
         mv_indices = [i for i, op in enumerate(transform.ops) if isinstance(op, MultiView)]
@@ -351,23 +379,28 @@ def explain(
             for i, op in enumerate(transform.ops):
                 if isinstance(op, MultiView):
                     for name, br in zip(op.names, op.branches):
-                        branches.append(_analyze_branch(name, br))
+                        branches.append(_analyze_branch(name, br, silence=silence))
             # Also analyze any non-MultiView prefix/suffix ops.
-            other = Compose(*[op for op in transform.ops if not isinstance(op, MultiView)])
+            other = Compose(
+                *[op for op in transform.ops if not isinstance(op, MultiView)],
+                warn_fusion_breaks=transform.warn_fusion_breaks,
+            )
             if other.ops:
-                branches.append(_analyze_branch("post", other))
+                branches.append(_analyze_branch("post", other, silence=silence))
         else:
-            branches.append(_analyze_branch("main", transform))
+            branches.append(_analyze_branch("main", transform, silence=silence))
     else:
-        branches.append(_analyze_branch("main", Compose(transform)))
+        branches.append(_analyze_branch("main", Compose(transform), silence=silence))
 
     emitted: list[str] = []
+    seen = _warned_set(transform)
     for br in branches:
         for fb in br.fusion_breaks:
             if not fb.silenced:
                 msg = f"[{fb.branch}#{fb.op_index}] {fb.reason}"
                 emitted.append(msg)
                 if emit_warnings:
+                    seen.add(msg)
                     warnings.warn(msg, FusionBreakWarning, stacklevel=2)
 
     slot_count = _count_slots(transform)
@@ -377,3 +410,62 @@ def explain(
         slot_count=slot_count,
         warnings_emitted=tuple(emitted),
     )
+
+
+def _warned_set(node: Any) -> set[str]:
+    """Messages already reported for ``node`` (stored on the node so each pipeline warns once, not per batch)."""
+    seen = getattr(node, "_fusion_warned", None)
+    if seen is None:
+        seen = set()
+        try:
+            object.__setattr__(node, "_fusion_warned", seen)
+        except (AttributeError, TypeError):
+            pass
+    return seen
+
+
+def emit_fusion_break_warnings(transform: Any, *, stacklevel: int = 3) -> tuple[str, ...]:
+    """Emit a ``FusionBreakWarning`` for each fusion break of ``transform`` not yet reported for this object.
+
+    Used by ``compile()``, ``PlanLoader`` and the first eager call of a pipeline so every break is reported once per
+    pipeline (not once per batch). ``explain()`` always reports every break it finds. Returns the new messages.
+    """
+    from .compiler import CompiledPipeline
+
+    node = transform.transform if isinstance(transform, CompiledPipeline) else transform
+    if node is None or not fusion_warnings_enabled(node):
+        return ()
+    report = explain(node, emit_warnings=False)
+    seen = _warned_set(node)
+    fresh = [m for m in report.warnings_emitted if m not in seen]
+    for msg in fresh:
+        seen.add(msg)
+        warnings.warn(msg, FusionBreakWarning, stacklevel=stacklevel)
+    return tuple(fresh)
+
+
+def _iter_nodes(node: Any):
+    yield node
+    if isinstance(node, Compose):
+        for sub in node.ops:
+            yield from _iter_nodes(sub)
+    elif isinstance(node, MultiView):
+        for br in node.branches:
+            yield from _iter_nodes(br)
+    elif isinstance(node, RandomApply):
+        yield from _iter_nodes(node.op)
+    elif isinstance(node, RandomChoice):
+        for sub in node.ops:
+            yield from _iter_nodes(sub)
+
+
+def check_fusion_breaks_once(node: Any) -> None:
+    """Warn about fusion breaks on the first eager call of ``node`` (and mark its descendants as checked)."""
+    if getattr(node, "_fusion_checked", False):
+        return
+    for sub in _iter_nodes(node):
+        try:
+            object.__setattr__(sub, "_fusion_checked", True)
+        except (AttributeError, TypeError):
+            pass
+    emit_fusion_break_warnings(node, stacklevel=5)

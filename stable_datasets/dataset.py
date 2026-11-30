@@ -542,6 +542,9 @@ class StableDataset:
 
         Pass ``backend="jax"`` (optional ``pip install stable-datasets[jax]``) to receive ``jax.Array`` batches;
         ``layout`` selects ``"NCHW"`` or ``"NHWC"`` (default ``"NCHW"`` for torch, ``"NHWC"`` for jax).
+
+        Plain callables in ``transforms`` that no translator lowers into a native fused op emit a
+        ``FusionBreakWarning`` once; pass ``warn_fusion_breaks=False`` to silence it.
         """
         return self.storage.loader(self, batch_size, **kwargs)
 

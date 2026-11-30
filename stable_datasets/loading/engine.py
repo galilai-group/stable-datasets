@@ -28,9 +28,10 @@ from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
+from ..transforms._custom_ops import custom_ops_reference
 from ..transforms._paths import get_path, has_path, spatial_shape_of
 from ..transforms.compiler import CompiledPipeline, compile_pipeline
-from ..transforms.explain import ExplainReport
+from ..transforms.explain import ExplainReport, emit_fusion_break_warnings
 from ..transforms.explain import explain as explain_transform
 from .collate import collate_samples, collate_values
 from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch
@@ -445,7 +446,8 @@ def build_batch(
     if decoded is None:
         assert canvas is not None
         decoded = [canvas.slice_sample(i) for i in range(len(plan))]
-    xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
+    with custom_ops_reference(reference):
+        xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
     collated = _collate_codec_outputs(xs, plan, b, key, pad_value=pad_value)
     return _finalize_batch_backend(
         collated, backend=eff_backend, layout=eff_layout, modality=mod, transform=planner.chain
@@ -510,9 +512,10 @@ def _apply_dataset_transform(
             return [compiled.execute_sample(samples[i], params, i) for i in range(len(samples))]
         raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
         params = _draw_v2_params(raw, rng, shapes)
-        if isinstance(raw, Op):
-            return [raw.apply_sample(samples[i], params, i) for i in range(len(samples))]
-        return [raw.apply(samples[i], params, i) for i in range(len(samples))]
+        with custom_ops_reference(reference):
+            if isinstance(raw, Op):
+                return [raw.apply_sample(samples[i], params, i) for i in range(len(samples))]
+            return [raw.apply(samples[i], params, i) for i in range(len(samples))]
     return [transform(s) for s in samples]
 
 
@@ -701,9 +704,10 @@ def _apply_dataset_transform_with_params(
     if not reference and compiled is not None:
         return [compiled.execute_sample(samples[i], params, i) for i in range(len(samples))]
     raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
-    if isinstance(raw, Op):
-        return [raw.apply_sample(samples[i], params, i) for i in range(len(samples))]
-    return [raw.apply(samples[i], params, i) for i in range(len(samples))]
+    with custom_ops_reference(reference):
+        if isinstance(raw, Op):
+            return [raw.apply_sample(samples[i], params, i) for i in range(len(samples))]
+        return [raw.apply(samples[i], params, i) for i in range(len(samples))]
 
 
 def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
@@ -776,6 +780,7 @@ class PlanLoader:
         device: str = "cpu",
         backend: Literal["torch", "jax"] = "torch",
         layout: Literal["NCHW", "NHWC"] | None = None,
+        warn_fusion_breaks: bool = True,
         _dataset_spec: _DatasetBatchSpec | None = None,
     ):
         if int(batch_size) <= 0:
@@ -810,6 +815,9 @@ class PlanLoader:
         tf_for_view = (
             _dataset_spec.transform if _dataset_spec is not None else (None if planner is None else planner.chain)
         )
+        self.warn_fusion_breaks = bool(warn_fusion_breaks)
+        if self.warn_fusion_breaks and isinstance(tf_for_view, _V2_TRANSFORM_TYPES):
+            emit_fusion_break_warnings(tf_for_view, stacklevel=3)
         mod_for_view = _infer_loader_modality(
             self.planner,
             None if _dataset_spec is None else _dataset_spec.dataset,
@@ -847,12 +855,16 @@ class PlanLoader:
         index: SamplingIndex | None = None,
         backend: Literal["torch", "jax"] = "torch",
         layout: Literal["NCHW", "NHWC"] | None = None,
+        warn_fusion_breaks: bool = True,
     ) -> PlanLoader:
         """Create a unified ``PlanLoader`` over any :class:`StableDataset` through its ``Storage``.
 
         ``backend="jax"`` yields ``jax.Array`` batches (``layout`` defaults to ``"NHWC"``); ``"torch"`` yields
         ``torch.Tensor`` batches (``layout`` defaults to ``"NCHW"``). ``jax`` is optional: requesting it without
         ``jax`` installed raises a clear ``ImportError``.
+
+        Plain callables in ``transforms`` that no translator lowers into a native op break fusion and emit one
+        ``FusionBreakWarning`` per pipeline; pass ``warn_fusion_breaks=False`` to silence it.
         """
         eff_backend, eff_layout = resolve_backend_layout(backend, layout)
         if eff_backend == "jax":
@@ -884,7 +896,7 @@ class PlanLoader:
                 if isinstance(active_transform, CompiledPipeline):
                     compiled = active_transform
                 else:
-                    compiled = compile_pipeline(raw_tf, input_keys=input_keys, warn_fusion_breaks=False)
+                    compiled = compile_pipeline(raw_tf, input_keys=input_keys, warn_fusion_breaks=warn_fusion_breaks)
 
         sampling_index = index if index is not None else SamplingIndex.whole(len(base_ds))
         resolved_sampler = coerce_sampler(
@@ -939,6 +951,7 @@ class PlanLoader:
             reference=reference,
             drop_last=drop_last,
             pad_value=pad_value,
+            warn_fusion_breaks=warn_fusion_breaks,
             _dataset_spec=spec,
         )
 

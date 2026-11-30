@@ -1037,7 +1037,7 @@ def _match_single_stream_branch(
             cur_key = op.targets[0]
             idx += 1
             break
-        # Any remaining op (e.g. GaussianBlur(23), trailing Normalize, Opaque) becomes a trailing op!
+        # Any remaining op (e.g. GaussianBlur(23), trailing Normalize, a custom callable) becomes a trailing op!
         break
 
     trailing_indices = tuple(range(idx, len(ops)))
@@ -1934,7 +1934,6 @@ def _execute_single_stream_branch(
     *,
     base_boxes: np.ndarray | None = None,
     sparse: bool = False,
-    compile_trailing: bool = False,
     reference: bool = False,
 ) -> torch.Tensor | None:
     """Execute one matched single-stream Site-2 branch on a ``DecodedCanvas`` or batched tensor.
@@ -1978,7 +1977,6 @@ def _execute_single_stream_branch(
             info["trailing_ops"],
             info["trailing_params"],
             out,
-            compile_trailing=compile_trailing,
             reference=reference,
         )
     return out
@@ -2068,7 +2066,6 @@ def fast_img2d_dense_ssl(
     branch_params: Any,
     *,
     base_boxes: np.ndarray | None = None,
-    compile_trailing: bool = False,
     reference: bool = False,
 ) -> torch.Tensor | None:
     """Site-2 ``FAST`` entry for ``img2d.dense_ssl``."""
@@ -2078,7 +2075,6 @@ def fast_img2d_dense_ssl(
         branch_params,
         base_boxes=base_boxes,
         sparse=False,
-        compile_trailing=compile_trailing,
         reference=reference,
     )
 
@@ -2089,7 +2085,6 @@ def fast_img2d_sparse_patches(
     branch_params: Any,
     *,
     base_boxes: np.ndarray | None = None,
-    compile_trailing: bool = False,
     reference: bool = False,
 ) -> torch.Tensor | None:
     """Site-2 ``FAST`` entry for ``img2d.sparse_patches`` (exact ``image`` and C2 ``view`` contrast pivots)."""
@@ -2099,7 +2094,6 @@ def fast_img2d_sparse_patches(
         branch_params,
         base_boxes=base_boxes,
         sparse=True,
-        compile_trailing=compile_trailing,
         reference=reference,
     )
 
@@ -2110,7 +2104,6 @@ def fast_video_dense_clips(
     branch_params: Any,
     *,
     base_boxes: np.ndarray | None = None,
-    compile_trailing: bool = False,
     reference: bool = False,
 ) -> torch.Tensor | None:
     """Site-2 ``FAST`` entry for ``video.dense_clips`` (fused ``view_frames`` Triton kernel + CPU path)."""
@@ -2120,7 +2113,6 @@ def fast_video_dense_clips(
         branch_params,
         base_boxes=base_boxes,
         sparse=False,
-        compile_trailing=compile_trailing,
         reference=reference,
     )
 
@@ -2131,7 +2123,6 @@ def fast_video_sparse_patches(
     branch_params: Any,
     *,
     base_boxes: np.ndarray | None = None,
-    compile_trailing: bool = False,
     reference: bool = False,
 ) -> torch.Tensor | None:
     """Site-2 ``FAST`` entry for ``video.sparse_patches`` (fused ``view_patches`` with exact or C2 pivot)."""
@@ -2141,7 +2132,6 @@ def fast_video_sparse_patches(
         branch_params,
         base_boxes=base_boxes,
         sparse=True,
-        compile_trailing=compile_trailing,
         reference=reference,
     )
 
@@ -2151,7 +2141,6 @@ def fast_img2d_paired_spatial(
     plan: BranchViewPlan,
     branch_params: Any,
     *,
-    compile_trailing: bool = False,
     reference: bool = False,
 ) -> dict[str, Any]:
     """Site-2 ``FAST`` entry for ``img2d.paired_spatial``: bilinear images + nearest integer masks under shared
@@ -2247,7 +2236,7 @@ def fast_img2d_paired_spatial(
                 val = get_path(out, src)
                 if first_val is None:
                     first_val = val
-                res = run_trailing_ops((op,), (p,), val, compile_trailing=compile_trailing, reference=reference)
+                res = run_trailing_ops((op,), (p,), val, reference=reference)
                 out = set_path(out, tgt, res)
             if op.extra_targets:
                 for ek, ev in zip(op.extra_targets, op.extra_outputs_batch(p, first_val)):
@@ -2267,7 +2256,6 @@ def execute_view_fast_canvas(
     base_boxes: np.ndarray | None = None,
     device: Any = "cpu",
     reference: bool = False,
-    compile_trailing: bool = False,
 ) -> Any | None:
     """Execute matched Site-2 ``FAST`` entries directly on a Site-1 ``DecodedCanvas`` (raw-tensor / codec-plan mode).
 
@@ -2289,7 +2277,6 @@ def execute_view_fast_canvas(
             bp,
             params,
             base_boxes=base_boxes,
-            compile_trailing=compile_trailing,
             reference=reference,
         )
 
@@ -2306,7 +2293,6 @@ def execute_view_fast_canvas(
             bp,
             b_param,
             base_boxes=base_boxes,
-            compile_trailing=compile_trailing,
             reference=reference,
         )
         if res is None:
@@ -2325,7 +2311,6 @@ def execute_view_fast_dict(
     *,
     device: Any = "cpu",
     reference: bool = False,
-    compile_trailing: bool = False,
     keep_unused: bool = True,
 ) -> dict[str, Any] | None:
     """Execute matched Site-2 ``FAST`` entries on a batched dict of tensors (``CompiledPipeline.apply_batch`` /
@@ -2345,7 +2330,6 @@ def execute_view_fast_dict(
                 batch,
                 bp,
                 b_param,
-                compile_trailing=compile_trailing,
                 reference=reference,
             )
         src_val = get_path(batch, bp.sources[0])
@@ -2353,7 +2337,6 @@ def execute_view_fast_dict(
             src_val,
             bp,
             b_param,
-            compile_trailing=compile_trailing,
             reference=reference,
         )
         if res is None:

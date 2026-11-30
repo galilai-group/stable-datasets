@@ -134,7 +134,7 @@ def _min_scale_ratios_for_node(node: Any, params: Any, in_shapes: np.ndarray) ->
                 continue
             if isinstance(op, (RandomApply, RandomChoice)):
                 return _min_scale_ratios_for_node(op, p, in_shapes)
-            # Any non-resizing spatial op (RandomCrop, CenterCrop, Opaque, etc.) requires full resolution.
+            # Any non-resizing spatial op (RandomCrop, CenterCrop, a custom callable, etc.) requires full resolution.
             return ones
         return ones
     return ones

@@ -130,7 +130,6 @@ class Op:
     crops: bool = False
     pointwise: bool = False
     preserves_origin: bool = False
-    opaque: bool = False
     is_recognized: bool = True
 
     source: str | tuple[str, ...] = "image"
@@ -1675,13 +1674,16 @@ class PercentileScaler(FittedOp):
         return f"PercentileScaler(low={self.low}, high={self.high}, source={self.source!r}, fitted={self._fitted})"
 
 
-class Opaque(Op):
-    """Explicit escape hatch for arbitrary user callables.
+class _UnmarkedCallable(Op):
+    """Plain per-sample Python callable (``tensor -> tensor``) running inside a pipeline.
 
-    Marks an intentional partial-decode / GPU-fusion boundary and suppresses ``FusionBreakWarning``.
+    Wraps any callable that no translator lowered into a native op. It breaks partial decode / GPU fusion (reported
+    by ``explain()`` and a ``FusionBreakWarning``; silence with ``warn_fusion_breaks=False``). ``external`` is the
+    public name of an external class a translator declined to lower (``untranslated_reason`` says why).
+    ``compile_custom_ops`` (set by ``Compose(..., compile_custom_ops=True)``) opts it into ``torch.compile`` /
+    ``jax.jit`` with an eager fallback, bypassed by ``reference=True``.
     """
 
-    opaque = True
     is_recognized = False
 
     def __init__(
@@ -1689,44 +1691,29 @@ class Opaque(Op):
         fn: Callable[[Any], Any],
         *,
         source: str | Sequence[str] = "image",
-        target: str | Sequence[str] | None = None,
-        name: str | None = None,
-        ndim: int = 2,
+        external: str | None = None,
+        untranslated_reason: str | None = None,
+        compile_custom_ops: bool = False,
     ):
-        if not callable(fn):
-            raise TypeError(f"Opaque expects a callable, got {type(fn).__name__}")
-        self.fn = fn
-        self.name = name or getattr(fn, "__name__", type(fn).__name__)
-        self.ndim = int(ndim)
-        self.source = source  # type: ignore[assignment]
-        self.target = target  # type: ignore[assignment]
-        self._validate_keys()
-
-    def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        return self.fn(x)
-
-    def signature(self) -> tuple:
-        return ("Opaque", self.name)
-
-    def __repr__(self) -> str:
-        return f"Opaque({self.name!r}, source={self.source!r})"
-
-
-class _UnmarkedCallable(Op):
-    """Internal wrapper for raw Python callables passed directly into combinators (emits FusionBreakWarning)."""
-
-    opaque = False
-    is_recognized = False
-
-    def __init__(self, fn: Callable[[Any], Any], *, source: str | Sequence[str] = "image"):
         self.fn = fn
         self.name = getattr(fn, "__name__", type(fn).__name__)
         self.source = source  # type: ignore[assignment]
         self.target = None
+        self.external = external
+        self.untranslated_reason = untranslated_reason
+        self.compile_custom_ops = bool(compile_custom_ops)
+        self._compiled: dict[str, Any] = {}
         self._validate_keys()
 
+    def _runner(self, x: Any) -> Callable[[Any], Any]:
+        if not self.compile_custom_ops:
+            return self.fn
+        from ..fast.trailing import resolve_custom_callable
+
+        return resolve_custom_callable(self, x)
+
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        return self.fn(x)
+        return self._runner(x)(x)
 
     def signature(self) -> tuple:
         return ("Callable", self.name)
@@ -1735,8 +1722,8 @@ class _UnmarkedCallable(Op):
         return f"<callable {self.name}>"
 
 
-# Registry of built-in recognized ops (custom user subclasses not listed here trigger FusionBreakWarning
-# unless they explicitly set ``opaque = True`` or wrap in ``Opaque``).
+# Registry of built-in recognized ops (custom user subclasses and plain callables not listed here trigger
+# ``FusionBreakWarning`` unless ``warn_fusion_breaks=False``).
 BUILTIN_OPS: tuple[type[Op], ...] = (
     RandomCrop,
     CenterCrop,
@@ -1755,6 +1742,6 @@ BUILTIN_OPS: tuple[type[Op], ...] = (
 
 def is_recognized_op(op: Op) -> bool:
     """Return True if ``op`` is a recognized built-in transform op (no FusionBreakWarning)."""
-    if isinstance(op, (Opaque, _UnmarkedCallable)):
+    if isinstance(op, _UnmarkedCallable):
         return False
     return isinstance(op, BUILTIN_OPS) and getattr(op, "is_recognized", True)

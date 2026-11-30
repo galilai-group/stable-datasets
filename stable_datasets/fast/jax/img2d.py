@@ -753,12 +753,12 @@ def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
         GaussianBlur,
         Grayscale,
         Normalize,
-        Opaque,
         PercentileScaler,
         Solarize,
         ZScoreScaler,
         _UnmarkedCallable,
     )
+    from ..trailing import run_custom_callable_jax
 
     cur = to_jax_array(x)
     for op, p in zip(ops, params):
@@ -795,8 +795,8 @@ def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
             cur = jnp.where(fl_b, jnp.flip(cur, axis=flip_ax), cur)
         elif isinstance(op, (ColorJitter, Grayscale, Solarize)):
             cur = _apply_standalone_photometry_jax(cur, op, p, layout=layout)
-        elif isinstance(op, (Opaque, _UnmarkedCallable)):
-            cur = to_jax_array(op.fn(cur))
+        elif isinstance(op, _UnmarkedCallable):
+            cur = run_custom_callable_jax(op, cur)
         else:
             # Generic fallback via PyTorch reference -> JAX array
             import torch
