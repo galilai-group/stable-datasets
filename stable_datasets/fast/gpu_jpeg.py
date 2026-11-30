@@ -19,6 +19,8 @@ starts. Baseline, 8-bit, Huffman-coded, up to 3 components and 10 blocks per MCU
 """
 
 from contextlib import nullcontext
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -278,6 +280,103 @@ def _range_limit(x):
 
 
 IDCT_M = _idct_matrix()
+
+
+def _reduced_idct_matrix(n_out: int) -> np.ndarray:
+    """Exact anti-aliased ``(n_out, n_out)`` integer IDCT matrix obtained by averaging groups of ``8 // n_out``
+    rows of ``IDCT_M`` and keeping the top ``n_out`` DCT frequencies."""
+    if n_out == 8:
+        return IDCT_M
+    scale = 8 // n_out
+    return np.round(IDCT_M.reshape(n_out, scale, 8).mean(axis=1)[:, :n_out]).astype(np.int64)
+
+
+IDCT_MATS: dict[int, np.ndarray] = {n_out: _reduced_idct_matrix(n_out) for n_out in (8, 4, 2, 1)}
+
+
+def _idct_rect_np(xb: np.ndarray, mr: np.ndarray, mc: np.ndarray) -> np.ndarray:
+    """(n, 8, 8) dequantized coefficients -> (n, ny, nx) range-limited samples using top (ky, kx) DCT coeffs."""
+    kr, kc = mr.shape[1], mc.shape[1]
+    ws = _descale(np.einsum("rk,nkc->nrc", mr, xb[:, :kr, :kc]), CONST_BITS - PASS1_BITS)
+    return _range_limit(_descale(np.einsum("nrc,jc->nrj", ws, mc), CONST_BITS + PASS1_BITS + 3))
+
+
+def pixels_scaled_np(coefs: np.ndarray, hdr: dict, scale: int = 1) -> np.ndarray:
+    """Reduced-size (or exact ``scale=1``) fused IDCT + chroma + RGB in numpy.
+
+    ``scale`` in ``(1, 2, 4, 8)`` corresponds to 8x8 (``1/1``, bit-exact with ``pixels_np`` / libjpeg-turbo),
+    4x4 (``1/2``), 2x2 (``1/4``), and 1x1 DC-only (``1/8``) luma IDCT, with chroma decoded at matched
+    effective resolution ``min(8, N * V_max // v_c) x min(8, N * H_max // h_c)`` so 4:2:0 / 4:2:2 / 4:4:0
+    retain full target chroma resolution without blurring.
+    """
+    if scale not in (1, 2, 4, 8):
+        raise ValueError(f"scale must be one of (1, 2, 4, 8), got {scale!r}")
+    if scale == 1:
+        return pixels_np(coefs, hdr) if fusable(hdr) else color_np(idct_np(coefs, hdr), hdr)
+
+    n = coefs.shape[0]
+    comps = hdr["comps"]
+    n_out = 8 // scale
+    hmax, vmax = max(c[0] for c in comps), max(c[1] for c in comps)
+    mh, mw = n_out * vmax, n_out * hmax
+    ch = 1 if len(comps) == 1 else 3
+    if n == 0:
+        return np.zeros((0, mh, mw, ch), np.uint8)
+
+    q = hdr["quant"][block_quant(hdr)].astype(np.int64)
+    x = (coefs.astype(np.int64) * q).reshape(*coefs.shape[:2], 8, 8)
+    half = 1 << 15
+
+    if fusable(hdr):
+        H0, V0 = comps[0][0], comps[0][1]
+        my = IDCT_MATS[n_out]
+        out = np.zeros((n, n_out * V0, n_out * H0, ch), np.uint8)
+        rr = np.arange(n_out)
+        if len(comps) > 1:
+            ncy, ncx = min(8, n_out * V0), min(8, n_out * H0)
+            mcy, mcx = IDCT_MATS[ncy], IDCT_MATS[ncx]
+        for by in range(V0):
+            for bx in range(H0):
+                y = _idct_rect_np(x[:, by * H0 + bx], my, my)
+                if len(comps) == 1:
+                    out[:, by * n_out : by * n_out + n_out, bx * n_out : bx * n_out + n_out, 0] = y
+                    continue
+                mr = mcy[(by * n_out + rr) * ncy // (n_out * V0)]
+                mc = mcx[(bx * n_out + rr) * ncx // (n_out * H0)]
+                cb = _idct_rect_np(x[:, H0 * V0], mr, mc) - 128
+                cr = _idct_rect_np(x[:, H0 * V0 + 1], mr, mc) - 128
+                r = y + ((_fix16(1.40200) * cr + half) >> 16)
+                b = y + ((_fix16(1.77200) * cb + half) >> 16)
+                g = y + ((-_fix16(0.34414) * cb + half - _fix16(0.71414) * cr) >> 16)
+                out[:, by * n_out : by * n_out + n_out, bx * n_out : bx * n_out + n_out] = np.clip(
+                    np.stack([r, g, b], -1), 0, 255
+                )
+        return out
+
+    # General fallback for non-fusable component sampling layouts (e.g. 4:1:1).
+    py, px = np.mgrid[:mh, :mw]
+    first = np.cumsum([0] + [h * v for h, v, _ in comps])
+    planes = []
+    for c_idx, (hc, vc, _) in enumerate(comps):
+        ny_c = min(8, max(1, n_out * vmax // vc))
+        nx_c = min(8, max(1, n_out * hmax // hc))
+        # Clamp to supported power-of-2 IDCT matrix sizes.
+        ny_c = min((s for s in (1, 2, 4, 8) if s >= ny_c), default=8)
+        nx_c = min((s for s in (1, 2, 4, 8) if s >= nx_c), default=8)
+        mr_c, mc_c = IDCT_MATS[ny_c], IDCT_MATS[nx_c]
+        plane_blocks = np.empty((n, vc * hc, ny_c, nx_c), np.int64)
+        for bi in range(vc * hc):
+            plane_blocks[:, bi] = _idct_rect_np(x[:, first[c_idx] + bi], mr_c, mc_c)
+        sy = py * (vc * ny_c) // mh
+        sx = px * (hc * nx_c) // mw
+        planes.append(plane_blocks[:, (sy // ny_c) * hc + sx // nx_c, sy % ny_c, sx % nx_c])
+    if len(comps) == 1:
+        return planes[0].astype(np.uint8)[..., None]
+    y, cb, cr = planes[0], planes[1] - 128, planes[2] - 128
+    r = y + ((_fix16(1.40200) * cr + half) >> 16)
+    b = y + ((_fix16(1.77200) * cb + half) >> 16)
+    g = y + ((-_fix16(0.34414) * cb + half - _fix16(0.71414) * cr) >> 16)
+    return np.clip(np.stack([r, g, b], -1), 0, 255).astype(np.uint8)
 
 
 def block_quant(hdr):
@@ -576,6 +675,155 @@ if triton is not None:
                     tl.store(at + sc, green.to(tl.uint8), mask=ok)
                     tl.store(at + 2 * sc, blue.to(tl.uint8), mask=ok)
 
+    @triton.jit
+    def _pixels_scaled_kernel(
+        coefs,
+        bq,
+        quant,
+        mat_y,
+        mat_cy,
+        mat_cx,
+        out,
+        out_off,
+        n,
+        sy,
+        sx,
+        sc,
+        NB: tl.constexpr,
+        NCOMP: tl.constexpr,
+        H0: tl.constexpr,
+        V0: tl.constexpr,
+        N: tl.constexpr,
+        NCY: tl.constexpr,
+        NCX: tl.constexpr,
+        P: tl.constexpr,
+    ):
+        """Reduced-size 4x4 (1/2) or 2x2 (1/4) IDCT + matched chroma + RGB written straight to canvas/tiles."""
+        m = tl.program_id(0) * P + tl.arange(0, P)[:, None, None]
+        ok = m < n
+        ky = tl.arange(0, N)[None, :, None]
+        kx = tl.arange(0, N)[None, None, :]
+        rr_n = tl.arange(0, N)
+        full_y = tl.load(mat_y + rr_n[:, None] * N + rr_n[None, :])
+        src = coefs + m.to(tl.int64) * (NB * 64)
+        dst = out + tl.load(out_off + m, mask=ok, other=0)
+        if NCOMP > 1:
+            rr_cy = tl.arange(0, NCY)
+            rr_cx = tl.arange(0, NCX)
+            cy_k = rr_cy[None, :, None]
+            cx_k = rr_cx[None, None, :]
+            qb = quant + tl.load(bq + H0 * V0) * 64
+            qr = quant + tl.load(bq + H0 * V0 + 1) * 64
+            xb = tl.load(src + (H0 * V0) * 64 + cy_k * 8 + cx_k, mask=ok, other=0).to(tl.int32) * tl.load(
+                qb + cy_k * 8 + cx_k
+            )
+            xr = tl.load(src + (H0 * V0 + 1) * 64 + cy_k * 8 + cx_k, mask=ok, other=0).to(tl.int32) * tl.load(
+                qr + cy_k * 8 + cx_k
+            )
+        for by in tl.static_range(V0):
+            for bx in tl.static_range(H0):
+                b = by * H0 + bx
+                qy = quant + tl.load(bq + b) * 64
+                xy = tl.load(src + b * 64 + ky * 8 + kx, mask=ok, other=0).to(tl.int32) * tl.load(qy + ky * 8 + kx)
+                y = _idct8_tl(xy, full_y, full_y)
+                at = dst + (by * N + ky) * sy + (bx * N + kx) * sx
+                if NCOMP == 1:
+                    tl.store(at, y.to(tl.uint8), mask=ok)
+                else:
+                    mr = tl.load(mat_cy + ((by * N + rr_n) * NCY // (N * V0))[:, None] * NCY + rr_cy[None, :])
+                    mc = tl.load(mat_cx + ((bx * N + rr_n) * NCX // (N * H0))[:, None] * NCX + rr_cx[None, :])
+                    cb = _idct8_tl(xb, mr, mc) - 128
+                    cr = _idct8_tl(xr, mr, mc) - 128
+                    red = tl.minimum(tl.maximum(y + ((91881 * cr + 32768) >> 16), 0), 255)
+                    blue = tl.minimum(tl.maximum(y + ((116130 * cb + 32768) >> 16), 0), 255)
+                    green = tl.minimum(tl.maximum(y + ((-22554 * cb + 32768 - 46802 * cr) >> 16), 0), 255)
+                    tl.store(at, red.to(tl.uint8), mask=ok)
+                    tl.store(at + sc, green.to(tl.uint8), mask=ok)
+                    tl.store(at + 2 * sc, blue.to(tl.uint8), mask=ok)
+
+    @triton.jit
+    def _dc_chroma_2x2_tl(x00, x01, x10, x11, sy_sign: tl.constexpr, sx_sign: tl.constexpr):
+        w0 = (x00 * 8192 + sy_sign * x10 * 7423 + 1024) >> 11
+        w1 = (x01 * 8192 + sy_sign * x11 * 7423 + 1024) >> 11
+        return _range_limit_tl((w0 * 8192 + sx_sign * w1 * 7423 + 131072) >> 18) - 128
+
+    @triton.jit
+    def _pixels_dc_kernel(
+        coefs,
+        bq,
+        quant,
+        out,
+        out_off,
+        n,
+        sy,
+        sx,
+        sc,
+        NB: tl.constexpr,
+        NCOMP: tl.constexpr,
+        H0: tl.constexpr,
+        V0: tl.constexpr,
+        P: tl.constexpr,
+    ):
+        """1/8 DC-only luma IDCT (1x1 per 8x8 luma block) + matched 1x1/1x2/2x1/2x2 chroma IDCT in registers."""
+        m = tl.program_id(0) * P + tl.arange(0, P)
+        ok = m < n
+        src = coefs + m.to(tl.int64) * (NB * 64)
+        dst = out + tl.load(out_off + m, mask=ok, other=0)
+        if NCOMP > 1:
+            qb = quant + tl.load(bq + H0 * V0) * 64
+            qr = quant + tl.load(bq + H0 * V0 + 1) * 64
+            cb_base = src + (H0 * V0) * 64
+            cr_base = src + (H0 * V0 + 1) * 64
+            b00 = tl.load(cb_base, mask=ok, other=0).to(tl.int32) * tl.load(qb)
+            r00 = tl.load(cr_base, mask=ok, other=0).to(tl.int32) * tl.load(qr)
+            if H0 == 2:
+                b01 = tl.load(cb_base + 1, mask=ok, other=0).to(tl.int32) * tl.load(qb + 1)
+                r01 = tl.load(cr_base + 1, mask=ok, other=0).to(tl.int32) * tl.load(qr + 1)
+            if V0 == 2:
+                b10 = tl.load(cb_base + 8, mask=ok, other=0).to(tl.int32) * tl.load(qb + 8)
+                r10 = tl.load(cr_base + 8, mask=ok, other=0).to(tl.int32) * tl.load(qr + 8)
+            if H0 == 2 and V0 == 2:
+                b11 = tl.load(cb_base + 9, mask=ok, other=0).to(tl.int32) * tl.load(qb + 9)
+                r11 = tl.load(cr_base + 9, mask=ok, other=0).to(tl.int32) * tl.load(qr + 9)
+        for by in tl.static_range(V0):
+            for bx in tl.static_range(H0):
+                b = by * H0 + bx
+                qy = quant + tl.load(bq + b) * 64
+                dc_y = tl.load(src + b * 64, mask=ok, other=0).to(tl.int32) * tl.load(qy)
+                y = _range_limit_tl((dc_y + 4) >> 3)
+                at = dst + by * sy + bx * sx
+                if NCOMP == 1:
+                    tl.store(at, y.to(tl.uint8), mask=ok)
+                else:
+                    if H0 == 2 and V0 == 2:
+                        s_y = 1 if by == 0 else -1
+                        s_x = 1 if bx == 0 else -1
+                        cb = _dc_chroma_2x2_tl(b00, b01, b10, b11, s_y, s_x)
+                        cr = _dc_chroma_2x2_tl(r00, r01, r10, r11, s_y, s_x)
+                    elif H0 == 2 and V0 == 1:
+                        s_x = 1 if bx == 0 else -1
+                        wb0 = (b00 * 8192 + 1024) >> 11
+                        wb1 = (b01 * 8192 + 1024) >> 11
+                        wr0 = (r00 * 8192 + 1024) >> 11
+                        wr1 = (r01 * 8192 + 1024) >> 11
+                        cb = _range_limit_tl((wb0 * 8192 + s_x * wb1 * 7423 + 131072) >> 18) - 128
+                        cr = _range_limit_tl((wr0 * 8192 + s_x * wr1 * 7423 + 131072) >> 18) - 128
+                    elif H0 == 1 and V0 == 2:
+                        s_y = 1 if by == 0 else -1
+                        wb = (b00 * 8192 + s_y * b10 * 7423 + 1024) >> 11
+                        wr = (r00 * 8192 + s_y * r10 * 7423 + 1024) >> 11
+                        cb = _range_limit_tl((wb * 8192 + 131072) >> 18) - 128
+                        cr = _range_limit_tl((wr * 8192 + 131072) >> 18) - 128
+                    else:
+                        cb = _range_limit_tl((b00 + 4) >> 3) - 128
+                        cr = _range_limit_tl((r00 + 4) >> 3) - 128
+                    red = tl.minimum(tl.maximum(y + ((91881 * cr + 32768) >> 16), 0), 255)
+                    blue = tl.minimum(tl.maximum(y + ((116130 * cb + 32768) >> 16), 0), 255)
+                    green = tl.minimum(tl.maximum(y + ((-22554 * cb + 32768 - 46802 * cr) >> 16), 0), 255)
+                    tl.store(at, red.to(tl.uint8), mask=ok)
+                    tl.store(at + sc, green.to(tl.uint8), mask=ok)
+                    tl.store(at + 2 * sc, blue.to(tl.uint8), mask=ok)
+
 
 def decode_mcus(data, mcu_off, hdr, lanes=64):
     """decode_mcus_np on the GPU (Triton): data a uint8 CUDA tensor (padded by 8 bytes), mcu_off int64. The header's
@@ -677,6 +925,119 @@ def decode_rgb(data, mcu_off, hdr):
     tiles = torch.empty(coefs.shape[0], mh, mw, ch, dtype=torch.uint8, device=coefs.device)
     off = torch.arange(coefs.shape[0], device=coefs.device, dtype=torch.int64) * (mh * mw * ch)
     pixels_into(coefs, hdr, tiles, off, mw * ch, ch, 1)
+    return tiles
+
+
+def _device_idct_mat(hdr, dev, n_out: int):
+    import torch
+
+    cache = hdr.setdefault("_device", {})
+    key = ("mat", n_out, dev)
+    if key not in cache:
+        cache[key] = torch.from_numpy(IDCT_MATS[n_out].astype(np.int32)).to(dev)
+    return cache[key]
+
+
+def pixels_scaled_into(
+    coefs,
+    hdr,
+    out,
+    out_off,
+    sy,
+    sx,
+    sc,
+    *,
+    scale: int = 1,
+    mcus_per_program: int = 1,
+    num_warps: int = 1,
+):
+    """Reduced-size (or exact ``scale=1``) fused IDCT + chroma + RGB on the GPU, written directly at
+    ``out + out_off[m] + y * sy + x * sx + channel * sc`` (MCU tiles or a padded batch canvas).
+
+    Supports ``scale`` in ``(1, 2, 4, 8)`` (8x8, 4x4, 2x2, and 1x1 DC-only IDCT) for all ``fusable(hdr)``
+    layouts (4:2:0, 4:2:2, 4:4:0, 4:4:4, and gray). Bit-exact with ``pixels_scaled_np(coefs, hdr, scale)``.
+    """
+    if scale not in (1, 2, 4, 8):
+        raise ValueError(f"scale must be one of (1, 2, 4, 8), got {scale!r}")
+    if scale == 1:
+        pixels_into(coefs, hdr, out, out_off, sy, sx, sc, mcus_per_program=mcus_per_program, num_warps=num_warps)
+        return
+
+    n = coefs.shape[0]
+    if n == 0:
+        return
+    *_, bq, quant = _device_tables(hdr, coefs.device)
+    comps = hdr["comps"]
+    h0, v0 = comps[0][0], comps[0][1]
+    n_out = 8 // scale
+    if n_out == 1:
+        p = 32 if mcus_per_program == 1 else mcus_per_program
+        _pixels_dc_kernel[(triton.cdiv(n, p),)](
+            coefs,
+            bq,
+            quant,
+            out,
+            out_off,
+            n,
+            sy,
+            sx,
+            sc,
+            NB=hdr["nblocks"],
+            NCOMP=len(comps),
+            H0=h0,
+            V0=v0,
+            P=p,
+            num_warps=max(num_warps, 1),
+        )
+        return
+
+    ncy = min(8, n_out * v0) if len(comps) > 1 else n_out
+    ncx = min(8, n_out * h0) if len(comps) > 1 else n_out
+    mat_y = _device_idct_mat(hdr, coefs.device, n_out)
+    mat_cy = _device_idct_mat(hdr, coefs.device, ncy)
+    mat_cx = _device_idct_mat(hdr, coefs.device, ncx)
+    p = mcus_per_program
+    _pixels_scaled_kernel[(triton.cdiv(n, p),)](
+        coefs,
+        bq,
+        quant,
+        mat_y,
+        mat_cy,
+        mat_cx,
+        out,
+        out_off,
+        n,
+        sy,
+        sx,
+        sc,
+        NB=hdr["nblocks"],
+        NCOMP=len(comps),
+        H0=h0,
+        V0=v0,
+        N=n_out,
+        NCY=ncy,
+        NCX=ncx,
+        P=p,
+        num_warps=num_warps,
+    )
+
+
+def decode_rgb_scaled(data, mcu_off, hdr, scale: int = 1):
+    """Every MCU's pixels on the GPU at DCT scale ``1/scale``: ``(n, mcu_h // scale, mcu_w // scale, ch)`` uint8."""
+    import torch
+
+    if scale == 1:
+        return decode_rgb(data, mcu_off, hdr)
+    coefs = decode_mcus(data, mcu_off, hdr)
+    comps = hdr["comps"]
+    hmax, vmax = max(c[0] for c in comps), max(c[1] for c in comps)
+    n_out = 8 // scale
+    mh, mw, ch = n_out * vmax, n_out * hmax, 1 if len(comps) == 1 else 3
+    if not fusable(hdr):
+        return torch.from_numpy(pixels_scaled_np(coefs.cpu().numpy(), hdr, scale=scale)).to(coefs.device)
+    tiles = torch.empty(coefs.shape[0], mh, mw, ch, dtype=torch.uint8, device=coefs.device)
+    off = torch.arange(coefs.shape[0], device=coefs.device, dtype=torch.int64) * (mh * mw * ch)
+    pixels_scaled_into(coefs, hdr, tiles, off, mw * ch, ch, 1, scale=scale)
     return tiles
 
 
@@ -797,3 +1158,476 @@ def table_headers(host, off):
         if k not in _HEADERS:
             _HEADERS[k] = header(host[off[i] : sos[i]].tobytes() + b"\xff\xd9")
     return keys, {k: _HEADERS[k] for k in dict.fromkeys(keys)}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Site-1 selective multi-box Regions decode into a padded batch canvas (CPU + GPU Triton)
+# ---------------------------------------------------------------------------------------------------------------
+def _table_key_bytes(head_bytes: bytes) -> bytes:
+    """Hash of a JPEG header's DHT/DQT/SOS tables and component sampling (excluding H, W)."""
+    import hashlib
+
+    i, parts = 2, []
+    n = len(head_bytes)
+    while i + 4 <= n:
+        m, length = head_bytes[i + 1], (head_bytes[i + 2] << 8) | head_bytes[i + 3]
+        if m in (0xC4, 0xDB, 0xDA):
+            parts.append(head_bytes[i : i + 2 + length])
+        elif m == 0xC0:
+            parts.append(head_bytes[i + 9 : i + 2 + length])
+        i += 2 + length
+    return hashlib.blake2b(b"".join(parts), digest_size=8).digest()
+
+
+def _get_cached_header(head_bytes: bytes) -> tuple[bytes, dict]:
+    key = _table_key_bytes(head_bytes)
+    hdr = _HEADERS.get(key)
+    if hdr is None:
+        hdr = _HEADERS[key] = header(head_bytes + b"\xff\xd9")
+    return key, hdr
+
+
+@dataclass(frozen=True)
+class DecodedCanvas:
+    """Batch of selectively decoded JPEG regions written directly into one padded ``(B, H_max, W_max, C)`` canvas.
+
+    Supports heterogeneous ``(H_i, W_i)`` images, dense crops, multi-view union ``Regions``, sparse ``PatchMask``
+    ``token_footprints``, and per-sample reduced-size DCT scales ``(1, 2, 4, 8)``.
+    """
+
+    canvas: Any  # np.ndarray (CPU) or torch.Tensor (CUDA), shape (B, H_max, W_max, C) uint8
+    origins: np.ndarray  # (B, 2) int64 MCU-aligned canvas origin (y0, x0) in scaled record coords
+    boxes: np.ndarray  # (B, 4) int64 enclosing requested box (y0, x0, y1, x1) in scaled record coords
+    channels: np.ndarray  # (B,) int64 actual channel count per sample (1 or 3)
+    dct_scales: np.ndarray  # (B,) int32 effective DCT denominator per sample (1, 2, 4, 8)
+    full_shapes: np.ndarray  # (B, 2) int64 original (unscaled) (H_i, W_i) per sample
+
+    def __len__(self) -> int:
+        return len(self.channels)
+
+    def scaled_origin_in_base(self, base_boxes: np.ndarray) -> np.ndarray:
+        """Per-sample region origin relative to ``base_boxes`` in scaled record coordinates, shape ``(B, 2)``."""
+        base = np.asarray(base_boxes, dtype=np.int64)
+        scales = self.dct_scales.astype(np.int64)[:, None]
+        base_lo_s = np.where(scales == 1, base[:, :2], np.maximum(base[:, :2], 0) // scales)
+        return self.boxes[:, :2] - base_lo_s
+
+    def to_numpy_slice(self, i: int) -> np.ndarray:
+        """Extract sample ``i``'s valid region as a ``(h_s, w_s, ch)`` uint8 numpy array."""
+        ly0 = int(self.boxes[i, 0] - self.origins[i, 0])
+        lx0 = int(self.boxes[i, 1] - self.origins[i, 1])
+        ly1 = int(self.boxes[i, 2] - self.origins[i, 0])
+        lx1 = int(self.boxes[i, 3] - self.origins[i, 1])
+        ch = int(self.channels[i])
+        sl = self.canvas[i, ly0:ly1, lx0:lx1, :ch]
+        if isinstance(sl, np.ndarray):
+            return sl
+        return sl.detach().cpu().numpy()
+
+    def slice_sample(self, i: int):
+        """Extract sample ``i``'s valid region as a ``(ch, h_s, w_s)`` uint8 torch tensor on the canvas device."""
+        import torch
+
+        ly0 = int(self.boxes[i, 0] - self.origins[i, 0])
+        lx0 = int(self.boxes[i, 1] - self.origins[i, 1])
+        ly1 = int(self.boxes[i, 2] - self.origins[i, 0])
+        lx1 = int(self.boxes[i, 3] - self.origins[i, 1])
+        ch = int(self.channels[i])
+        sl = self.canvas[i, ly0:ly1, lx0:lx1, :ch]
+        if isinstance(sl, np.ndarray):
+            return torch.from_numpy(np.ascontiguousarray(sl)).permute(2, 0, 1)
+        return sl.permute(2, 0, 1)
+
+
+def _prepare_canvas_plan(
+    plan,
+    records,
+    buf: np.ndarray,
+    piece_start: np.ndarray,
+    dct_scales: np.ndarray | None = None,
+):
+    """Compute padded canvas geometry, header table groups, and per-MCU buffer/canvas offsets."""
+    n = len(plan)
+    if dct_scales is None:
+        scales = np.ones(n, dtype=np.int32)
+    else:
+        scales = np.asarray(dct_scales, dtype=np.int32).reshape(-1)
+        if len(scales) != n:
+            raise ValueError(f"dct_scales length {len(scales)} != batch size {n}")
+
+    rec_ids = np.asarray(plan.record, dtype=np.int64)
+    full_h = np.asarray(records.meta["h"], dtype=np.int64)[rec_ids]
+    full_w = np.asarray(records.meta["w"], dtype=np.int64)[rec_ids]
+    mcu_h = np.asarray(records.meta["mcu_h"], dtype=np.int64)[rec_ids]
+    mcu_w = np.asarray(records.meta["mcu_w"], dtype=np.int64)[rec_ids]
+    cols_arr = -(-full_w // mcu_w)
+    full_shapes = np.stack([full_h, full_w], axis=1)
+
+    piece_sample = np.asarray(plan.piece_sample, dtype=np.int64)
+    piece_unit = np.asarray(plan.piece_unit, dtype=np.int64)
+    piece_size = np.asarray(plan.size, dtype=np.int64)
+    piece_start = np.asarray(piece_start, dtype=np.int64)
+
+    # Fast path for canonical Planner layout (first n pieces are headers 0..n-1, remainder are units in CSR order).
+    canonical = (
+        len(piece_unit) >= n
+        and np.all(piece_unit[:n] == -1)
+        and np.array_equal(piece_sample[:n], np.arange(n, dtype=np.int64))
+        and (len(piece_unit) == n or np.all(piece_unit[n:] >= 0))
+    )
+    if canonical:
+        head_pieces = np.arange(n, dtype=np.int64)
+        unit_piece_offsets = n + plan.units.offsets
+        unit_piece_indices = np.arange(n, len(piece_unit), dtype=np.int64)
+    else:
+        head_mask = piece_unit == -1
+        head_idx = np.flatnonzero(head_mask)
+        head_pieces = np.empty(n, dtype=np.int64)
+        head_pieces[piece_sample[head_idx]] = head_idx
+        unit_idx = np.flatnonzero(~head_mask)
+        order = np.argsort(piece_sample[unit_idx], kind="stable")
+        unit_piece_indices = unit_idx[order]
+        counts = np.bincount(piece_sample[unit_piece_indices], minlength=n)
+        unit_piece_offsets = np.empty(n + 1, dtype=np.int64)
+        unit_piece_offsets[0] = 0
+        np.cumsum(counts, out=unit_piece_offsets[1:])
+
+    origins = np.zeros((n, 2), dtype=np.int64)
+    scaled_boxes = np.zeros((n, 4), dtype=np.int64)
+    channels = np.full(n, 3, dtype=np.int64)
+    grid_h = np.zeros(n, dtype=np.int64)
+    grid_w = np.zeros(n, dtype=np.int64)
+
+    # Group MCUs by (table_key, dct_scale) so all compatible MCUs across heterogeneous images launch together.
+    groups: dict[tuple[bytes, int], dict[str, Any]] = {}
+
+    for i in range(n):
+        hp = int(head_pieces[i])
+        hs = int(piece_start[hp])
+        he = hs + int(piece_size[hp])
+        tkey, hdr = _get_cached_header(bytes(buf[hs:he]))
+        channels[i] = 1 if len(hdr["comps"]) == 1 else 3
+
+        d = int(scales[i])
+        mh_s = int(mcu_h[i]) // d
+        mw_s = int(mcu_w[i]) // d
+        y0, x0, y1, x1 = (int(v) for v in plan.boxes[i])
+        if d == 1:
+            y0_s, x0_s, y1_s, x1_s = y0, x0, y1, x1
+        else:
+            h_s = -(-int(full_h[i]) // d)
+            w_s = -(-int(full_w[i]) // d)
+            y0_s = max(y0, 0) // d
+            x0_s = max(x0, 0) // d
+            y1_s = min(h_s, -(-max(y1, 0) // d))
+            x1_s = min(w_s, -(-max(x1, 0) // d))
+        scaled_boxes[i] = (y0_s, x0_s, y1_s, x1_s)
+
+        if canonical:
+            u_start, u_end = int(unit_piece_offsets[i]), int(unit_piece_offsets[i + 1])
+            p_ids = unit_piece_indices[u_start - n : u_end - n]
+            u_ids = piece_unit[p_ids]
+        else:
+            u_start, u_end = int(unit_piece_offsets[i]), int(unit_piece_offsets[i + 1])
+            p_ids = unit_piece_indices[u_start:u_end]
+            u_ids = piece_unit[p_ids]
+
+        if len(u_ids) == 0 or y1_s <= y0_s or x1_s <= x0_s:
+            origins[i] = (y0_s, x0_s)
+            continue
+
+        cols_i = int(cols_arr[i])
+        r = u_ids // cols_i
+        c = u_ids % cols_i
+        r0 = min(int(r.min()), y0_s // mh_s)
+        c0 = min(int(c.min()), x0_s // mw_s)
+        r1 = max(int(r.max()), (y1_s - 1) // mh_s)
+        c1 = max(int(c.max()), (x1_s - 1) // mw_s)
+        origins[i] = (r0 * mh_s, c0 * mw_s)
+        grid_h[i] = (r1 - r0 + 1) * mh_s
+        grid_w[i] = (c1 - c0 + 1) * mw_s
+
+        gkey = (tkey, d)
+        grp = groups.get(gkey)
+        if grp is None:
+            grp = groups[gkey] = {
+                "hdr": hdr,
+                "scale": d,
+                "mh_s": mh_s,
+                "mw_s": mw_s,
+                "ch": int(channels[i]),
+                "samples": [],
+                "buf_off": [],
+                "py": [],
+                "px": [],
+            }
+        grp["samples"].append(np.full(len(u_ids), i, dtype=np.int64))
+        grp["buf_off"].append(piece_start[p_ids])
+        grp["py"].append((r - r0) * mh_s)
+        grp["px"].append((c - c0) * mw_s)
+
+    canvas_h = int(grid_h.max()) if n > 0 else 0
+    canvas_w = int(grid_w.max()) if n > 0 else 0
+    canvas_c = int(channels.max()) if n > 0 else 3
+
+    for grp in groups.values():
+        grp["samples"] = np.concatenate(grp["samples"])
+        grp["buf_off"] = np.concatenate(grp["buf_off"])
+        grp["py"] = np.concatenate(grp["py"])
+        grp["px"] = np.concatenate(grp["px"])
+
+    return (
+        (n, canvas_h, canvas_w, canvas_c),
+        origins,
+        scaled_boxes,
+        channels,
+        scales,
+        full_shapes,
+        groups,
+    )
+
+
+def decode_canvas_np(
+    plan,
+    records,
+    buf: np.ndarray,
+    piece_start: np.ndarray,
+    *,
+    dct_scales: np.ndarray | None = None,
+) -> DecodedCanvas:
+    """CPU selective multi-box CSR ``Regions`` decode directly into a padded ``(B, H_max, W_max, C)`` canvas.
+
+    Groups all fetched MCUs across heterogeneous ``(H_i, W_i)`` images by JPEG header table + DCT scale, runs
+    batched vectorized entropy decode and (exact or reduced-size) IDCT/colour, and scatters directly into the canvas.
+    """
+    shape, origins, scaled_boxes, channels, scales, full_shapes, groups = _prepare_canvas_plan(
+        plan, records, buf, piece_start, dct_scales=dct_scales
+    )
+    canvas = np.zeros(shape, dtype=np.uint8)
+    for grp in groups.values():
+        hdr = grp["hdr"]
+        scale = grp["scale"]
+        mh_s, mw_s, ch = grp["mh_s"], grp["mw_s"], grp["ch"]
+        coefs = decode_mcus_np(buf, grp["buf_off"], hdr)
+        tiles = pixels_scaled_np(coefs, hdr, scale=scale)
+        dy = np.arange(mh_s, dtype=np.int64)[None, :, None]
+        dx = np.arange(mw_s, dtype=np.int64)[None, None, :]
+        s_idx = grp["samples"][:, None, None]
+        py = grp["py"][:, None, None] + dy
+        px = grp["px"][:, None, None] + dx
+        canvas[s_idx, py, px, :ch] = tiles
+
+    return DecodedCanvas(
+        canvas=canvas,
+        origins=origins,
+        boxes=scaled_boxes,
+        channels=channels,
+        dct_scales=scales,
+        full_shapes=full_shapes,
+    )
+
+
+def decode_canvas(
+    plan,
+    records,
+    buf: np.ndarray,
+    piece_start: np.ndarray,
+    *,
+    device: str = "cuda",
+    dct_scales: np.ndarray | None = None,
+    stream=None,
+) -> DecodedCanvas:
+    """GPU (Triton) selective multi-box CSR ``Regions`` decode directly into a padded ``(B, H_max, W_max, C)`` canvas.
+
+    Copies fetched bytes to ``device`` once (with 16-byte zero tail padding), decodes all covered MCUs for dense
+    crops, ``MultiView`` union boxes, or sparse ``PatchMask`` ``token_footprints``, and writes pixels directly into
+    the padded GPU canvas via per-MCU offsets (zero intermediate tile buffer, zero scatter copy kernel).
+    """
+    import torch
+
+    shape, origins, scaled_boxes, channels, scales, full_shapes, groups = _prepare_canvas_plan(
+        plan, records, buf, piece_start, dct_scales=dct_scales
+    )
+    n, canvas_h, canvas_w, canvas_c = shape
+    with torch.cuda.stream(stream) if stream is not None else nullcontext():
+        canvas = torch.zeros((n, canvas_h, canvas_w, canvas_c), dtype=torch.uint8, device=device)
+        if not groups:
+            return DecodedCanvas(
+                canvas=canvas,
+                origins=origins,
+                boxes=scaled_boxes,
+                channels=channels,
+                dct_scales=scales,
+                full_shapes=full_shapes,
+            )
+
+        host_buf = np.ascontiguousarray(buf, dtype=np.uint8)
+        d_buf = torch.zeros(len(host_buf) + 16, dtype=torch.uint8, device=device)
+        if len(host_buf) > 0:
+            d_buf[: len(host_buf)].copy_(torch.from_numpy(host_buf), non_blocking=True)
+
+        stride_b = canvas_h * canvas_w * canvas_c
+        stride_y = canvas_w * canvas_c
+        stride_x = canvas_c
+        stride_c = 1
+
+        for grp in groups.values():
+            hdr = grp["hdr"]
+            scale = grp["scale"]
+            out_off = grp["samples"] * stride_b + grp["py"] * stride_y + grp["px"] * stride_x
+            mcu_off_gpu = torch.from_numpy(np.ascontiguousarray(grp["buf_off"], dtype=np.int64)).to(
+                device, non_blocking=True
+            )
+            out_off_gpu = torch.from_numpy(np.ascontiguousarray(out_off, dtype=np.int64)).to(device, non_blocking=True)
+            coefs = decode_mcus(d_buf, mcu_off_gpu, hdr)
+            if fusable(hdr):
+                pixels_scaled_into(
+                    coefs,
+                    hdr,
+                    canvas,
+                    out_off_gpu,
+                    stride_y,
+                    stride_x,
+                    stride_c,
+                    scale=scale,
+                )
+            elif scale == 1:
+                color_into(idct(coefs, hdr), hdr, canvas, out_off_gpu, stride_y, stride_x, stride_c)
+            else:
+                tiles_np = pixels_scaled_np(coefs.cpu().numpy(), hdr, scale=scale)
+                tiles_gpu = torch.from_numpy(tiles_np).to(device)
+                mh_s, mw_s, ch = grp["mh_s"], grp["mw_s"], grp["ch"]
+                for m_idx in range(len(out_off)):
+                    si = int(grp["samples"][m_idx])
+                    py0 = int(grp["py"][m_idx])
+                    px0 = int(grp["px"][m_idx])
+                    canvas[si, py0 : py0 + mh_s, px0 : px0 + mw_s, :ch] = tiles_gpu[m_idx]
+
+    return DecodedCanvas(
+        canvas=canvas,
+        origins=origins,
+        boxes=scaled_boxes,
+        channels=channels,
+        dct_scales=scales,
+        full_shapes=full_shapes,
+    )
+
+
+def _resolve_plan_dct_scales(plan, planner, dct_scale_mode: str) -> np.ndarray:
+    """Resolve per-sample DCT scale denominators ``(B,)`` int32 for a batch plan."""
+    from ..codecs.jpeg import DCT_SCALE_DENOM, select_dct_scales
+
+    n = len(plan)
+    if dct_scale_mode == "auto":
+        nd = plan.base.shape[1] // 2
+        base_shapes = plan.base[:, nd:] - plan.base[:, :nd]
+        return select_dct_scales(planner.chain, plan.params, base_shapes)
+    denom = DCT_SCALE_DENOM[dct_scale_mode]
+    return np.full(n, denom, dtype=np.int32)
+
+
+def fast_decode_jpeg_plan(
+    plan,
+    planner,
+    buf: np.ndarray,
+    piece_start: np.ndarray,
+    *,
+    device: str = "cpu",
+    dct_scale_mode: str | None = None,
+) -> DecodedCanvas:
+    """Site-1 ``FAST`` decode entry point for ``RestartJpeg``: returns a padded :class:`DecodedCanvas`."""
+    from .registry import normalize_device
+
+    mode = dct_scale_mode if dct_scale_mode is not None else getattr(planner.codec, "dct_scale", "1/1")
+    dct_scales = _resolve_plan_dct_scales(plan, planner, mode)
+    norm_dev = normalize_device(device)
+    if norm_dev == "cuda":
+        return decode_canvas(plan, planner.records, buf, piece_start, device=device, dct_scales=dct_scales)
+    return decode_canvas_np(plan, planner.records, buf, piece_start, dct_scales=dct_scales)
+
+
+def _make_jpeg_fast_fn(dct_scale_mode: str, target_device: str):
+    def _decode(plan, planner, buf, piece_start, *, device: str | None = None) -> DecodedCanvas:
+        return fast_decode_jpeg_plan(
+            plan,
+            planner,
+            buf,
+            piece_start,
+            device=target_device if device is None else device,
+            dct_scale_mode=dct_scale_mode,
+        )
+
+    return _decode
+
+
+def register_jpeg_fast_paths() -> None:
+    """Register Site-1 ``decode`` entries for ``jpeg-restart`` across exact and reduced DCT scales."""
+    from .registry import cuda_triton_available, register_fast
+
+    scale_specs = [
+        (
+            "1/1",
+            "canvas",
+            False,
+            {"exact": True},
+            "Selective multi-box MCU decode into padded canvas (exact 8x8 IDCT)",
+        ),
+        (
+            "1/2",
+            "canvas_dct_1_2",
+            True,
+            {"min_psnr_db": 28.0},
+            "Selective multi-box MCU decode with 4x4 (1/2) IDCT into padded canvas",
+        ),
+        (
+            "1/4",
+            "canvas_dct_1_4",
+            True,
+            {"min_psnr_db": 24.0},
+            "Selective multi-box MCU decode with 2x2 (1/4) IDCT into padded canvas",
+        ),
+        (
+            "1/8",
+            "canvas_dct_1_8",
+            True,
+            {"min_psnr_db": 20.0},
+            "Selective multi-box MCU decode with 1x1 DC-only (1/8) IDCT into padded canvas",
+        ),
+        (
+            "auto",
+            "canvas_dct_auto",
+            True,
+            {"min_psnr_db": 24.0},
+            "Selective multi-box MCU decode with auto target-safe DCT scale into padded canvas",
+        ),
+    ]
+
+    for mode, suffix, approx, tol, desc in scale_specs:
+        register_fast(
+            "decode",
+            "jpeg-restart",
+            ("regions", mode),
+            "cpu",
+            name=f"jpeg_restart.cpu_{suffix}",
+            fn=_make_jpeg_fast_fn(mode, "cpu"),
+            approximate=approx,
+            tolerance=tol,
+            description=desc,
+            overwrite=True,
+        )
+        register_fast(
+            "decode",
+            "jpeg-restart",
+            ("regions", mode),
+            "cuda",
+            name=f"jpeg_restart.gpu_{suffix}",
+            fn=_make_jpeg_fast_fn(mode, "cuda"),
+            approximate=approx,
+            tolerance=tol,
+            description=f"GPU Triton {desc}",
+            available=cuda_triton_available,
+            overwrite=True,
+        )
+
+
+register_jpeg_fast_paths()

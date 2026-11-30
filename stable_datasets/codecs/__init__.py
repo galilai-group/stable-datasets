@@ -9,7 +9,14 @@ calls; fast paths (GPU decoders, fused kernels) are checked against them.
 
 from .base import Codec, Units, cover_grid_or_regions, grid_cover, grid_cover_regions
 from .chunks import Chunks
-from .jpeg import RestartJpeg
+from .jpeg import (
+    DCT_SCALE_DENOM,
+    VALID_DCT_SCALES,
+    RestartJpeg,
+    choose_dct_scale,
+    normalize_dct_scale,
+    select_dct_scales,
+)
 
 
 _CODECS = {c.name: c for c in (RestartJpeg, Chunks)}
@@ -25,10 +32,15 @@ def get(name: str) -> Codec:
 __all__ = [
     "Chunks",
     "Codec",
+    "DCT_SCALE_DENOM",
     "RestartJpeg",
     "Units",
+    "VALID_DCT_SCALES",
+    "choose_dct_scale",
     "cover_grid_or_regions",
     "get",
     "grid_cover",
     "grid_cover_regions",
+    "normalize_dct_scale",
+    "select_dct_scales",
 ]

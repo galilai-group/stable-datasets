@@ -56,6 +56,117 @@ def _chain_apply(chain: Any, x: Any, params: Any, i: int, origin: np.ndarray) ->
     return chain.apply(x, params, i, origin=origin)
 
 
+def _rescale_node_params(node: Any, params: Any, scales: np.ndarray, scaled_shapes: np.ndarray) -> Any:
+    """Rescale drawn transform params for the leading pre-resize segment when decoding at reduced DCT scale."""
+    from ..transforms import CenterCrop, RandomCrop, RandomResizedCrop, Resize
+
+    if node is None or params is None:
+        return params
+    if isinstance(node, CompiledPipeline):
+        return _rescale_node_params(node.transform, params, scales, scaled_shapes)
+
+    if isinstance(node, Compose):
+        out = list(params)
+        for idx, (op, p) in enumerate(zip(node.ops, params)):
+            if isinstance(op, RandomResizedCrop):
+                out[idx] = _rescale_node_params(op, p, scales, scaled_shapes)
+                break
+            if isinstance(op, Resize):
+                if isinstance(p, dict) and "_in" in p:
+                    p2 = dict(p)
+                    p2["_in"] = scaled_shapes.copy()
+                    out[idx] = p2
+                break
+            if isinstance(op, MultiView):
+                out[idx] = _rescale_node_params(op, p, scales, scaled_shapes)
+                break
+            if isinstance(op, (RandomCrop, CenterCrop)):
+                out[idx] = _rescale_node_params(op, p, scales, scaled_shapes)
+                break
+            if isinstance(op, (RandomApply, RandomChoice)):
+                out[idx] = _rescale_node_params(op, p, scales, scaled_shapes)
+                continue
+            if isinstance(p, dict) and "_in" in p:
+                p2 = dict(p)
+                p2["_in"] = scaled_shapes.copy()
+                out[idx] = p2
+        return out
+
+    if isinstance(node, MultiView):
+        p2 = dict(params)
+        p2["branches"] = [
+            _rescale_node_params(br, bp, scales, scaled_shapes) for br, bp in zip(node.branches, params["branches"])
+        ]
+        if "_in" in p2:
+            p2["_in"] = scaled_shapes.copy()
+        return p2
+
+    if isinstance(node, RandomApply):
+        p2 = dict(params)
+        p2["inner"] = _rescale_node_params(node.op, params["inner"], scales, scaled_shapes)
+        if "_in" in p2:
+            p2["_in"] = scaled_shapes.copy()
+        return p2
+
+    if isinstance(node, RandomChoice):
+        p2 = dict(params)
+        p2["inner"] = [
+            _rescale_node_params(sub, sp, scales, scaled_shapes) for sub, sp in zip(node.ops, params["inner"])
+        ]
+        if "_in" in p2:
+            p2["_in"] = scaled_shapes.copy()
+        return p2
+
+    if isinstance(node, RandomResizedCrop):
+        p2 = dict(params)
+        box = np.asarray(params["box"], dtype=np.float32).copy()
+        inv = (1.0 / scales.astype(np.float32))[:, None]
+        box *= inv
+        h_lim = scaled_shapes[:, 0].astype(np.float32)
+        w_lim = scaled_shapes[:, 1].astype(np.float32)
+        box[:, 0] = np.clip(box[:, 0], 0.0, h_lim)
+        box[:, 2] = np.clip(box[:, 2], box[:, 0], h_lim)
+        box[:, 1] = np.clip(box[:, 1], 0.0, w_lim)
+        box[:, 3] = np.clip(box[:, 3], box[:, 1], w_lim)
+        p2["box"] = box
+        p2["_in"] = scaled_shapes.copy()
+        return p2
+
+    if isinstance(node, (RandomCrop, CenterCrop)):
+        p2 = dict(params)
+        p2["start"] = np.asarray(params["start"], dtype=np.int64) // scales[:, None]
+        p2["_in"] = scaled_shapes.copy()
+        return p2
+
+    if isinstance(params, dict) and "_in" in params:
+        p2 = dict(params)
+        p2["_in"] = scaled_shapes.copy()
+        return p2
+    return params
+
+
+def rescale_params_for_dct(
+    chain: Any,
+    params: Any,
+    dct_scales: np.ndarray,
+    full_shapes: np.ndarray,
+    base_boxes: np.ndarray,
+) -> Any:
+    """Adjust drawn ``params`` for per-sample DCT downscale denominators ``dct_scales`` (no-op if all 1)."""
+    scales = np.asarray(dct_scales, dtype=np.int64).reshape(-1)
+    if len(scales) == 0 or np.all(scales == 1):
+        return params
+    full = np.asarray(full_shapes, dtype=np.int64)
+    base = np.asarray(base_boxes, dtype=np.int64)
+    nd = base.shape[1] // 2
+    s_col = scales[:, None]
+    full_s = np.where(s_col == 1, full, -(-full // s_col))
+    base_lo_s = np.where(s_col == 1, base[:, :nd], np.maximum(base[:, :nd], 0) // s_col)
+    base_hi_s = np.where(s_col == 1, base[:, nd:], np.minimum(full_s, -(-np.maximum(base[:, nd:], 0) // s_col)))
+    scaled_base_shapes = np.maximum(base_hi_s - base_lo_s, 0)
+    return _rescale_node_params(chain, params, scales, scaled_base_shapes)
+
+
 @dataclass(frozen=True)
 class Records:
     """Where each record's bytes are and what its codec needs to address them.
@@ -167,6 +278,22 @@ class Planner:
             local_regions = Regions.full(base_shapes)
         else:
             local_regions = _chain_regions(self.chain, params, base_shapes)
+            # At reduced DCT scale 1/d (d > 1), bilinear roi_align runs in 1/d pixel space, so add a 1-scaled-pixel
+            # (= d full-res pixels) margin around each region box to prevent false border edges.
+            codec_scale = getattr(codec, "dct_scale", "1/1")
+            if codec_scale != "1/1" and local_regions.num_boxes > 0:
+                from ..codecs.jpeg import DCT_SCALE_DENOM, select_dct_scales
+
+                if codec_scale == "auto":
+                    per_sample_d = select_dct_scales(self.chain, params, base_shapes)
+                else:
+                    per_sample_d = np.full(len(rows), int(DCT_SCALE_DENOM.get(codec_scale, 1)), dtype=np.int64)
+                if np.any(per_sample_d > 1):
+                    pad = per_sample_d[local_regions.sample_ids()][:, None]
+                    b = local_regions.boxes.copy()
+                    b[:, :nd] -= pad
+                    b[:, nd:] += pad
+                    local_regions = Regions(b, local_regions.offsets, kind=local_regions.kind).clip(base_shapes)
         record_regions = local_regions.translate(base[:, :nd]).clip(full)
         boxes = record_regions.bounding_boxes(full)
         units = codec.cover(rec.meta, record, record_regions)
@@ -230,11 +357,48 @@ def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
     return t.permute(2, 0, 1) if planner.codec.channels_last else t[None]
 
 
-def fetch_and_decode(plan: Plan, planner: Planner, source) -> list:
-    """The reference execution of a plan: read, decode each sample's region, apply the chain."""
+def decode_plan_batch(
+    plan: Plan,
+    planner: Planner,
+    buf: np.ndarray,
+    piece_start: np.ndarray,
+    *,
+    decode_fast: Any = None,
+    device: str = "cpu",
+) -> tuple[list, Any, np.ndarray, np.ndarray]:
+    """Decode all samples in ``plan`` via the selected Site-1 ``FAST`` entry or CPU reference fallback.
+
+    Returns ``(decoded_tensors, effective_params, effective_origins, dct_scales)``.
+    """
+    n = len(plan)
+    if decode_fast is not None and decode_fast.entry is not None:
+        canvas = decode_fast.entry.fn(plan, planner, buf, piece_start, device=device)
+        decoded = [canvas.slice_sample(i) for i in range(n)]
+        dct_scales = canvas.dct_scales
+        eff_origin = canvas.scaled_origin_in_base(plan.base)
+        eff_params = rescale_params_for_dct(planner.chain, plan.params, dct_scales, canvas.full_shapes, plan.base)
+        return decoded, eff_params, eff_origin, dct_scales
+
+    decoded = [decode_sample(plan, planner, buf, piece_start, i) for i in range(n)]
+    codec_denom = getattr(planner.codec, "dct_denom", None)
+    if codec_denom is not None and int(codec_denom) > 1:
+        d = int(codec_denom)
+        dct_scales = np.full(n, d, dtype=np.int32)
+        full = planner.codec.shapes(planner.records.meta, plan.record)
+        nd = plan.base.shape[1] // 2
+        box_lo_s = np.maximum(plan.boxes[:, :nd], 0) // d
+        base_lo_s = np.maximum(plan.base[:, :nd], 0) // d
+        eff_origin = box_lo_s - base_lo_s
+        eff_params = rescale_params_for_dct(planner.chain, plan.params, dct_scales, full, plan.base)
+        return decoded, eff_params, eff_origin, dct_scales
+
+    return decoded, plan.params, plan.origin, np.ones(n, dtype=np.int32)
+
+
+def fetch_and_decode(plan: Plan, planner: Planner, source, *, decode_fast: Any = None, device: str = "cpu") -> list:
+    """Execute a plan: read, decode via Site-1 ``FAST`` (when provided) or reference, and apply the chain."""
     buf, piece_start = fetch(plan, source)
-    origin = plan.origin
-    return [
-        _chain_apply(planner.chain, decode_sample(plan, planner, buf, piece_start, i), plan.params, i, origin[i])
-        for i in range(len(plan))
-    ]
+    decoded, eff_params, eff_origin, _ = decode_plan_batch(
+        plan, planner, buf, piece_start, decode_fast=decode_fast, device=device
+    )
+    return [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]

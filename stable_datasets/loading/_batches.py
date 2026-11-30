@@ -21,10 +21,11 @@ class PlanBatches(torch.utils.data.IterableDataset):
         reference=False,
         drop_last=False,
         pad_value=0,
+        device="cpu",
     ):
         self.planner, self.source, self.batch_size = planner, source, batch_size
         self.seed, self.epoch, self.start, self.stop, self.key = seed, epoch, start, stop, key
-        self.reference, self.drop_last, self.pad_value = reference, drop_last, pad_value
+        self.reference, self.drop_last, self.pad_value, self.device = reference, drop_last, pad_value, device
 
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
@@ -42,6 +43,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                 reference=self.reference,
                 drop_last=self.drop_last,
                 pad_value=self.pad_value,
+                device=self.device,
             )
             b += nw
 

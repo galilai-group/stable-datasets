@@ -24,17 +24,41 @@ from typing import Any
 
 import numpy as np
 
+from ..fast.registry import FastSelection, decode_signature, normalize_device, select_fast
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._paths import get_path, has_path, spatial_shape_of
 from ..transforms.compiler import CompiledPipeline, compile_pipeline
 from ..transforms.explain import ExplainReport
 from ..transforms.explain import explain as explain_transform
 from .collate import collate_samples, collate_values
-from .plan import Plan, Planner, _chain_apply, decode_sample, fetch, fetch_and_decode
+from .plan import Plan, Planner, _chain_apply, decode_plan_batch, fetch, fetch_and_decode
 from .sampling import EpochSampler, Sampler, SamplingIndex, coerce_sampler
 
 
 _V2_TRANSFORM_TYPES = (Op, Compose, MultiView, RandomApply, RandomChoice, CompiledPipeline)
+
+
+def _format_dct_scales(scales: set[int]) -> str | None:
+    if not scales:
+        return None
+    return ", ".join(f"1/{d}" for d in sorted(scales))
+
+
+def _select_site1_decode(planner: Planner | None, device: str, reference: bool) -> FastSelection | None:
+    if planner is None:
+        return None
+    codec = planner.codec
+    codec_name = getattr(codec, "name", type(codec).__name__)
+    codec_dct = getattr(codec, "dct_scale", None)
+    eff_dct = "1/1" if (reference and codec_dct == "auto") else codec_dct
+    return select_fast(
+        "decode",
+        codec_name,
+        decode_signature(codec),
+        device,
+        reference=reference,
+        effective_dct_scale=eff_dct,
+    )
 
 
 @dataclass(frozen=True)
@@ -54,6 +78,8 @@ class AnalyzeStats:
     transform_ms: float
     collate_ms: float
     total_ms: float
+    effective_dct_scale: str | None = None
+    fast_decode_name: str | None = None
 
     @property
     def byte_ratio(self) -> float:
@@ -62,6 +88,18 @@ class AnalyzeStats:
     @property
     def unit_ratio(self) -> float:
         return self.decoded_units / self.total_units if self.total_units > 0 else 1.0
+
+    @property
+    def pread_calls(self) -> int:
+        return self.read_calls
+
+    @property
+    def decoded_mcus(self) -> int:
+        return self.decoded_units
+
+    @property
+    def total_mcus(self) -> int:
+        return self.total_units
 
     @property
     def samples_per_sec(self) -> float:
@@ -80,23 +118,30 @@ class LoaderExplainReport:
     reference: bool
     transform_report: ExplainReport | None = None
     analyze: AnalyzeStats | None = None
+    device: str = "cpu"
+    decode_fast: FastSelection | None = None
+    dct_scale: str | None = None
 
     def __str__(self) -> str:
         lines = [
-            f"PlanLoader(mode={self.mode!r}, backend={self.backend!r}, batch_size={self.batch_size}, "
-            f"workers={self.workers}, reference={self.reference})",
+            f"PlanLoader(mode={self.mode!r}, backend={self.backend!r}, device={self.device!r}, "
+            f"batch_size={self.batch_size}, workers={self.workers}, reference={self.reference})",
             f"  sampler: {self.sampler}",
         ]
+        if self.decode_fast is not None:
+            lines.append(f"  site-1 decode: {self.decode_fast.summary()}")
         if self.transform_report is not None:
             for line in str(self.transform_report).splitlines():
                 lines.append(f"  {line}")
         if self.analyze is not None:
             a = self.analyze
+            dct_part = f", dct_scale={a.effective_dct_scale}" if a.effective_dct_scale is not None else ""
+            unit_label = "mcus" if self.backend == "jpeg-restart" else "units"
             lines.append(
-                f"  analyze ({a.batches} batch(es), {a.samples} samples): "
+                f"  analyze ({a.batches} batch(es), {a.samples} samples{dct_part}): "
                 f"bytes_read={a.bytes_read:,}/{a.full_record_bytes:,} ({a.byte_ratio * 100:.1f}%), "
-                f"reads={a.read_calls}, "
-                f"units={a.decoded_units}/{a.total_units} ({a.unit_ratio * 100:.1f}%)"
+                f"pread_calls={a.pread_calls}, "
+                f"{unit_label}={a.decoded_units}/{a.total_units} ({a.unit_ratio * 100:.1f}%)"
             )
             lines.append(
                 f"  timings (ms): plan={a.plan_ms:.2f}, io={a.io_ms:.2f}, decode={a.decode_ms:.2f}, "
@@ -168,6 +213,8 @@ def build_batch(
     reference: bool = False,
     drop_last: bool = False,
     pad_value: float | int = 0,
+    device: str = "cpu",
+    decode_fast: FastSelection | None = None,
 ) -> dict:
     """Build batch ``b`` from a codec ``Planner`` and ``ByteSource``."""
     plan, _ = _plan_for_batch(
@@ -179,7 +226,8 @@ def build_batch(
         reference=reference,
         drop_last=drop_last,
     )
-    xs = fetch_and_decode(plan, planner, source)
+    sel = decode_fast if decode_fast is not None else _select_site1_decode(planner, device, reference)
+    xs = fetch_and_decode(plan, planner, source, decode_fast=sel, device=device)
     return _collate_codec_outputs(xs, plan, b, key, pad_value=pad_value)
 
 
@@ -354,6 +402,7 @@ class PlanLoader:
         reference: bool = False,
         drop_last: bool = False,
         pad_value: float | int = 0,
+        device: str = "cpu",
         _dataset_spec: _DatasetBatchSpec | None = None,
     ):
         if int(batch_size) <= 0:
@@ -374,7 +423,9 @@ class PlanLoader:
         self.reference = bool(reference)
         self.drop_last = bool(drop_last)
         self.pad_value = pad_value
+        self.device = str(device)
         self._dataset_spec = _dataset_spec
+        self.decode_fast: FastSelection | None = _select_site1_decode(self.planner, self.device, self.reference)
 
     @classmethod
     def from_dataset(
@@ -552,6 +603,7 @@ class PlanLoader:
                 self.reference,
                 self.drop_last,
                 self.pad_value,
+                self.device,
             )
         kw: dict[str, Any] = {}
         if self.workers > 0:
@@ -574,11 +626,13 @@ class PlanLoader:
             mode = "storage"
             backend = repr(self._dataset_spec.dataset.storage)
             tf = self._dataset_spec.transform
+            dct_scale = None
         else:
             assert self.planner is not None
             mode = "codec-plan"
             backend = getattr(self.planner.codec, "name", type(self.planner.codec).__name__)
             tf = self.planner.chain
+            dct_scale = None if self.decode_fast is None else self.decode_fast.effective_dct_scale
 
         tf_report: ExplainReport | None = None
         if tf is not None and isinstance(tf, _V2_TRANSFORM_TYPES):
@@ -589,6 +643,8 @@ class PlanLoader:
         stats: AnalyzeStats | None = None
         if analyze:
             stats = self._run_analyze(max(1, int(batches)))
+            if stats.effective_dct_scale is not None:
+                dct_scale = stats.effective_dct_scale
 
         return LoaderExplainReport(
             mode=mode,
@@ -599,6 +655,9 @@ class PlanLoader:
             reference=self.reference,
             transform_report=tf_report,
             analyze=stats,
+            device=self.device,
+            decode_fast=self.decode_fast,
+            dct_scale=dct_scale,
         )
 
     def _run_analyze(self, num_batches: int) -> AnalyzeStats:
@@ -613,6 +672,18 @@ class PlanLoader:
         decoded_units = 0
         total_units = 0
         plan_s = io_s = decode_s = tf_s = collate_s = 0.0
+        observed_dct_scales: set[int] = set()
+        use_cuda_sync = normalize_device(self.device) == "cuda"
+        if use_cuda_sync:
+            import torch
+
+            use_cuda_sync = bool(torch.cuda.is_available())
+
+        def _sync() -> None:
+            if use_cuda_sync:
+                import torch
+
+                torch.cuda.synchronize()
 
         t_all0 = time.perf_counter()
         if self._dataset_spec is not None:
@@ -667,6 +738,7 @@ class PlanLoader:
             planner = self.planner
             rec = planner.records
             codec = planner.codec
+            has_dct = hasattr(codec, "dct_scale")
             for step in range(num_batches):
                 b = self.start + step
                 t0 = time.perf_counter()
@@ -695,14 +767,20 @@ class PlanLoader:
                     total_units += u1 - u0
                     full_record_bytes += int(h_sz) + int(rec.ragged[u0:u1].sum())
 
-                decoded = [decode_sample(plan, planner, buf, piece_start, i) for i in range(len(plan))]
+                decoded, eff_params, eff_origin, dct_scales = decode_plan_batch(
+                    plan, planner, buf, piece_start, decode_fast=self.decode_fast, device=self.device
+                )
+                _sync()
                 t3 = time.perf_counter()
+                if has_dct and len(dct_scales) > 0:
+                    observed_dct_scales.update(int(d) for d in np.unique(dct_scales))
 
-                origin = plan.origin
-                xs = [_chain_apply(planner.chain, decoded[i], plan.params, i, origin[i]) for i in range(len(plan))]
+                xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
+                _sync()
                 t4 = time.perf_counter()
 
                 _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
+                _sync()
                 t5 = time.perf_counter()
 
                 total_samples += len(plan)
@@ -727,4 +805,6 @@ class PlanLoader:
             transform_ms=tf_s * 1000.0,
             collate_ms=collate_s * 1000.0,
             total_ms=total_s * 1000.0,
+            effective_dct_scale=_format_dct_scales(observed_dct_scales),
+            fast_decode_name=None if self.decode_fast is None else self.decode_fast.name,
         )

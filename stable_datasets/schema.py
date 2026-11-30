@@ -258,10 +258,14 @@ class VideoDecodeConfig:
     crop: Literal["none", "center", "random"] = "none"
     pad: Literal["error", "repeat_last", "loop"] = "error"
     seed: int | None = None
+    dct_scale: str | int | float | None = "1/1"
     decode_fn: VideoDecodeFn | None = None
     decode_fn_batched: VideoDecodeFnBatched | None = None
 
     def __post_init__(self):
+        from .codecs.jpeg import normalize_dct_scale
+
+        object.__setattr__(self, "dct_scale", normalize_dct_scale(self.dct_scale))
         if not isinstance(self.num_frames, int) or isinstance(self.num_frames, bool):
             raise TypeError("num_frames must be an int.")
         if self.num_frames < 1:
