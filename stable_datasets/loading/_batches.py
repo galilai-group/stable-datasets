@@ -1,8 +1,35 @@
-"""The torch IterableDatasets behind PlanLoader (in a dedicated module so spawned workers import them cleanly)."""
+"""The torch IterableDatasets behind PlanLoader (in a dedicated module so spawned workers import them cleanly).
+
+Both read ``(epoch, start, stop)`` from a small control tensor each time they are iterated. That tensor lives in shared
+memory when workers are used, so a persistent worker pool sees the epoch / window the main process sets for the next
+``iter()`` without being restarted.
+"""
 
 import torch
 
-from .engine import build_batch, build_dataset_batch
+from .engine import (
+    build_batch,
+    build_dataset_batch,
+    build_dataset_batch_staged,
+    fetch_batch_bytes,
+    torch_default_convert,
+)
+from .stages import StagedBatch, check_worker_stage_cpu
+
+
+def make_control(epoch: int, start: int, stop: int | None, *, shared: bool) -> torch.Tensor:
+    """The ``[epoch, start, stop]`` control tensor (``stop = -1`` for an endless loader)."""
+    ctrl = torch.tensor([epoch, start, -1 if stop is None else stop], dtype=torch.int64)
+    return ctrl.share_memory_() if shared else ctrl
+
+
+def write_control(ctrl: torch.Tensor, epoch: int, start: int, stop: int | None) -> None:
+    ctrl.copy_(torch.tensor([epoch, start, -1 if stop is None else stop], dtype=torch.int64))
+
+
+def _read_control(ctrl: torch.Tensor) -> tuple[int, int, int | None]:
+    epoch, start, stop = (int(v) for v in ctrl.tolist())
+    return epoch, start, None if stop < 0 else stop
 
 
 def _for_worker_ipc(batch, backend):
@@ -15,7 +42,12 @@ def _for_worker_ipc(batch, backend):
 
 
 class PlanBatches(torch.utils.data.IterableDataset):
-    """Batches start, start + 1, ... (to stop), dealt round-robin to workers so they arrive in order."""
+    """Codec-planned batches start, start + 1, ... (to stop), dealt round-robin to workers so they arrive in order.
+
+    ``stage`` selects what a worker does for a CUDA loader: ``"all"`` yields finished batches (CPU / JAX loaders),
+    ``"ready"`` yields finished CPU batches for the CUDA stage to copy, ``"bytes"`` yields only the fetched compressed
+    bytes (Site-1 decode and views then run on the main-process CUDA stream).
+    """
 
     def __init__(
         self,
@@ -23,68 +55,105 @@ class PlanBatches(torch.utils.data.IterableDataset):
         source,
         batch_size,
         seed,
-        epoch,
-        start,
-        stop,
+        ctrl,
         key,
         reference=False,
         drop_last=False,
         pad_value=0,
-        device="cpu",
         backend="torch",
         layout=None,
+        stage="all",
     ):
         self.planner, self.source, self.batch_size = planner, source, batch_size
-        self.seed, self.epoch, self.start, self.stop, self.key = seed, epoch, start, stop, key
-        self.reference, self.drop_last, self.pad_value, self.device = reference, drop_last, pad_value, device
-        self.backend, self.layout = backend, layout
+        self.seed, self.ctrl, self.key = seed, ctrl, key
+        self.reference, self.drop_last, self.pad_value = reference, drop_last, pad_value
+        self.backend, self.layout, self.stage = backend, layout, stage
 
     def __iter__(self):
         from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
 
-        decode_fast = _select_site1_decode(self.planner, self.device, self.reference)
-        mod = _infer_loader_modality(self.planner, None, self.planner.chain)
-        view_dev = "jax" if self.backend == "jax" else self.device
-        view_fast, _, view_plan = _select_site2_view(self.planner.chain, view_dev, self.reference, modality=mod)
+        epoch, start, stop = _read_control(self.ctrl)
+        decode_fast = view_fast = view_plan = None
+        if self.stage != "bytes":
+            mod = _infer_loader_modality(self.planner, None, self.planner.chain)
+            view_dev = "jax" if self.backend == "jax" else "cpu"
+            decode_fast = _select_site1_decode(self.planner, "cpu", self.reference)
+            view_fast, _, view_plan = _select_site2_view(self.planner.chain, view_dev, self.reference, modality=mod)
 
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
-        b = self.start + wid
-        while self.stop is None or b < self.stop:
-            batch = build_batch(
-                self.planner,
-                self.source,
-                self.batch_size,
-                self.seed,
-                b,
-                self.key,
-                epoch=self.epoch,
-                reference=self.reference,
-                drop_last=self.drop_last,
-                pad_value=self.pad_value,
-                device=self.device,
-                decode_fast=decode_fast,
-                view_fast=view_fast,
-                view_plan=view_plan,
-                backend=self.backend,
-                layout=self.layout,
-            )
-            yield _for_worker_ipc(batch, self.backend)
+        b = start + wid
+        while stop is None or b < stop:
+            if self.stage == "bytes":
+                plan, buf, piece_start = fetch_batch_bytes(
+                    self.planner,
+                    self.source,
+                    self.batch_size,
+                    self.seed,
+                    b,
+                    epoch=epoch,
+                    reference=self.reference,
+                    drop_last=self.drop_last,
+                )
+                staged = StagedBatch(
+                    "codec",
+                    index=b,
+                    plan=plan,
+                    buf=torch.from_numpy(buf),
+                    piece_start=torch.from_numpy(piece_start),
+                )
+                check_worker_stage_cpu(staged, stage="fetch")
+                yield staged
+            else:
+                batch = build_batch(
+                    self.planner,
+                    self.source,
+                    self.batch_size,
+                    self.seed,
+                    b,
+                    self.key,
+                    epoch=epoch,
+                    reference=self.reference,
+                    drop_last=self.drop_last,
+                    pad_value=self.pad_value,
+                    device="cpu",
+                    decode_fast=decode_fast,
+                    view_fast=view_fast,
+                    view_plan=view_plan,
+                    backend=self.backend,
+                    layout=self.layout,
+                )
+                if self.stage == "ready":
+                    staged = StagedBatch("ready", index=b, batch=torch_default_convert(batch))
+                    check_worker_stage_cpu(staged, stage="codec batch")
+                    yield staged
+                else:
+                    yield _for_worker_ipc(batch, self.backend)
             b += nw
 
 
 class DatasetPlanBatches(torch.utils.data.IterableDataset):
-    """Dataset-backed batches dealt round-robin to spawned workers, preserving exact worker-count invariance."""
+    """Dataset-backed batches dealt round-robin to spawned workers, preserving exact worker-count invariance.
 
-    def __init__(self, spec, start, stop):
+    ``stage="cuda"`` yields :class:`~stable_datasets.loading.stages.StagedBatch` for the main-process CUDA stage.
+    """
+
+    def __init__(self, spec, ctrl, stage="all"):
         self.spec = spec
-        self.start = start
-        self.stop = stop
+        self.ctrl = ctrl
+        self.stage = stage
 
     def __iter__(self):
+        from dataclasses import replace
+
+        epoch, start, stop = _read_control(self.ctrl)
+        spec = self.spec if self.spec.epoch == epoch else replace(self.spec, epoch=epoch)
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
-        b = self.start + wid
-        while self.stop is None or b < self.stop:
-            yield _for_worker_ipc(build_dataset_batch(self.spec, b), self.spec.backend)
+        b = start + wid
+        while stop is None or b < stop:
+            if self.stage == "cuda":
+                yield build_dataset_batch_staged(spec, b)
+            else:
+                yield _for_worker_ipc(build_dataset_batch(spec, b), spec.backend)
             b += nw

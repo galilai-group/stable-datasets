@@ -330,6 +330,7 @@ class Tokenize(Op):
     """
 
     ndim = 1
+    cpu_only = True
 
     def __init__(
         self,

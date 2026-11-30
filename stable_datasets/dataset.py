@@ -543,6 +543,12 @@ class StableDataset:
         Pass ``backend="jax"`` (optional ``pip install stable-datasets[jax]``) to receive ``jax.Array`` batches;
         ``layout`` selects ``"NCHW"`` or ``"NHWC"`` (default ``"NCHW"`` for torch, ``"NHWC"`` for jax).
 
+        Pass ``device="cuda"`` (or ``"cuda:N"`` / ``torch.device``) for CUDA batches: CPU ``workers`` read, format and
+        run whatever cannot run on a GPU (plain Python / PIL / numpy callables), and a dedicated CUDA stream in this
+        process copies each batch (pinned, non-blocking) and runs the fused GPU views one batch ahead of your
+        training step. ``pin_memory``, ``persistent_workers`` and ``prefetch`` (the DataLoader's ``prefetch_factor``)
+        are forwarded; ``loader.explain()`` shows which stage runs where.
+
         Plain callables in ``transforms`` that no translator lowers into a native fused op emit a
         ``FusionBreakWarning`` once; pass ``warn_fusion_breaks=False`` to silence it.
         """

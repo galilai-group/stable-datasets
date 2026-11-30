@@ -50,6 +50,13 @@
 - `loading.PlanLoader`: batches (`image`, `label`, `record`) from a Planner and a ByteSource, built ahead by spawned
   worker processes; batch b is planned from a generator seeded by (seed, b), so batches do not depend on the number
   of workers and a run resumes from any batch (`start=`)
+- `PlanLoader` / `ds.loader(..., device=)`: CPU-only `DataLoader` workers (spawn, `persistent_workers` by default,
+  `pin_memory` for CUDA, `prefetch=` as `prefetch_factor`) feed one dedicated `torch.cuda.Stream` in the main process
+  that runs the non-blocking H2D copy, Site-1 GPU decode and Site-2 fused views one batch ahead of the consumer
+  (`wait_stream` + `record_stream`, so the caching allocator never reuses memory early). Workers never create a CUDA
+  context (Slurm / DDP safe, no MPS). Anything that cannot run on a GPU (plain Python / PIL / numpy callables,
+  `Tokenize`, a codec without a CUDA decode) runs in the workers; a worker that touches CUDA raises an error pointing
+  at `workers=0`. `explain()` shows the CPU-worker / CUDA-stream split; `loader.close()` stops persistent workers
 - docs: Frame stores guide; Video storage guide
 - Arrow stays inside the backends: `StorageBackend.take`, `slice` and `iter_batches` return `Columns` (a dict of
   column name to the rows' Python values, with `num_rows`) instead of Arrow tables and record batches;

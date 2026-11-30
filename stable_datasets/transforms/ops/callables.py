@@ -20,6 +20,11 @@ class _UnmarkedCallable(Op):
 
     is_recognized = False
 
+    @property
+    def cpu_only(self) -> bool:  # type: ignore[override]
+        """Plain callables may use PIL / numpy / Python, so they run in CPU loader workers unless opted into compile."""
+        return not self.compile_custom_ops
+
     def __init__(
         self,
         fn: Callable[[Any], Any],

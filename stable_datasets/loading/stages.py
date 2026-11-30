@@ -1,0 +1,220 @@
+"""Execution stages of a ``PlanLoader`` that targets CUDA.
+
+A CUDA loader splits every batch across two kinds of process so no worker ever creates a CUDA context:
+
+* **CPU stage** (``torch.utils.data.DataLoader`` workers): planning, reads, CPU decode, and any op that cannot run on a
+  GPU (a plain Python / PIL / numpy callable, ``Tokenize``, ...). It hands a :class:`StagedBatch` of CPU tensors to the
+  main process through PyTorch's shared-memory IPC (pinned by its ``pin_memory`` thread).
+* **CUDA stage** (the main process, one dedicated ``torch.cuda.Stream``): non-blocking host-to-device copy, Site-1 GPU
+  decode and Site-2 fused views. :func:`prefetch_cuda` runs it one batch ahead of the consumer, so GPU decode and views
+  overlap the consumer's compute on the default stream.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from ..transforms.compose import Compose
+from ..transforms.node import Node, node_of, walk
+
+
+WORKER_CUDA_MESSAGE = (
+    "A DataLoader worker stage ({stage}) used CUDA. Workers are CPU-only so spawned / Slurm / DDP workers never "
+    "create a CUDA context. Use workers=0 to run the whole pipeline in the main process, or place the CUDA op after "
+    "every CPU-only op so it runs in the main-process CUDA stream stage."
+)
+
+
+def split_cpu_prefix(transform: Any) -> tuple[tuple[Node, ...], tuple[Node, ...]]:
+    """Split a pipeline's top-level ops into ``(cpu_prefix, gpu_suffix)``.
+
+    The prefix runs up to and including the last op that contains a ``cpu_only`` node (a plain callable that was not
+    lowered to a native op, ``Tokenize``, ...). Every op after it can run on the GPU. Order is preserved, so the prefix
+    always executes before the suffix.
+    """
+    node = node_of(transform)
+    ops: tuple[Node, ...] = tuple(node.ops) if isinstance(node, Compose) else (node,)
+    last = -1
+    for i, op in enumerate(ops):
+        if any(n.cpu_only for n in walk(op)):
+            last = i
+    return ops[: last + 1], ops[last + 1 :]
+
+
+def check_prefix_cuda_free(prefix: tuple[Node, ...], workers: int) -> None:
+    """Raise when an op that needs CUDA would have to run inside a CPU worker (it precedes a CPU-only op)."""
+    if workers <= 0:
+        return
+    for op in prefix:
+        for n in walk(op):
+            if n.requires_cuda:
+                raise ValueError(
+                    f"{n!r} requires CUDA but precedes a CPU-only op, so it would run inside a CPU DataLoader worker "
+                    "(workers never create a CUDA context). Use workers=0, or order the pipeline so CUDA ops come "
+                    "after every CPU-only op."
+                )
+
+
+def map_tensors(obj: Any, fn: Callable[[Any], Any]) -> Any:
+    """Apply ``fn`` to every ``torch.Tensor`` leaf of nested dicts / lists / tuples; other leaves pass through."""
+    import torch
+
+    if isinstance(obj, torch.Tensor):
+        return fn(obj)
+    if isinstance(obj, Mapping):
+        return {k: map_tensors(v, fn) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [map_tensors(v, fn) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(map_tensors(v, fn) for v in obj)
+    return obj
+
+
+def to_device(obj: Any, device: Any) -> Any:
+    """Enqueue a non-blocking copy of every tensor leaf onto ``device`` (a no-op for tensors already there)."""
+    return map_tensors(obj, lambda t: t.to(device, non_blocking=True))
+
+
+def _has_cuda_tensor(obj: Any) -> bool:
+    found = False
+
+    def _probe(t: Any) -> Any:
+        nonlocal found
+        found = found or bool(t.is_cuda)
+        return t
+
+    map_tensors(obj, _probe)
+    return found
+
+
+def check_worker_stage_cpu(staged: StagedBatch, *, stage: str) -> None:
+    """Fail loudly if a CPU worker stage touched CUDA (no-op in the main process, where ``workers=0`` may use it)."""
+    import torch
+
+    if torch.utils.data.get_worker_info() is None:
+        return
+    if torch.cuda.is_initialized() or any(
+        _has_cuda_tensor(x) for x in (staged.batch, staged.src, staged.extras, staged.buf, staged.piece_start)
+    ):
+        raise RuntimeError(WORKER_CUDA_MESSAGE.format(stage=stage))
+
+
+@dataclass
+class StagedBatch:
+    """What a CPU worker hands the main-process CUDA stage (CPU tensors only, pinned by ``DataLoader(pin_memory=True)``).
+
+    ``kind``:
+      * ``"ready"``: ``batch`` is a finished CPU batch; the CUDA stage only copies it to the device.
+      * ``"view"``: dataset-backed; ``src`` holds the stacked source tensors, ``params`` the drawn Site-2 parameters and
+        ``extras`` the collated passthrough columns. The CUDA stage runs the fused views.
+      * ``"codec"``: codec-planned; ``plan`` plus the fetched compressed ``buf`` / ``piece_start`` (contiguous uint8 /
+        int64 tensors). The CUDA stage runs Site-1 GPU decode and Site-2.
+    """
+
+    kind: Literal["ready", "view", "codec"]
+    index: int = 0
+    batch: Any = None
+    src: Any = None
+    params: Any = None
+    extras: Any = None
+    plan: Any = None
+    buf: Any = None
+    piece_start: Any = None
+
+    def pin_memory(self) -> StagedBatch:
+        """Hook called by the ``DataLoader`` pin-memory thread."""
+
+        def _pin(t: Any) -> Any:
+            return t if t.is_cuda or t.is_pinned() else t.pin_memory()
+
+        for name in ("batch", "src", "extras", "buf", "piece_start"):
+            setattr(self, name, map_tensors(getattr(self, name), _pin))
+        return self
+
+
+class _TorchCuda:
+    """The ``torch.cuda`` surface :func:`prefetch_cuda` uses (injectable so stream ordering is testable without a GPU)."""
+
+    @staticmethod
+    def Stream(device: Any):  # noqa: N802
+        import torch
+
+        return torch.cuda.Stream(device=device)
+
+    @staticmethod
+    def Event():  # noqa: N802
+        import torch
+
+        return torch.cuda.Event()
+
+    @staticmethod
+    def stream(stream: Any):
+        import torch
+
+        return torch.cuda.stream(stream)
+
+    @staticmethod
+    def current_stream(device: Any):
+        import torch
+
+        return torch.cuda.current_stream(device)
+
+
+def _record_stream(obj: Any, stream: Any) -> None:
+    """Tell PyTorch's caching allocator that ``stream`` also reads every CUDA tensor in ``obj``."""
+    if hasattr(obj, "record_stream") and getattr(obj, "is_cuda", False):
+        obj.record_stream(stream)
+    elif isinstance(obj, Mapping):
+        for v in obj.values():
+            _record_stream(v, stream)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            _record_stream(v, stream)
+
+
+def prefetch_cuda(
+    source: Iterator[StagedBatch],
+    finish: Callable[[StagedBatch], Any],
+    device: Any,
+    *,
+    runtime: Any = None,
+) -> Iterator[Any]:
+    """Run ``finish`` (H2D + GPU decode + views) on a dedicated CUDA stream, one batch ahead of the consumer.
+
+    Batch ``k + 1`` is enqueued on the loader stream before batch ``k`` is yielded, so it runs while the consumer
+    computes on the default stream. Before yielding, the consumer's current stream waits on the loader stream and every
+    CUDA tensor is ``record_stream``-ed on it, so the caching allocator never reuses their memory early. Host buffers
+    stay referenced until the stream's event for them completes (a non-blocking copy may still be reading them).
+    """
+    rt = _TorchCuda if runtime is None else runtime
+    stream = rt.Stream(device)
+    in_flight: deque[tuple[Any, StagedBatch]] = deque()
+
+    def _stage() -> Any:
+        staged = next(source, None)
+        if staged is None:
+            return None
+        with rt.stream(stream):
+            out = finish(staged)
+            done = rt.Event()
+            done.record(stream)
+        in_flight.append((done, staged))
+        return out
+
+    try:
+        pending = _stage()
+        while pending is not None:
+            current = rt.current_stream(device)
+            current.wait_stream(stream)
+            _record_stream(pending, current)
+            upcoming = _stage()
+            while in_flight and in_flight[0][0].query():
+                in_flight.popleft()
+            yield pending
+            pending = upcoming
+    finally:
+        stream.synchronize()
+        in_flight.clear()

@@ -364,14 +364,17 @@ def test_explain_reports_fallback_for_non_fast_codec_and_unavailable_cuda(tmp_pa
     assert "no FAST entry" in (rep.decode_fast.fallback_reason or "")
     assert rep.analyze is not None and rep.analyze.effective_dct_scale is None
 
-    # Requesting device="cuda" without CUDA falls back cleanly on CPU hosts
+    # device="cuda" without CUDA explains cleanly on CPU hosts (decode falls back to the workers) and fails on iteration
     if not torch.cuda.is_available():
         records, source = hetero_store
         planner = Planner(RestartJpeg(), records, Compose(RandomCrop((32, 32))))
         cuda_loader = PlanLoader(planner, source, batch_size=2, batches=1, device="cuda")
         rep_cuda = cuda_loader.explain(analyze=False)
-        assert rep_cuda.decode_fast is not None and not rep_cuda.decode_fast.matched
-        assert "unavailable" in (rep_cuda.decode_fast.fallback_reason or "")
+        assert cuda_loader.codec_stage == "ready"
+        assert rep_cuda.main_stages == ("h2d (non-blocking, pinned)",)
+        assert "unavailable" in (rep_cuda.stage_note or "")
+        with pytest.raises(RuntimeError, match="CUDA is not available"):
+            next(iter(cuda_loader))
 
 
 # ---------------------------------------------------------------------------------------------------------------

@@ -22,6 +22,8 @@ class Node:
 
     record_params: bool = False
     fans_out: bool = False
+    cpu_only: bool = False
+    requires_cuda: bool = False
 
     def children(self) -> tuple[Node, ...]:
         """Direct child nodes (empty for a leaf ``Op``)."""
