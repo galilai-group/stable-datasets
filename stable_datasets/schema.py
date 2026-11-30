@@ -30,6 +30,7 @@ from .features import (
     Video,
     VideoRef,
     VideoStorage,
+    Volume,
 )
 
 
@@ -59,6 +60,7 @@ __all__ = [
     "VideoDecodeFnBatched",
     "VideoRef",
     "VideoStorage",
+    "Volume",
     "collect_dataset_citations",
 ]
 

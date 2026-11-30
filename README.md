@@ -23,7 +23,7 @@ pip install -e .
 pip install -e ".[dev,docs]"
 ```
 
-Processed caches are [Lance](https://lancedb.github.io/lance/) datasets. Optional extras: `torch` (DataLoader integration and torch outputs), `video` (video decoding and frame caches), `framestore` (JPEG frame stores with partial decoding), or `all`.
+Processed caches are [Lance](https://lancedb.github.io/lance/) datasets. Optional extras: `torch` (DataLoader integration and torch outputs), `video` (video decoding and frame caches), `framestore` (JPEG frame stores with partial decoding), `volumes` (3D volume storage: zstd/lz4, NIfTI, DICOM), or `all`.
 
 By default, downloads and processed caches live under `~/.stable_datasets/`. You can override the root with:
 
@@ -75,6 +75,7 @@ The `examples/` directory contains small, runnable examples:
 - [examples/images.py](./examples/images.py): image classification with `CIFAR10`
 - [examples/timeseries.py](./examples/timeseries.py): audio/time-series loading with `AudioMNIST`
 - [examples/video.py](./examples/video.py): video loading with `SSv2`, `VideoRef`, and `set_video_decode`
+- [examples/volumes.py](./examples/volumes.py): chunked 3D volumes with `VolumeStorage`, aligned masks and `Foreground` crops (offline)
 - [examples/materialize.py](./examples/materialize.py): `materialize` and `ResizedImageStorage` on `CIFAR10`
 - [examples/tiles.py](./examples/tiles.py): `TileStorage`, the `Tissue` sampler and paired image/mask crops on a synthetic slide
 

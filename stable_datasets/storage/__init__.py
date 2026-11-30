@@ -5,8 +5,8 @@
 
 Layouts: ``RowStorage`` (one Lance row per example, the default), ``ResizedImageStorage`` (rows whose images are
 reduced restart-coded JPEGs), ``TileStorage`` (slides as a grid of tiles per pyramid level), ``VideoFramesStorage``
-(one WebP frame per row) and ``VideoStorage`` (a store of MP4s or JPEG frames). A new layout subclasses ``Storage`` and
-registers with ``register_layout``.
+(one WebP frame per row), ``VideoStorage`` (a store of MP4s or JPEG frames) and ``VolumeStorage`` (3D volumes as
+compressed chunks). A new layout subclasses ``Storage`` and registers with ``register_layout``.
 """
 
 import importlib
@@ -23,6 +23,7 @@ _WHERE = {
     "TileStorage": "tiles",
     "VideoFramesStorage": "video_frames",
     "VideoStorage": "video",
+    "VolumeStorage": "volume",
 }
 
 __all__ = list(_WHERE)

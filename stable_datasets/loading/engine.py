@@ -29,6 +29,7 @@ import numpy as np
 from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
+from ..fast.volume import execute_regions
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
 from ..transforms._paths import get_path
@@ -85,6 +86,8 @@ def _select_site1_decode(planner: Planner | None, device: str, reference: bool) 
 def _infer_loader_modality(planner: Planner | None, dataset: Any, transform: Any) -> str | None:
     if planner is not None:
         cname = str(getattr(planner.codec, "name", "")).lower()
+        if "volume" in cname:
+            return "vol3d"
         if "jpeg" in cname or "image" in cname or "png" in cname:
             return "img2d"
         if "mp4" in cname or "video" in cname or "h264" in cname or "hevc" in cname:
@@ -498,6 +501,13 @@ def decode_batch_bytes(
     if decoded is None:
         assert canvas is not None
         decoded = [canvas.slice_sample(i) for i in range(len(plan))]
+    if mod == "vol3d" and not reference and view_plan is not None:
+        fast_res = execute_regions(decoded, view_plan, eff_params, eff_origin)
+        if fast_res is not None:
+            wrapped = _wrap_codec_fast_output(fast_res, plan, b, key)
+            return _finalize_batch_backend(
+                wrapped, backend=eff_backend, layout=eff_layout, modality=mod, transform=planner.chain
+            )
     with custom_ops_reference(reference):
         xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
     collated = _collate_codec_outputs(xs, plan, b, key, pad_value=pad_value)

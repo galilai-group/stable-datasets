@@ -144,6 +144,49 @@ class Tissue(Sampler):
         return f"Tissue(min_fraction={self.min_fraction}, background={self.background})"
 
 
+class Foreground(Sampler):
+    """With probability ``p`` a row centred on a foreground voxel (a class of ``classes`` uniformly, then one of its
+    recorded voxels), else a whole-volume row: the nnU-Net oversampling of foreground crops, without loading volumes.
+
+    The index comes from :meth:`~stable_datasets.storage.VolumeStorage.loader`, which builds it from the foreground
+    voxels the label ``Volume`` recorded when the store was written: one row per volume (label ``-1``) and one
+    ``size`` window per recorded voxel (label: its class). ``size`` is the crop size (D, H, W); when omitted, the
+    loader takes it from the pipeline's 3D crop. ``column``: the label volume (default: the first)."""
+
+    def __init__(self, classes, p: float = 0.33, *, size=None, column: str | None = None):
+        classes = [int(classes)] if isinstance(classes, int | np.integer) else [int(c) for c in classes]
+        if not classes or 0 in classes:
+            raise ValueError(f"classes must be foreground classes (non-zero), got {classes!r}")
+        if not 0.0 <= p <= 1.0:
+            raise ValueError(f"p must be in [0, 1], got {p!r}")
+        self.classes = tuple(classes)
+        self.p = float(p)
+        self.size = (
+            None if size is None else (int(size),) * 3 if isinstance(size, int) else tuple(int(s) for s in size)
+        )
+        self.column = column
+
+    def draw(self, rng, index, n):
+        if index.label is None:
+            raise ValueError("Foreground needs a sampling index with foreground rows (use VolumeStorage.loader)")
+        label = np.asarray(index.label)
+        foreground = [rows for c in self.classes if len(rows := np.flatnonzero(label == c))]
+        whole = np.flatnonzero(label < 0)
+        if not foreground:
+            raise ValueError(f"no volume has foreground voxels of classes {list(self.classes)}")
+        take = np.ones(n, bool) if not len(whole) else rng.random(n) < self.p
+        which = rng.integers(0, len(foreground), n)
+        out = np.empty(n, np.int64)
+        for k, rows in enumerate(foreground):
+            at = take & (which == k)
+            out[at] = rows[rng.integers(0, len(rows), int(at.sum()))]
+        out[~take] = whole[rng.integers(0, len(whole), int((~take).sum()))]
+        return out
+
+    def __repr__(self) -> str:
+        return f"Foreground(classes={list(self.classes)}, p={self.p}, size={self.size})"
+
+
 def clip_windows(lengths, frames: int, stride: int = 1) -> SamplingIndex:
     """Every window of ``frames`` frames, ``stride`` apart, of records of the given lengths: rows (record, box
     (start, stop)), one per possible start, so Uniform draws a window uniformly among all windows. Records shorter

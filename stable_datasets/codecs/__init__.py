@@ -26,9 +26,10 @@ from .prepare import Prep, prep_class, prep_classes
 from .series import SeriesPrep
 from .text import TextPrep
 from .video import VideoPrep
+from .volume import VolumeChunks, VolumeData, VolumePrep, load_volume
 
 
-_CODECS = {c.name: c for c in (RestartJpeg, Chunks)}
+_CODECS = {c.name: c for c in (RestartJpeg, Chunks, VolumeChunks)}
 
 
 def get(name: str) -> Codec:
@@ -50,12 +51,16 @@ __all__ = [
     "TextPrep",
     "Units",
     "VideoPrep",
+    "VolumeChunks",
+    "VolumeData",
+    "VolumePrep",
     "VALID_DCT_SCALES",
     "choose_dct_scale",
     "cover_grid_or_regions",
     "get",
     "grid_cover",
     "grid_cover_regions",
+    "load_volume",
     "normalize_dct_scale",
     "prep_class",
     "prep_classes",

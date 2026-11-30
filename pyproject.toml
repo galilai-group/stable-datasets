@@ -61,6 +61,9 @@ chunks = ["zstandard"]
 # Whole-slide images for TileStorage (TIFF pyramids); OpenSlide (openslide-python + the system library) is an alternative
 slides = ["tifffile", "imagecodecs"]
 
+# 3D volumes: zstd/lz4 chunks, NIfTI and DICOM readers (stable_datasets.storage.VolumeStorage)
+volumes = ["zstandard", "lz4", "nibabel", "pydicom"]
+
 # Benchmark dependencies (profiling + SSL evaluation suite)
 benchmarks = [
     "psutil",
@@ -79,6 +82,7 @@ benchmarks = [
 dev = [
     "stable-datasets[all]",
     "stable-datasets[slides]",
+    "stable-datasets[volumes]",
     "pytest",
     "coverage",
     "pytest-cov",

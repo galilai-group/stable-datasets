@@ -11,6 +11,7 @@ from .plan import Plan, Planner, Records, decode_sample, fetch, fetch_and_decode
 from .sampling import (
     ClassBalanced,
     EpochSampler,
+    Foreground,
     Sampler,
     SamplingIndex,
     Tissue,
@@ -25,6 +26,7 @@ __all__ = [
     "AnalyzeStats",
     "ClassBalanced",
     "EpochSampler",
+    "Foreground",
     "LoaderExplainReport",
     "Plan",
     "PlanLoader",

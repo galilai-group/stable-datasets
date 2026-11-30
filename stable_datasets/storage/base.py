@@ -24,6 +24,7 @@ _BUILTIN = {
     "tiles": "stable_datasets.storage.tiles:TileStorage",
     "lance-video-frames": "stable_datasets.storage.video_frames:VideoFramesStorage",
     "video-store": "stable_datasets.storage.video:VideoStorage",
+    "volume-chunks": "stable_datasets.storage.volume:VolumeStorage",
 }
 _LAYOUTS: dict[str, type[Storage]] = {}
 

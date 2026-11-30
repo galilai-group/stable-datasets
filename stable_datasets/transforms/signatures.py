@@ -42,12 +42,23 @@ def _all(ops: Sequence[Op], types: tuple[type, ...]) -> bool:
 
 
 def _vol3d(ops: Sequence[Op]) -> bool:
-    crops = [op for op in ops if isinstance(op, (RandomCrop, CenterCrop)) and op.ndim == 3]
-    return (
-        len(crops) == 1
-        and _all(ops, _VOL3D)
-        and not any(isinstance(op, Flip) and op.axis not in (-1, -2, -3) for op in ops)
-    )
+    """Flips, one 3D crop, more flips, then scalers (``Normalize`` and the fitted scalers): the order the kernel runs."""
+    crops = [i for i, op in enumerate(ops) if isinstance(op, (RandomCrop, CenterCrop)) and op.ndim == 3]
+    if len(crops) != 1 or not _all(ops, _VOL3D):
+        return False
+    c = crops[0]
+    scaled = False
+    for i, op in enumerate(ops):
+        if isinstance(op, Flip):
+            if op.axis not in (-1, -2, -3) or scaled or op.targets != op.sources:
+                return False
+        elif i < c:
+            return False
+        elif i > c:
+            scaled = True
+        elif op.targets != op.sources:
+            return False
+    return True
 
 
 def _waveform_to_mel(ops: Sequence[Op]) -> bool:

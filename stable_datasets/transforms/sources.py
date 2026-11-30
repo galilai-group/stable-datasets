@@ -58,6 +58,7 @@ def feature_modality(feature: Any) -> str | None:
         Tokens,
         Value,
         Video,
+        Volume,
     )
     from ..features import (
         Sequence as SequenceFeature,
@@ -67,7 +68,7 @@ def feature_modality(feature: Any) -> str | None:
         return "image"
     if isinstance(feature, (Video, Array4D)):
         return "video"
-    if isinstance(feature, Array3D):
+    if isinstance(feature, (Array3D, Volume)):
         return "volume"
     if isinstance(feature, Audio):
         return "audio"

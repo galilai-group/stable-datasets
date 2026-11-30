@@ -11,6 +11,7 @@ byte ranges; ranges of one file close together are merged into one read.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,6 +54,8 @@ def _chain_apply(chain: Any, x: Any, params: Any, i: int, origin: np.ndarray) ->
         return x
     if isinstance(chain, CompiledPipeline):
         chain = chain.transform
+    if isinstance(x, Mapping) and not isinstance(origin, Mapping):
+        origin = dict.fromkeys(x, origin)
     return chain.apply(x, params, i, origin=origin)
 
 
@@ -377,7 +380,7 @@ def fetch(plan: Plan, source) -> tuple[np.ndarray, np.ndarray]:
 
 def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
     """Sample i's region decoded by the codec's reference decoder, as a torch tensor with channels first (images)
-    or the array's own axes (volumes)."""
+    or the array's own axes (volumes); a codec of several aligned arrays gives ``{name: tensor}``."""
     import torch
 
     mine = np.flatnonzero(plan.piece_sample == i)
@@ -387,6 +390,8 @@ def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
     pieces = [buf[piece_start[p] : piece_start[p] + plan.size[p]] for p in units]
     r = int(plan.record[i])
     x = planner.codec.decode_units(header, pieces, plan.piece_unit[units], planner.records.row(r), plan.boxes[i])
+    if isinstance(x, Mapping):
+        return {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in x.items()}
     t = torch.from_numpy(np.ascontiguousarray(x))
     return t.permute(2, 0, 1) if planner.codec.channels_last else t[None]
 

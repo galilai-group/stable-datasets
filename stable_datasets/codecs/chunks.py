@@ -18,7 +18,7 @@ import numpy as np
 from .base import Units, cover_grid_or_regions, grid_cover, ragged_unit_ranges
 
 
-COMPRESSIONS = ("zstd", "zlib", "none")
+COMPRESSIONS = ("zstd", "lz4", "zlib", "none")
 
 
 def _compressor(name: str, level: int | None):
@@ -29,6 +29,12 @@ def _compressor(name: str, level: int | None):
             raise ImportError("compression='zstd' needs the zstandard package (pip install zstandard)") from e
         c = zstandard.ZstdCompressor(level=3 if level is None else level)
         return c.compress
+    if name == "lz4":
+        try:
+            import lz4.frame
+        except ImportError as e:
+            raise ImportError("compression='lz4' needs the lz4 package (pip install lz4)") from e
+        return lambda b: lz4.frame.compress(b, compression_level=0 if level is None else level)
     if name == "zlib":
         return lambda b: zlib.compress(b, 6 if level is None else level)
     if name == "none":
@@ -42,6 +48,10 @@ def _decompressor(name: str):
 
         d = zstandard.ZstdDecompressor()
         return d.decompress
+    if name == "lz4":
+        import lz4.frame
+
+        return lz4.frame.decompress
     if name == "zlib":
         return zlib.decompress
     if name == "none":

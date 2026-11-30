@@ -73,6 +73,20 @@
   - `ResizedImageStorage.loader` shares the packing: `_pack.<column>.<id>.bin` and a `RecordIndex` replace the npz index;
     `ImagePrep.recode` and `materialize.ordered_map` are public
 
+- `VolumeStorage` (`volume-chunks`): chunked 3D volumes read crop by crop (`docs/source/introduction/volume_storage.rst`)
+  - `Volume` feature: variable `(D, H, W)` / `(C, D, H, W)` volumes with voxel `spacing` and `affine`; stored as
+    zstd or lz4 chunks (`kind="label"` also records foreground voxel coordinates per class); `VolumePrep` resamples
+    to a target spacing and casts. Readers for NumPy/torch, NIfTI (`nibabel`) and DICOM (`pydicom`) with clear
+    `ImportError`s (`pip install "stable-datasets[volumes]"`)
+  - `VolumeChunks` codec: exact `cover(regions)`, so a crop reads and decompresses only the chunks it touches; an
+    aligned volume and mask share one chunk grid; optional `nvcomp` GPU decompression (`gpu_decode=True`) with a
+    warned CPU fallback
+  - `Foreground(classes, p=0.33)` sampler centres crops on recorded foreground voxels without loading volumes
+  - `vol3d.chunk_crop_norm` in the unified `FAST` registry (torch CPU/CUDA, `torch.compile`) for 3D flips, one 3D
+    `RandomCrop` and `Normalize`; the `vol3d` signature now accepts only that op order (a flip after a scaler, or a
+    scaler before the crop, falls back to the reference path)
+  - `KiTS23` builder (manual download); `examples/volumes.py`
+
 - `materialize`: a lossy or task-specific copy of a dataset, made once and reused (`docs/source/introduction/materialize.rst`)
   - `codec.prepare(raw, **opts)` for every media feature (`ImagePrep`, `AudioPrep`, `SeriesPrep`, `TextPrep`,
     `VideoPrep`): frozen options validated when built, `describe()` as JSON, `check_chain` for provenance warnings

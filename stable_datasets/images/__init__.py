@@ -74,6 +74,7 @@ from .k_mnist import KMNIST
 from .k_mnist49 import KMNIST49
 from .kannada_mnist import KannadaMNIST
 from .kather_colorectal_histology import KatherColorectalHistology
+from .kits23 import KiTS23
 from .kitti_distance import KITTIDistance
 from .kth_tips import KTHTIPS
 from .lc25000 import LC25000
@@ -188,6 +189,7 @@ __all__ = [
     "TFFlowers",
     "Imagewoof",
     "KITTIDistance",
+    "KiTS23",
     "KMNIST",
     "KannadaMNIST",
     "KTHTIPS",

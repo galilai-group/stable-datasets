@@ -73,6 +73,7 @@ Available Datasets
    kth_tips
    k_mnist49
    medmnist
+   kits23
    patch_camelyon
    camelyon16
    awa2
