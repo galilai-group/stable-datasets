@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -11,6 +12,19 @@ from ._paths import get_path, set_path
 from .node import Combinator, Node, coerce_op, enable_compile_custom_ops
 from .ops import ColorJitter, Flip, Op, PatchMask
 from .regions import Regions
+
+
+def _bind_entry(col: str, entry: Any) -> list[Node]:
+    """The ops of one ``{col: entry}`` item (an op, a callable, or a sequence of them), bound to ``col``."""
+    items = list(entry) if isinstance(entry, (list, tuple)) else [entry]
+    out: list[Node] = []
+    for item in items:
+        node = coerce_op(item).bound_to(col)
+        if isinstance(node, Compose) and not node.record_params:
+            out.extend(node.ops)
+        else:
+            out.append(node)
+    return out
 
 
 def sparse_contrast_mask(
@@ -56,6 +70,8 @@ def sparse_contrast_mask(
 
     import torch
 
+    if pm_op.is_tubelet:
+        raise ValueError("ColorJitter(contrast_pivot='view') is not supported in front of a tubelet PatchMask")
     h, w = int(spatial_hw[0]), int(spatial_hw[1])
     ph, pw = pm_op._patch_hw()
     if h % ph != 0 or w % pw != 0:
@@ -104,7 +120,16 @@ class Compose(Combinator):
     ops are lowered into native fused ops (see ``register_translator``); any other callable runs as-is per sample,
     breaks partial decode / GPU fusion, and emits a ``FusionBreakWarning`` once per pipeline.
 
+    **Columns.** An op or bare callable without a ``source`` reads its modality default (``"image"``, ``"series"``,
+    ...) when run on a plain dict, and is bound to a dataset column when a loader attaches the pipeline (see
+    :func:`~stable_datasets.transforms.resolve_sources`). Bind them earlier with ``Compose(..., source="series")`` (every
+    op without a ``source``, nested combinators included) or per column with dict entries::
+
+        T.Compose(T.RandomCrop1D(512), {"series": bandstop_50hz}, T.InstanceNorm1D(), source="series")
+        T.Compose({"image": [T.Resize((64, 64)), T.Normalize()], "mask": T.Resize((64, 64), interpolation="nearest")})
+
     Args:
+        source: column every op without its own ``source`` is bound to (an explicit ``source`` on an op wins).
         record_params: write each sample's drawn parameters to ``_params``.
         warn_fusion_breaks: set ``False`` to silence ``FusionBreakWarning`` for this pipeline.
         compile_custom_ops: explicit opt-in (default ``False``, never silent) wrapping every unrecognized custom
@@ -116,6 +141,7 @@ class Compose(Combinator):
     def __init__(
         self,
         *ops: Any,
+        source: str | None = None,
         record_params: bool = False,
         warn_fusion_breaks: bool = True,
         compile_custom_ops: bool = False,
@@ -126,17 +152,31 @@ class Compose(Combinator):
             raw = ops
         flat: list[Any] = []
         for op in raw:
+            if isinstance(op, Mapping):
+                for col, entry in op.items():
+                    flat.extend(_bind_entry(str(col), entry))
+                continue
             coerced = coerce_op(op)
             if isinstance(coerced, Compose) and not coerced.record_params:
                 flat.extend(coerced.ops)
             else:
                 flat.append(coerced)
+        if source is not None:
+            flat = [op.bound_to(str(source)) for op in flat]
+        from .random import fold_random_apply
+
+        flat = [fold_random_apply(op) for op in flat]
         self.ops: tuple[Any, ...] = tuple(flat)
         self.record_params = bool(record_params)
         self.warn_fusion_breaks = bool(warn_fusion_breaks)
         self.compile_custom_ops = bool(compile_custom_ops)
         if self.compile_custom_ops:
             enable_compile_custom_ops(self)
+
+    def _with_children(self, children: tuple[Node, ...]) -> Compose:
+        new = copy.copy(self)
+        new.ops = tuple(children)
+        return new
 
     def __repr__(self) -> str:
         return f"Compose({', '.join(map(repr, self.ops))})"

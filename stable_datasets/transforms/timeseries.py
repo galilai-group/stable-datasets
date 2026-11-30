@@ -339,7 +339,9 @@ class RandomCrop1D(Op):
     time_axis: int | Mapping[str, int] | Sequence[int] = field(default=0, kw_only=True)
     pad_mode: str = field(default="constant", kw_only=True)
     pad_value: float | int | Mapping[str, float | int] | Sequence[float | int] = field(default=0.0, kw_only=True)
-    source: str | tuple[str, ...] = field(default="series", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "series"
+    modalities = ("series", "audio")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     crops = True
@@ -475,7 +477,9 @@ class Pad1D(Op):
     value: float | int | Mapping[str, float | int] | Sequence[float | int] = field(default=0.0, kw_only=True)
     side: str = field(default="right", kw_only=True)
     time_axis: int | Mapping[str, int] | Sequence[int] = field(default=0, kw_only=True)
-    source: str | tuple[str, ...] = field(default="series", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "series"
+    modalities = ("series", "audio")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
 
@@ -585,7 +589,9 @@ class NanFill(Op):
     value: float = 0.0
     strategy: str = field(default="constant", kw_only=True)
     time_axis: int = field(default=0, kw_only=True)
-    source: str | tuple[str, ...] = field(default="series", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "series"
+    modalities = ("series", "audio")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
 
@@ -660,7 +666,9 @@ class InstanceNorm1D(Op):
     channel_axis: int | None = field(default=None, kw_only=True)
     weight: tuple[float, ...] | float | None = field(default=None, kw_only=True)
     bias: tuple[float, ...] | float | None = field(default=None, kw_only=True)
-    source: str | tuple[str, ...] = field(default="series", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "series"
+    modalities = ("series", "audio")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
 
@@ -736,7 +744,9 @@ class GaussianNoise(Op):
     std: float | tuple[float, float] = 0.05
     p: float = 1.0
     time_axis: int = field(default=0, kw_only=True)
-    source: str | tuple[str, ...] = field(default="series", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "series"
+    modalities = ("series", "audio")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     pointwise = True
@@ -816,7 +826,9 @@ class RandomScale(Op):
     per_channel: bool = field(default=False, kw_only=True)
     time_axis: int = field(default=0, kw_only=True)
     channel_axis: int | None = field(default=None, kw_only=True)
-    source: str | tuple[str, ...] = field(default="series", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "series"
+    modalities = ("series", "audio")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     pointwise = True
@@ -914,7 +926,9 @@ class ChannelMask(Op):
     mask_value: float = field(default=0.0, kw_only=True)
     time_axis: int = field(default=0, kw_only=True)
     channel_axis: int | None = field(default=None, kw_only=True)
-    source: str | tuple[str, ...] = field(default="series", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "series"
+    modalities = ("series", "audio")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     pointwise = True
@@ -981,12 +995,181 @@ class ChannelMask(Op):
         return ("ChannelMask", self.max_channels, self.num_masks, self.p, self.mask_value)
 
 
+@dataclass(frozen=True)
+class PatchMask1D(Op):
+    """Sparse 1D patch / block masking for time-series JEPA and MAE: keep ``S`` of the ``T / patch_size`` patches.
+
+    A window ``(T, C)`` (``time_axis=0``) or ``(C, T)`` (``time_axis=-1``) is cut into ``G = T / patch_size``
+    non-overlapping patches and ``S`` of them are kept, giving ``(S, C * patch_size)`` tokens in 1D ``PatchEmbed``
+    ``(c, t)`` order (``(S, C, patch_size)`` with ``flatten=False``). Set ``mask_target`` to also write the kept patch
+    indices ``(S,)`` int64 (``keep_idx``). The number kept comes from ``keep_ratio`` (a fraction of the patches) or
+    ``num_keep``.
+
+    ``block_size=b`` keeps contiguous runs of ``b`` patches (random block starts on the ``b``-aligned grid), the
+    1D analogue of block masking; ``G`` must be divisible by ``b`` and ``S`` becomes a multiple of ``b``. The kept
+    patch footprints propagate backward as sparse 1D ``Regions`` so chunked stores fetch only what is kept.
+    """
+
+    patch_size: int
+    keep_ratio: float | None = 0.25
+    num_keep: int | None = field(default=None, kw_only=True)
+    block_size: int | None = field(default=None, kw_only=True)
+    flatten: bool = field(default=True, kw_only=True)
+    time_axis: int = field(default=0, kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "series"
+    modalities = ("series",)
+    target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    mask_target: str | None = field(default=None, kw_only=True)
+    ndim = 1
+
+    def __post_init__(self) -> None:
+        self._validate_keys()
+        if int(self.patch_size) <= 0:
+            raise ValueError(f"patch_size must be positive, got {self.patch_size}")
+        if self.num_keep is None and self.keep_ratio is None:
+            raise ValueError("PatchMask1D requires either keep_ratio or num_keep")
+        if self.keep_ratio is not None and not (0.0 < self.keep_ratio <= 1.0):
+            raise ValueError(f"keep_ratio must be in (0, 1], got {self.keep_ratio}")
+        if self.num_keep is not None and self.num_keep <= 0:
+            raise ValueError(f"num_keep must be positive, got {self.num_keep}")
+        if self.block_size is not None and int(self.block_size) <= 0:
+            raise ValueError(f"block_size must be positive, got {self.block_size}")
+        if self.num_keep is not None and self.block_size is not None and self.num_keep % int(self.block_size):
+            raise ValueError(f"num_keep={self.num_keep} must be a multiple of block_size={self.block_size}")
+        object.__setattr__(self, "patch_size", int(self.patch_size))
+        if self.block_size is not None:
+            object.__setattr__(self, "block_size", int(self.block_size))
+
+    @property
+    def extra_targets(self) -> tuple[str, ...]:
+        return (self.mask_target,) if self.mask_target is not None else ()
+
+    def _sample_shape(self, x: Any, *, key: str | None = None) -> np.ndarray:
+        del key
+        return _extract_1d_sample_shape(x, self.time_axis)
+
+    def _batch_shapes(self, xs: Any, *, key: str | None = None) -> np.ndarray:
+        del key
+        return _extract_1d_batch_shapes(xs, self.time_axis)
+
+    def _units(self, t_len: int) -> tuple[int, int, int]:
+        """``(patches, block, kept_blocks)`` for a window of ``t_len`` samples."""
+        if t_len % self.patch_size:
+            raise ValueError(f"Window length {t_len} not divisible by patch_size {self.patch_size}")
+        g = t_len // self.patch_size
+        block = self.block_size or 1
+        if g % block:
+            raise ValueError(f"{g} patches not divisible by block_size {block}")
+        units = g // block
+        if self.num_keep is not None:
+            keep = self.num_keep // block
+            if keep > units:
+                raise ValueError(f"num_keep={self.num_keep} exceeds total patches {g}")
+        else:
+            assert self.keep_ratio is not None
+            keep = max(1, min(units, int(round(units * self.keep_ratio))))
+        return g, block, keep
+
+    def _sample_shape(self, x: Any, *, key: str | None = None) -> np.ndarray:
+        del key
+        return _extract_1d_sample_shape(x, self.time_axis)
+
+    def _batch_shapes(self, xs: Any, *, key: str | None = None) -> np.ndarray:
+        del key
+        return _extract_1d_batch_shapes(xs, self.time_axis)
+
+    def draw(self, rng: np.random.Generator, shapes: np.ndarray) -> dict[str, np.ndarray]:
+        shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
+        t_len = shapes[:, 0]
+        if not np.all(t_len == t_len[0]):
+            raise ValueError("PatchMask1D requires all samples in a batch to have the same window length")
+        g, block, keep = self._units(int(t_len[0]))
+        n, units = len(shapes), g // block
+        if keep == units:
+            sel = np.broadcast_to(np.arange(units, dtype=np.int64), (n, units)).copy()
+        else:
+            sel = np.argpartition(rng.random((n, units)), keep, axis=1)[:, :keep].astype(np.int64)
+            sel.sort(axis=1)
+        idx = (sel[:, :, None] * block + np.arange(block, dtype=np.int64)).reshape(n, keep * block)
+        return {"patch_idx": idx}
+
+    def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
+        s = params["patch_idx"].shape[1]
+        return np.broadcast_to(np.array([s, self.patch_size], dtype=np.int64), (len(shapes), 2)).copy()
+
+    def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
+        idx = params["patch_idx"]
+        n, s = idx.shape
+        t0 = idx * self.patch_size
+        boxes = np.stack([t0, t0 + self.patch_size], axis=-1).reshape(n * s, 2).astype(np.int64)
+        offsets = np.arange(0, (n + 1) * s, s, dtype=np.int64)
+        return Regions(boxes, offsets, kind="sparse_patches").clip(np.atleast_2d(np.asarray(shapes, dtype=np.int64)))
+
+    def extra_outputs(self, params: dict[str, Any], i: int, x: Any) -> tuple[Any, ...]:
+        if self.mask_target is None:
+            return ()
+        idx_i = params["patch_idx"][i]
+        if hasattr(x, "device") and hasattr(x, "dtype"):
+            import torch
+
+            return (torch.as_tensor(idx_i, dtype=torch.int64, device=x.device),)
+        return (idx_i.copy(),)
+
+    def extra_outputs_batch(self, params: dict[str, Any], xs: Any) -> tuple[Any, ...]:
+        if self.mask_target is None:
+            return ()
+        idx = params["patch_idx"]
+        if _is_torch_tensor(xs):
+            import torch
+
+            return (torch.as_tensor(idx, dtype=torch.int64, device=xs.device),)
+        return (idx.copy(),)
+
+    def _tokens(self, xs, idx):
+        """``(B, T, C)``-after-``movedim`` gather: batched windows ``(B, T[, C])`` -> kept tokens."""
+        import torch
+
+        b = xs.shape[0]
+        t_ax = _resolve_time_axis(xs.ndim, self.time_axis, batched=True)
+        x = xs.movedim(t_ax, 1)
+        if x.ndim == 2:
+            x = x.unsqueeze(-1)
+        x = x.reshape(b, x.shape[1], -1)
+        t, c = x.shape[1], x.shape[2]
+        ps = self.patch_size
+        if t % ps:
+            raise ValueError(f"Window length {t} not divisible by patch_size {ps}")
+        patches = x.reshape(b, t // ps, ps, c).permute(0, 1, 3, 2)
+        idx_t = torch.as_tensor(idx, dtype=torch.long, device=xs.device)
+        kept = torch.gather(patches, 1, idx_t[:, :, None, None].expand(b, idx_t.shape[1], c, ps))
+        if self.flatten:
+            return kept.reshape(b, idx_t.shape[1], c * ps)
+        return kept
+
+    def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
+        arr, _ = _unwrap_audio(x)
+        t, was_np = _as_torch(arr)
+        idx = params["patch_idx"][i : i + 1]
+        out = self._tokens(t[None], idx)[0]
+        return _restore_type(out, was_np)
+
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
+            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        return self._tokens(xs, params["patch_idx"])
+
+    def signature(self) -> tuple:
+        return ("PatchMask1D", self.patch_size, self.keep_ratio, self.num_keep, self.block_size, self.flatten)
+
+
 __all__ = [
     "ChannelMask",
     "GaussianNoise",
     "InstanceNorm1D",
     "NanFill",
     "Pad1D",
+    "PatchMask1D",
     "RandomCrop1D",
     "RandomScale",
 ]

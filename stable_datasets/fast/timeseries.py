@@ -276,8 +276,14 @@ def window_norm_aug(
     p_list = [params] if is_single_op else params
     out = dict(batch)
     for op, p in zip(ops, p_list):
+        first = None
         for src, tgt in zip(op.sources, op.targets):
-            out = set_path(out, tgt, _run_op_tensor_fast(op, get_path(out, src), p, key=src, use_compile=compile))
+            val = get_path(out, src)
+            first = val if first is None else first
+            out = set_path(out, tgt, _run_op_tensor_fast(op, val, p, key=src, use_compile=compile))
+        if op.extra_targets:
+            for ek, ev in zip(op.extra_targets, op.extra_outputs_batch(p, first)):
+                out = set_path(out, ek, ev)
     return out
 
 

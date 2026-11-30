@@ -34,6 +34,8 @@ from ..transforms.compiler import CompiledPipeline, compile_pipeline, unflat_pat
 from ..transforms.explain import ExplainReport, emit_fusion_break_warnings
 from ..transforms.explain import explain as explain_transform
 from ..transforms.node import first_ops_by_key, node_of, walk
+from ..transforms.random import fold_random_apply
+from ..transforms.sources import resolve_sources
 from .collate import collate_samples, collate_values
 from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch
 from .sampling import EpochSampler, Sampler, SamplingIndex, coerce_sampler
@@ -41,6 +43,7 @@ from .stages import (
     StagedBatch,
     check_prefix_cuda_free,
     check_worker_stage_cpu,
+    hoist_window_ops,
     prefetch_cuda,
     split_cpu_prefix,
     to_device,
@@ -622,6 +625,22 @@ class _DatasetBatchSpec:
     cuda: _CudaStage | None = None
 
 
+def _as_tensor(value: Any) -> Any:
+    """``value`` as a CPU tensor if it is a tensor, array or (nested) numeric list, else ``None``."""
+    import torch
+
+    if isinstance(value, torch.Tensor):
+        return value
+    if isinstance(value, np.ndarray):
+        return torch.from_numpy(np.ascontiguousarray(value)) if value.dtype != object else None
+    if isinstance(value, (list, tuple)) and value:
+        try:
+            return torch.as_tensor(value)
+        except (TypeError, ValueError, RuntimeError):
+            return None
+    return None
+
+
 def _prepare_site2(
     samples: list[dict[str, Any]],
     transform: Any,
@@ -643,15 +662,23 @@ def _prepare_site2(
     raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
     if getattr(raw, "record_params", False):
         return None
-    sources = tuple(getattr(raw, "sources", ()))
+    whole = all(bp.whole_batch and bp.signature != ("img2d.paired_spatial",) for bp in view_plan.branches if bp)
+    if whole:
+        sources = tuple(dict.fromkeys(s for bp in view_plan.branches if bp for s in bp.sources))
+    else:
+        sources = tuple(getattr(raw, "sources", ()))
     if not sources:
         return None
 
     stacked_src: dict[str, torch.Tensor] = {}
     for src in sources:
         vals = [get_path(s, src) for s in samples]
+        if whole:
+            vals = [_as_tensor(v) for v in vals]
+            if any(v is None for v in vals):
+                return None
         first = vals[0]
-        if not isinstance(first, torch.Tensor) or first.ndim not in (3, 4):
+        if not whole and (not isinstance(first, torch.Tensor) or first.ndim not in (3, 4)):
             if not (
                 isinstance(first, torch.Tensor)
                 and first.ndim == 2
@@ -673,6 +700,18 @@ def _prepare_site2(
     for src, tensor in stacked_src.items():
         src_batch = set_path(src_batch, src, tensor)
     return src_batch, params, raw
+
+
+def _with_ragged_lengths(batch: dict[str, Any], ragged_keys: tuple[str, ...]) -> dict[str, Any]:
+    """Add the ``<col>_lengths`` companion ``collate_samples`` emits for ragged columns a fused view rewrote."""
+    import torch
+
+    for k in ragged_keys:
+        v = batch.get(k)
+        if hasattr(v, "shape") and len(v.shape) >= 2 and f"{k}_lengths" not in batch:
+            device = v.device if isinstance(v, torch.Tensor) else "cpu"
+            batch[f"{k}_lengths"] = torch.full((int(v.shape[0]),), int(v.shape[1]), dtype=torch.int64, device=device)
+    return batch
 
 
 def _collate_site2_extras(
@@ -727,6 +766,7 @@ def _try_dataset_site2_batch(
         return None, params
 
     fast_out.update(_collate_site2_extras(samples, raw, fast_out, spec.ragged_keys, spec.pad_value))
+    _with_ragged_lengths(fast_out, spec.ragged_keys)
     if spec.backend == "jax":
         extras_only = {k: v for k, v in fast_out.items() if not _is_jax_value(v)}
         if extras_only:
@@ -873,6 +913,7 @@ def finish_dataset_staged(staged: StagedBatch, spec: _DatasetBatchSpec, device: 
         raise RuntimeError("the CUDA Site-2 view entry selected at loader construction is no longer available")
     for k, v in to_device(staged.extras, device).items():
         out.setdefault(k, v)
+    _with_ragged_lengths(out, spec.ragged_keys)
     return _finalize_batch_backend(
         out, backend="torch", layout=spec.layout, modality=spec.modality, transform=spec.transform
     )
@@ -931,6 +972,7 @@ def _plan_cuda_stage(
     input_keys: Sequence[str],
     modality: str | None,
     workers: int,
+    dict_columns: frozenset[str] = frozenset(),
 ) -> _CudaStage | None:
     """Split ``transform`` for a CUDA loader, or ``None`` when the whole pipeline must run in the CPU workers.
 
@@ -946,6 +988,29 @@ def _plan_cuda_stage(
     check_prefix_cuda_free(prefix_ops, workers)
     if not suffix_ops or getattr(raw, "record_params", False):
         return None
+    candidates = [hoist_window_ops(prefix_ops, suffix_ops)]
+    if len(candidates[0][0]) != len(prefix_ops):
+        candidates.append((prefix_ops, suffix_ops))
+    for pre, suf in candidates:
+        if suf:
+            stage = _cuda_stage_for(
+                raw, pre, suf, device=device, input_keys=input_keys, modality=modality, dict_columns=dict_columns
+            )
+            if stage is not None:
+                return stage
+    return None
+
+
+def _cuda_stage_for(
+    raw: Any,
+    prefix_ops: tuple[Any, ...],
+    suffix_ops: tuple[Any, ...],
+    *,
+    device: str,
+    input_keys: Sequence[str],
+    modality: str | None,
+    dict_columns: frozenset[str],
+) -> _CudaStage | None:
     if isinstance(raw, Compose):
         suffix = Compose(*suffix_ops, warn_fusion_breaks=False)
         prefix = Compose(*prefix_ops, warn_fusion_breaks=False) if prefix_ops else None
@@ -953,6 +1018,8 @@ def _plan_cuda_stage(
         suffix, prefix = raw, None
     view_fast, branch_view_fast, view_plan = _select_site2_view(suffix, device, False, modality=modality)
     if view_plan is None or not view_plan.matched_all or not _selections_matched(view_fast, branch_view_fast):
+        return None
+    if any(bp.whole_batch and s in dict_columns for bp in view_plan.branches if bp for s in bp.sources):
         return None
     prefix_compiled = (
         compile_pipeline(prefix, input_keys=list(input_keys), warn_fusion_breaks=False) if prefix is not None else None
@@ -972,6 +1039,189 @@ def _plan_cuda_stage(
 
 def _op_name(op: Any) -> str:
     return repr(op) if isinstance(op, Op) else type(op).__name__
+
+
+@dataclass(frozen=True)
+class _HybridStage:
+    """Hybrid codec split: CPU workers decode and run ``prefix``; the CUDA stream runs the fused ``suffix`` view.
+
+    Used when the codec has no GPU decoder, or a CPU-only op precedes GPU-capable ops. ``prefix`` is ``None`` when
+    every op can run on the GPU; ``suffix`` is the chain the main-process stream executes as a Site-2 view on a
+    canvas the workers packed (``view_fast`` / ``branch_view_fast`` are its ``cuda`` selections).
+    """
+
+    prefix: Any
+    suffix: Any
+    view_plan: Any
+    view_fast: FastSelection | None
+    branch_view_fast: tuple[tuple[str, FastSelection], ...]
+
+
+def _plan_hybrid(planner: Planner, device: str, modality: str | None, workers: int) -> _HybridStage | None:
+    """Split a codec-plan chain for hybrid execution, or ``None`` when the whole chain must run in the workers."""
+    chain = planner.chain
+    raw = chain.transform if isinstance(chain, CompiledPipeline) else chain
+    if modality != "img2d" or raw is None or not isinstance(raw, _V2_TRANSFORM_TYPES):
+        return None
+    if getattr(raw, "record_params", False):
+        return None
+    if isinstance(raw, Compose):
+        if len(raw) == 0:
+            return None
+        prefix_ops, suffix_ops = split_cpu_prefix(raw)
+        check_prefix_cuda_free(prefix_ops, workers)
+        if not suffix_ops:
+            return None
+        suffix: Any = Compose(*suffix_ops, warn_fusion_breaks=False)
+        prefix = Compose(*prefix_ops, warn_fusion_breaks=False) if prefix_ops else None
+    else:
+        if any(n.cpu_only for n in walk(raw)):
+            return None
+        suffix, prefix = raw, None
+    view_fast, branch_view_fast, view_plan = _select_site2_view(suffix, device, False, modality=modality)
+    if view_plan is None or not view_plan.matched_all or not _selections_matched(view_fast, branch_view_fast):
+        return None
+    if any(bp.whole_batch or bp.codec not in ("img2d", "video") for bp in view_plan.branches if bp):
+        return None
+    return _HybridStage(
+        prefix=prefix,
+        suffix=suffix,
+        view_plan=view_plan,
+        view_fast=view_fast,
+        branch_view_fast=branch_view_fast,
+    )
+
+
+def _pack_canvas(xs: list[Any], origin: np.ndarray, base: np.ndarray, scales: np.ndarray):
+    """Pad per-sample ``(C, h, w)`` tensors into one CPU ``DecodedCanvas`` (``None`` unless they share dtype and channels)."""
+    import torch
+
+    from ..fast.gpu_jpeg import DecodedCanvas
+
+    if not xs or not all(isinstance(x, torch.Tensor) and x.ndim == 3 for x in xs):
+        return None
+    chans = {int(x.shape[0]) for x in xs}
+    if len(chans) != 1 or len({x.dtype for x in xs}) != 1:
+        return None
+    n, c = len(xs), chans.pop()
+    hs = np.array([x.shape[1] for x in xs], dtype=np.int64)
+    ws = np.array([x.shape[2] for x in xs], dtype=np.int64)
+    canvas = torch.zeros((n, int(hs.max()), int(ws.max()), c), dtype=xs[0].dtype)
+    for i, x in enumerate(xs):
+        canvas[i, : hs[i], : ws[i]] = x.permute(1, 2, 0)
+    base = np.asarray(base, dtype=np.int64)
+    sc = np.asarray(scales, dtype=np.int64)[:, None]
+    lo = np.where(sc == 1, base[:, :2], np.maximum(base[:, :2], 0) // sc) + np.asarray(origin, dtype=np.int64)
+    boxes = np.concatenate([lo, lo + np.stack([hs, ws], axis=1)], axis=1)
+    return DecodedCanvas(
+        canvas=canvas,
+        origins=lo.copy(),
+        boxes=boxes,
+        channels=np.full(n, c, dtype=np.int64),
+        dct_scales=np.asarray(scales, dtype=np.int32),
+        full_shapes=np.stack([hs, ws], axis=1) * sc,
+    )
+
+
+def stage_codec_hybrid(
+    planner: Planner,
+    source,
+    hybrid: _HybridStage,
+    batch_size: int,
+    seed: int,
+    b: int,
+    key: str,
+    *,
+    epoch: int = 0,
+    drop_last: bool = False,
+    pad_value: float | int = 0,
+    decode_fast: FastSelection | None = None,
+) -> StagedBatch:
+    """CPU stage of hybrid codec mode: fetch, CPU-decode, run the CPU prefix per sample, pack a canvas for the stream.
+
+    When the decoded samples cannot be packed (mixed channels or dtypes, non-image outputs) the suffix runs here on
+    the CPU instead and a ``"ready"`` batch is returned.
+    """
+    plan, buf, piece_start = fetch_batch_bytes(
+        planner, source, batch_size, seed, b, epoch=epoch, reference=False, drop_last=drop_last
+    )
+    canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
+        plan, planner, buf, piece_start, decode_fast=decode_fast, device="cpu"
+    )
+    n = len(plan)
+    k = len(hybrid.prefix.ops) if hybrid.prefix is not None else 0
+    split = isinstance(hybrid.suffix, Compose)
+    p_prefix = eff_params[:k]
+    p_suffix = eff_params[k:] if split else eff_params
+
+    if canvas is not None and k == 0:
+        packed, base, origin = canvas, plan.base, eff_origin
+    else:
+        if decoded is None:
+            decoded = [canvas.slice_sample(i) for i in range(n)]
+        if k:
+            xs = [_chain_apply(hybrid.prefix, decoded[i], p_prefix, i, eff_origin[i]) for i in range(n)]
+            base, origin, scales = np.zeros((n, 4), dtype=np.int64), np.zeros((n, 2), dtype=np.int64), None
+        else:
+            xs, base, origin, scales = decoded, plan.base, eff_origin, dct_scales
+        packed = _pack_canvas(xs, origin, base, np.ones(n, dtype=np.int32) if scales is None else scales)
+
+    if packed is None or len(set(packed.channels.tolist())) != 1:
+        if canvas is not None and k == 0:
+            xs = [canvas.slice_sample(i) for i in range(n)]
+        outs = [_chain_apply(hybrid.suffix, xs[i], p_suffix, i, origin[i]) for i in range(n)]
+        collated = _collate_codec_outputs(outs, plan, b, key, pad_value=pad_value)
+        batch = _finalize_batch_backend(
+            collated, backend="torch", layout="NCHW", modality="img2d", transform=hybrid.suffix
+        )
+        staged = StagedBatch("ready", index=b, batch=torch_default_convert(batch))
+        check_worker_stage_cpu(staged, stage="hybrid codec batch")
+        return staged
+
+    import torch
+
+    raw = (
+        packed.canvas
+        if isinstance(packed.canvas, torch.Tensor)
+        else torch.from_numpy(np.ascontiguousarray(packed.canvas))
+    )
+    meta = {
+        "origins": packed.origins,
+        "boxes": packed.boxes,
+        "channels": packed.channels,
+        "dct_scales": packed.dct_scales,
+        "full_shapes": packed.full_shapes,
+    }
+    staged = StagedBatch(
+        "hybrid",
+        index=b,
+        src={"canvas": raw},
+        params={"meta": meta, "chain": p_suffix, "base": base},
+        plan=plan,
+    )
+    check_worker_stage_cpu(staged, stage="hybrid codec batch")
+    return staged
+
+
+def finish_codec_hybrid(staged: StagedBatch, hybrid: _HybridStage, key: str, device: Any, layout: str):
+    """CUDA stage of hybrid codec mode: copy the packed canvas to ``device`` and run the fused Site-2 view."""
+    from ..fast.gpu_jpeg import DecodedCanvas
+
+    meta = staged.params["meta"]
+    canvas = DecodedCanvas(canvas=to_device(staged.src["canvas"], device), **meta)
+    fast_res = execute_view_fast_canvas(
+        canvas,
+        hybrid.view_plan,
+        staged.params["chain"],
+        base_boxes=staged.params["base"],
+        device=str(device),
+        layout=layout,
+    )
+    if fast_res is None:
+        raise RuntimeError("the CUDA Site-2 view entry selected at loader construction is no longer available")
+    wrapped = _wrap_codec_fast_output(fast_res, staged.plan, staged.index, key, backend="torch")
+    batch = _finalize_batch_backend(wrapped, backend="torch", layout=layout, modality="img2d", transform=hybrid.suffix)
+    return to_device(batch, device)
 
 
 class PlanLoader:
@@ -1067,8 +1317,9 @@ class PlanLoader:
 
         # The device the decode and view stages run on: the CUDA stream's device only when the stages that run there
         # exist, otherwise the CPU workers (and the stream just copies their batches).
-        self.codec_stage: Literal["all", "ready", "bytes"] = "all"
+        self.codec_stage: Literal["all", "ready", "bytes", "hybrid"] = "all"
         self._cuda_decode: FastSelection | None = None
+        self._hybrid: _HybridStage | None = None
         self.exec_device = "jax" if self.array_backend == "jax" else "cpu"
         if self.cuda and planner is not None:
             cuda_decode = self._cuda_decode = _select_site1_decode(planner, self.device, self.reference)
@@ -1076,7 +1327,10 @@ class PlanLoader:
             if cuda_decode is not None and cuda_decode.matched and not self.reference and not chain_cpu_only:
                 self.codec_stage, self.exec_device = "bytes", self.device
             else:
-                self.codec_stage = "ready"
+                self._hybrid = (
+                    None if self.reference else _plan_hybrid(planner, self.device, mod_for_view, self.workers)
+                )
+                self.codec_stage = "ready" if self._hybrid is None else "hybrid"
         elif self.cuda:
             self.exec_device = "cpu"
 
@@ -1084,6 +1338,9 @@ class PlanLoader:
         cs = None if _dataset_spec is None else _dataset_spec.cuda
         if cs is not None:
             self.view_fast, self.branch_view_fast, self._view_plan = cs.view_fast, cs.branch_view_fast, cs.view_plan
+        elif self._hybrid is not None:
+            hy = self._hybrid
+            self.view_fast, self.branch_view_fast, self._view_plan = hy.view_fast, hy.branch_view_fast, hy.view_plan
         else:
             self.view_fast, self.branch_view_fast, self._view_plan = _select_site2_view(
                 tf_for_view,
@@ -1154,6 +1411,13 @@ class PlanLoader:
                 raise KeyError(f"Unknown columns {missing!r}; available: {list(base_ds.features.keys())}")
             col_tuple = tuple(col_list)
 
+        if isinstance(active_transform, Mapping):
+            active_transform = Compose(active_transform)
+        if isinstance(active_transform, _V2_TRANSFORM_TYPES) and not isinstance(active_transform, CompiledPipeline):
+            active_transform = resolve_sources(
+                fold_random_apply(active_transform), features=base_ds.features, columns=col_tuple
+            )
+
         input_keys = list(base_ds.features.keys()) if col_tuple is None else list(col_tuple)
         compiled: CompiledPipeline | None = None
         if active_transform is not None and isinstance(active_transform, _V2_TRANSFORM_TYPES):
@@ -1191,12 +1455,15 @@ class PlanLoader:
 
         cuda_stage = None
         if normalize_device(dev) == "cuda" and not reference:
+            from ..features.audio import Audio
+
             cuda_stage = _plan_cuda_stage(
                 active_transform,
                 device=dev,
                 input_keys=input_keys,
                 modality=_infer_loader_modality(None, base_ds, active_transform),
                 workers=int(workers),
+                dict_columns=frozenset(k for k in input_keys if isinstance(base_ds.features.get(k), Audio)),
             )
 
         spec = _DatasetBatchSpec(
@@ -1312,6 +1579,7 @@ class PlanLoader:
                 self.array_backend,
                 self.layout,
                 stage,
+                self._hybrid,
             )
         kw: dict[str, Any] = {}
         if self.workers > 0:
@@ -1344,6 +1612,9 @@ class PlanLoader:
                 layout=self.layout,
             )
             return to_device(batch, device)
+        if staged.kind == "hybrid":
+            assert self._hybrid is not None
+            return finish_codec_hybrid(staged, self._hybrid, self.key, device, self.layout)
         if self._dataset_spec is not None:
             return finish_dataset_staged(staged, self._dataset_spec, device)
         return to_device(staged.batch, device)
@@ -1418,7 +1689,17 @@ class PlanLoader:
                 if cs.prefix is not None:
                     worker += [f"cpu-only op {_op_name(op)}" for op in cs.prefix.ops]
                 worker += ["stack site-2 inputs", "collate extras"]
-                main = [h2d, f"site-2 view {_view_label(cs.view_fast, cs.branch_view_fast)}"]
+                label = f"site-2 view {_view_label(cs.view_fast, cs.branch_view_fast)}"
+                trailing = [
+                    bp.ops[j].name
+                    for bp in cs.view_plan.branches
+                    if bp is not None
+                    for j in bp.trailing_indices
+                    if hasattr(bp.ops[j], "fn")
+                ]
+                if trailing:
+                    label += " + trailing " + ", ".join(trailing)
+                main = [h2d, label]
             else:
                 if spec.transform is not None:
                     view = _view_label(self.view_fast, self.branch_view_fast)
@@ -1445,6 +1726,29 @@ class PlanLoader:
                     f"site-1 decode {dec}",
                     f"site-2 view {view}" if view != "reference" else "apply chain (cuda)",
                 ]
+            elif self.codec_stage == "hybrid":
+                hy = self._hybrid
+                assert hy is not None
+                worker = ["plan", "fetch compressed bytes", f"site-1 decode {dec} (cpu)"]
+                if hy.prefix is not None:
+                    worker += [f"cpu-only op {_op_name(op)}" for op in hy.prefix.ops]
+                worker.append("pack decoded canvas (pinned)")
+                label = f"site-2 view {view}"
+                trailing = [
+                    bp.ops[j].name
+                    for bp in hy.view_plan.branches
+                    if bp is not None
+                    for j in bp.trailing_indices
+                    if hasattr(bp.ops[j], "fn")
+                ]
+                if trailing:
+                    label += " + trailing " + ", ".join(trailing)
+                main = [h2d, label]
+                if hy.prefix is not None:
+                    note = "a CPU-only op precedes GPU-capable ops, so workers decode and run it; the stream runs the rest"
+                else:
+                    why = None if self._cuda_decode is None else self._cuda_decode.fallback_reason
+                    note = f"no CUDA site-1 decode matches this codec ({why}), so workers decode and the stream runs the views"
             else:
                 worker = ["plan", "fetch compressed bytes", f"site-1 decode {dec} (cpu)"]
                 worker.append(f"site-2 view {view} (cpu)" if view != "reference" else "apply chain (cpu)")

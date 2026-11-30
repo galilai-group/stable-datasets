@@ -19,7 +19,9 @@ class RandomCrop(Op):
     the end. N-D: ``size`` has one entry per spatial axis."""
 
     size: tuple[int, ...] | int
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video", "volume")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     crops = True
 
@@ -69,7 +71,9 @@ class CenterCrop(Op):
     """Deterministic center crop of ``size``; inputs smaller than ``size`` are zero-padded at the end. N-D."""
 
     size: tuple[int, ...] | int
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video", "volume")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     crops = True
 
@@ -147,7 +151,9 @@ class RandomResizedCrop(Op):
     scale: tuple[float, float] = (0.08, 1.0)
     ratio: tuple[float, float] = (3 / 4, 4 / 3)
     interpolation: str | Mapping[str, str] | Sequence[str] = field(default="bilinear", kw_only=True)
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     crops = True
 
@@ -334,7 +340,9 @@ class Resize(Op):
 
     size: tuple[int, int] | int
     interpolation: str | Mapping[str, str] | Sequence[str] = field(default="bilinear", kw_only=True)
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
@@ -432,7 +440,9 @@ class Flip(Op):
 
     p: float = 0.5
     axis: int = -1
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video", "volume")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     preserves_origin = True
 

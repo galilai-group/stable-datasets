@@ -44,6 +44,24 @@ def split_cpu_prefix(transform: Any) -> tuple[tuple[Node, ...], tuple[Node, ...]
     return ops[: last + 1], ops[last + 1 :]
 
 
+def hoist_window_ops(prefix: tuple[Node, ...], suffix: tuple[Node, ...]) -> tuple[tuple[Node, ...], tuple[Node, ...]]:
+    """Move the 1D windowing ops (``RandomCrop1D``, ``Pad1D``, ``TokenWindow``, ``TruncatePad1D``) that open ``suffix`` into
+    the CPU prefix.
+
+    Ragged series / audio / token columns must be cut to a common length before a fused kernel can stack the batch; the
+    per-sample slice is cheap and shrinks the host-to-device copy, so the GPU stage starts from uniform windows.
+    """
+    from ..transforms.ops import Op
+    from ..transforms.text import TokenWindow, TruncatePad1D
+    from ..transforms.timeseries import Pad1D, RandomCrop1D
+
+    window = (RandomCrop1D, Pad1D, TokenWindow, TruncatePad1D)
+    n = 0
+    while n < len(suffix) and isinstance(suffix[n], Op) and isinstance(suffix[n], window):
+        n += 1
+    return (*prefix, *suffix[:n]), suffix[n:]
+
+
 def check_prefix_cuda_free(prefix: tuple[Node, ...], workers: int) -> None:
     """Raise when an op that needs CUDA would have to run inside a CPU worker (it precedes a CPU-only op)."""
     if workers <= 0:
@@ -112,9 +130,11 @@ class StagedBatch:
         ``extras`` the collated passthrough columns. The CUDA stage runs the fused views.
       * ``"codec"``: codec-planned; ``plan`` plus the fetched compressed ``buf`` / ``piece_start`` (contiguous uint8 /
         int64 tensors). The CUDA stage runs Site-1 GPU decode and Site-2.
+      * ``"hybrid"``: codec-planned and decoded on the CPU; ``src["canvas"]`` is the padded pixel canvas after the CPU
+        prefix, ``params`` its geometry and the drawn Site-2 parameters. The CUDA stage runs the fused Site-2 view.
     """
 
-    kind: Literal["ready", "view", "codec"]
+    kind: Literal["ready", "view", "codec", "hybrid"]
     index: int = 0
     batch: Any = None
     src: Any = None

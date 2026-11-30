@@ -1,5 +1,23 @@
 # Unreleased
 
+- transform UX and fusion fixes
+  - column inference: ops no longer need `source=`. Standing alone an op reads its modality default; attached to a
+    dataset (`ds.loader`, `PlanLoader.from_dataset`, `compile_pipeline(..., features=)`) every unset op and bare
+    callable is bound by `resolve_sources`: explicit `source=`, enclosing `Compose(..., source=)` or `{col: ...}`, a
+    single sibling column, then the dataset schema (an ambiguous schema raises a `ValueError` listing the candidates).
+    `{col: op | callable | sequence}` works inside `Compose` and as top-level `transforms=`
+  - `RandomApply` around one op with its own `p` (native, `tv.RandomApply([op], p)` v1 and v2) folds into that op
+    (`p = p_outer * child.p`), so it fuses into `img2d.dense_ssl` / `video.dense_clips` with no `FusionBreakWarning`;
+    a multi-op `RandomApply` keeps its shared gate
+  - `PatchMask(tubelet_size=t)`: spatiotemporal tubelet masking on `video.sparse_patches` (CPU, CUDA, JAX), tokens
+    `(B, S, C * t * p * p)` plus `keep_idx`. `PatchMask1D`: sparse 1D patch / block masking for time series on the
+    `ts1d` fused path (CPU, CUDA, JAX)
+  - `Compose(..., compile_custom_ops=True)`: a trailing compiled callable runs on the main-process CUDA stream after
+    the fused native stage for 1D series, waveforms, video and text, instead of moving the pipeline to CPU workers
+  - hybrid codec mode: when a codec has no GPU decoder, or a CPU-only op precedes a GPU-capable `RandomResizedCrop`
+    view, the CPU workers decode and run the CPU prefix and pack a pinned canvas; the CUDA stream copies it and runs
+    the fused Site-2 view. The full GPU-decode path is unchanged; `explain()` reports the split
+
 - caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are
   removed (passing `storage_format=` raises a `TypeError`); `pylance` is a core dependency; in-memory datasets use
   `TableBackend`; `map` and `flatten_indices` write Lance caches. Existing Lance caches keep their paths; Arrow caches

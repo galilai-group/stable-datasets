@@ -54,8 +54,18 @@ from .ops import (
 from .ops.photometric import MEAN, STD
 from .random import RandomApply, RandomChoice
 from .regions import Regions, cover_regions, token_footprints
+from .sources import feature_modality, resolve_sources
 from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, TruncatePad1D, causal_doc_mask
-from .timeseries import ChannelMask, GaussianNoise, InstanceNorm1D, NanFill, Pad1D, RandomCrop1D, RandomScale
+from .timeseries import (
+    ChannelMask,
+    GaussianNoise,
+    InstanceNorm1D,
+    NanFill,
+    Pad1D,
+    PatchMask1D,
+    RandomCrop1D,
+    RandomScale,
+)
 from .translate import decline, register_translator, unregister_translator
 
 
@@ -89,6 +99,7 @@ __all__ = [
     "PackSequences",
     "Pad1D",
     "PatchMask",
+    "PatchMask1D",
     "PercentileScaler",
     "PolarityInvert",
     "RandomApply",
@@ -113,7 +124,9 @@ __all__ = [
     "cover_regions",
     "decline",
     "explain",
+    "feature_modality",
     "register_translator",
+    "resolve_sources",
     "token_footprints",
     "unregister_translator",
     "walk",

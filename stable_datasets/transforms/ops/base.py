@@ -12,6 +12,8 @@ A spatial tensor has shape ``(..., C, *spatial)`` (or ``(*spatial)`` for channel
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -96,10 +98,17 @@ class Op(Node):
     def sample_params(self, params: dict[str, Any], i: int) -> dict[str, Any]:
         return extract_sample_params(type(self).__name__, params, i, self.sources, self.targets)
 
-    source: str | tuple[str, ...] = "image"
+    source: str | tuple[str, ...] | None = None
     target: str | tuple[str, ...] | None = None
+    default_source: str | tuple[str, ...] = "image"
+    modalities: tuple[str, ...] = ()
 
     def _validate_keys(self) -> None:
+        if self.source is None:
+            if self.target is not None:
+                tgts = normalize_keys(self.target)
+                object.__setattr__(self, "target", tgts[0] if len(tgts) == 1 else tgts)
+            return
         srcs = normalize_keys(self.source)
         tgts = srcs if self.target is None else normalize_keys(self.target)
         if len(tgts) != len(srcs):
@@ -108,14 +117,35 @@ class Op(Node):
         object.__setattr__(self, "target", None if tgts == srcs else (tgts[0] if len(tgts) == 1 else tgts))
 
     @property
+    def has_source(self) -> bool:
+        """True once ``source`` was named explicitly (or bound by an enclosing ``Compose`` / ``{col: ...}`` / dataset).
+
+        An op without a source reads ``default_source`` when run on a plain dict, and is bound to a dataset column
+        by :func:`~stable_datasets.transforms.resolve_sources` when a loader or ``compile_pipeline`` attaches it.
+        """
+        return self.source is not None
+
+    @property
     def sources(self) -> tuple[str, ...]:
-        return (self.source,) if isinstance(self.source, str) else tuple(self.source)
+        src = self.default_source if self.source is None else self.source
+        return (src,) if isinstance(src, str) else tuple(src)
 
     @property
     def targets(self) -> tuple[str, ...]:
         if self.target is None:
             return self.sources
         return (self.target,) if isinstance(self.target, str) else tuple(self.target)
+
+    def bind_source(self, col: str) -> Op:
+        """A copy of this op reading (and, unless it has its own ``target``, writing) ``col``; ``self`` if it has a source."""
+        if self.source is not None:
+            return self
+        if dataclasses.is_dataclass(self):
+            return dataclasses.replace(self, source=col)
+        bound = copy.copy(self)
+        object.__setattr__(bound, "source", col)
+        bound._validate_keys()
+        return bound
 
     @property
     def extra_targets(self) -> tuple[str, ...]:

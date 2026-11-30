@@ -75,7 +75,9 @@ class ColorJitter(Op):
     p: float = 1.0
     gray_p: float = 0.0
     contrast_pivot: Literal["image", "view"] = field(default="image", kw_only=True)
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
@@ -198,7 +200,9 @@ class Grayscale(Op):
     """Convert RGB to Rec.601 grayscale (preserving 3 channels) with probability ``p``."""
 
     p: float = 1.0
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     pointwise = True
     preserves_origin = True
@@ -249,7 +253,9 @@ class Solarize(Op):
 
     threshold: float = 0.5
     p: float = 0.2
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     pointwise = True
     preserves_origin = True
@@ -295,7 +301,9 @@ class GaussianBlur(Op):
     kernel_size: int | tuple[int, int] = 23
     sigma: float | tuple[float, float] = (0.1, 2.0)
     p: float = 1.0
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
@@ -410,7 +418,9 @@ class Normalize(Op):
     mean: tuple[float, ...] | float = field(default=MEAN)
     std: tuple[float, ...] | float = field(default=STD)
     channel_axis: int = field(default=-3, kw_only=True)
-    source: str | tuple[str, ...] = field(default="image", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "image"
+    modalities = ("image", "video", "volume")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     pointwise = True
     preserves_origin = True

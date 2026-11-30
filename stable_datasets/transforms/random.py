@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -37,13 +39,38 @@ def _apply_inner(op: Node, x: Any, p: Any, i: int, origin: Any) -> Any:
     return op.apply(x, p, i, origin=origin)
 
 
+def _fold_apply(node: Node) -> Node:
+    if not isinstance(node, RandomApply) or node.record_params:
+        return node
+    inner = node.op
+    while isinstance(inner, Compose) and len(inner.ops) == 1 and not inner.record_params:
+        inner = inner.ops[0]
+    if not isinstance(inner, Op) or not dataclasses.is_dataclass(inner):
+        return node
+    if "p" not in {f.name for f in dataclasses.fields(inner)}:
+        return node
+    return dataclasses.replace(inner, p=node.p * float(inner.p))
+
+
+def fold_random_apply(node: Node) -> Node:
+    """``node`` with every ``RandomApply`` around a single op that has its own ``p`` folded into that op.
+
+    ``RandomApply(ColorJitter(...), p=0.8)`` becomes ``ColorJitter(..., p=0.8 * child.p)``: the same marginal
+    probability from one gate draw, and the op stays native (fusable). A ``RandomApply`` around several ops keeps its
+    shared gate, since all of them must fire together.
+    """
+    return node.rewrite(_fold_apply)
+
+
 class RandomApply(Combinator):
     """Apply ``op`` (or a sequence of ops) with probability ``p`` per sample."""
 
-    def __init__(self, op: Any, p: float = 0.5, *, record_params: bool = False):
+    def __init__(self, op: Any, p: float = 0.5, *, source: str | None = None, record_params: bool = False):
         if isinstance(op, (list, tuple)):
             op = Compose(op)
         self.op = coerce_op(op)
+        if source is not None:
+            self.op = self.op.bound_to(str(source))
         if not (0.0 <= p <= 1.0):
             raise ValueError(f"p must be in [0, 1], got {p}")
         self.p = float(p)
@@ -54,6 +81,11 @@ class RandomApply(Combinator):
 
     def children(self) -> tuple[Node, ...]:
         return (self.op,)
+
+    def _with_children(self, children: tuple[Node, ...]) -> RandomApply:
+        new = copy.copy(self)
+        new.op = children[0]
+        return new
 
     def _head_op(self) -> Op | None:
         return self.op if isinstance(self.op, Op) else None
@@ -161,10 +193,19 @@ class RandomApply(Combinator):
 class RandomChoice(Combinator):
     """Choose one transform from ``ops`` per sample according to optional weights ``p``."""
 
-    def __init__(self, ops: Sequence[Any], p: Sequence[float] | None = None, *, record_params: bool = False):
+    def __init__(
+        self,
+        ops: Sequence[Any],
+        p: Sequence[float] | None = None,
+        *,
+        source: str | None = None,
+        record_params: bool = False,
+    ):
         if not ops:
             raise ValueError("RandomChoice requires at least one op")
         self.ops: tuple[Any, ...] = tuple(coerce_op(op) for op in ops)
+        if source is not None:
+            self.ops = tuple(op.bound_to(str(source)) for op in self.ops)
         if p is None:
             self.probs: tuple[float, ...] = tuple(1.0 / len(self.ops) for _ in self.ops)
         else:
@@ -180,6 +221,11 @@ class RandomChoice(Combinator):
 
     def children(self) -> tuple[Node, ...]:
         return self.ops
+
+    def _with_children(self, children: tuple[Node, ...]) -> RandomChoice:
+        new = copy.copy(self)
+        new.ops = tuple(children)
+        return new
 
     def _head_op(self) -> Op | None:
         return self.ops[0] if isinstance(self.ops[0], Op) else None

@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from ..registry import normalize_device
+from ..trailing import run_trailing_whole_batch
 from .plan import BranchViewPlan, PipelineViewPlan
 from .runners import (
     fast_img2d_dense_ssl,
@@ -109,7 +110,14 @@ def execute_view_fast_dict(
         if bp.whole_batch:
             if bp.signature == ("img2d.paired_spatial",):
                 return to_jax_batch(entry.fn(batch, bp, b_param, **kw))
-            return to_jax_batch(entry.fn(batch, bp.ops, b_param, is_single_op=bp.is_single_op, **kw))
+            n_trailing = len(bp.trailing_indices)
+            if not n_trailing:
+                return to_jax_batch(entry.fn(batch, bp.ops, b_param, is_single_op=bp.is_single_op, **kw))
+            n_native = len(bp.ops) - n_trailing
+            native = entry.fn(batch, bp.ops[:n_native], b_param[:n_native], is_single_op=False, **kw)
+            return run_trailing_whole_batch(
+                to_jax_batch(native), bp.ops[n_native:], b_param[n_native:], jax_out=jax_out, reference=reference
+            )
         res = entry.fn(get_path(batch, bp.sources[0]), bp, b_param, **kw)
         if res is None:
             return None

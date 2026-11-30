@@ -9,7 +9,7 @@ combinators share; each subclass only supplies ``draw``, ``apply`` and its vecto
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -28,6 +28,34 @@ class Node:
     def children(self) -> tuple[Node, ...]:
         """Direct child nodes (empty for a leaf ``Op``)."""
         return ()
+
+    def _with_children(self, children: tuple[Node, ...]) -> Node:
+        """A shallow copy of this combinator holding ``children`` in place of its own."""
+        raise NotImplementedError
+
+    def map_ops(self, fn: Callable[[Node], Node]) -> Node:
+        """Rebuild this tree with ``fn`` applied to every leaf ``Op`` (untouched subtrees are shared, not copied)."""
+        kids = self.children()
+        if not kids:
+            return fn(self)
+        new = tuple(k.map_ops(fn) for k in kids)
+        if all(a is b for a, b in zip(new, kids)):
+            return self
+        return self._with_children(new)
+
+    def rewrite(self, fn: Callable[[Node], Node]) -> Node:
+        """Rebuild this tree bottom-up, applying ``fn`` to every node (children first); unchanged subtrees are shared."""
+        kids = self.children()
+        node = self
+        if kids:
+            new = tuple(k.rewrite(fn) for k in kids)
+            if not all(a is b for a, b in zip(new, kids)):
+                node = self._with_children(new)
+        return fn(node)
+
+    def bound_to(self, col: str) -> Node:
+        """This tree with every op that has no ``source`` bound to ``col`` (ops that name one are untouched)."""
+        return self.map_ops(lambda op: op.bind_source(col) if hasattr(op, "bind_source") else op)
 
     def keeps_origin(self) -> bool:
         """True if every path through this node leaves a crop origin valid (it preserves origins or is pointwise)."""
@@ -52,6 +80,7 @@ class Node:
         self,
         *,
         input_keys: Sequence[str] | None = None,
+        features: Mapping[str, Any] | None = None,
         record_params: bool | None = None,
         warn_fusion_breaks: bool = True,
     ):
@@ -59,7 +88,13 @@ class Node:
         from .compiler import compile_pipeline
 
         rec = self.record_params if record_params is None else bool(record_params)
-        return compile_pipeline(self, input_keys=input_keys, record_params=rec, warn_fusion_breaks=warn_fusion_breaks)
+        return compile_pipeline(
+            self,
+            input_keys=input_keys,
+            features=features,
+            record_params=rec,
+            warn_fusion_breaks=warn_fusion_breaks,
+        )
 
     def explain(self, *, emit_warnings: bool = True):
         """Static explanation of decode pushdown, fusion sites, and any fusion breaks."""
@@ -83,9 +118,14 @@ def node_of(transform: Any) -> Any:
 
 def coerce_op(op: Any) -> Node:
     """Turn ``op`` into a native node: external callables are lowered by the translator registry when recognized
-    (zero fusion break); any other callable runs as-is inside an ``_UnmarkedCallable``."""
+    (zero fusion break); any other callable runs as-is inside an ``_UnmarkedCallable``; a ``{col: ...}`` mapping
+    becomes a ``Compose`` binding each entry to its column."""
     if isinstance(op, Node):
         return op
+    if isinstance(op, Mapping):
+        from .compose import Compose
+
+        return Compose(op)
     if callable(op):
         from .ops import _UnmarkedCallable
         from .translate import translate_callable

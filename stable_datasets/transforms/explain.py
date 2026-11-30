@@ -249,6 +249,7 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
     commuted_flip = False
     blocked_before_crop: str | None = None
     has_patch_mask = False
+    has_tubelet = False
     has_paired = False
     has_rrc = False
     has_view_ops = False
@@ -272,6 +273,7 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
 
         if isinstance(op, PatchMask):
             has_patch_mask = True
+            has_tubelet = has_tubelet or op.is_tubelet
 
         if not has_crop:
             if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D, TokenWindow, TruncatePad1D)):
@@ -301,7 +303,11 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
 
     sparse_decode_patches = False
     if has_crop and crop_idx is not None:
-        if has_patch_mask and isinstance(branch.ops[crop_idx], (RandomResizedCrop, RandomCrop, CenterCrop)):
+        if (
+            has_patch_mask
+            and not has_tubelet
+            and isinstance(branch.ops[crop_idx], (RandomResizedCrop, RandomCrop, CenterCrop))
+        ):
             # Verify no non-sparse-preserving blocker sits between crop and PatchMask.
             # ColorJitter(contrast > 0, contrast_pivot="image") requires the full crop for exact contrast mean.
             sparse_blocked = False
@@ -330,7 +336,7 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
         else:
             decode_site = f"partial_crop ({crop_name})"
             partial_decode = True
-    elif has_patch_mask and blocked_before_crop is None:
+    elif has_patch_mask and not has_tubelet and blocked_before_crop is None:
         decode_site = "sparse_patches (PatchMask)"
         partial_decode = True
         sparse_decode_patches = True
@@ -349,6 +355,8 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
         fast_view_sig = ops_sig[1]
     elif has_rrc and has_patch_mask:
         view_site = "view_patches" if not has_trailing_after_rrc else "view_patches + trailing"
+        if has_tubelet:
+            view_site = view_site.replace("view_patches", "view_tubelets", 1)
         piv = "view" if contrast_pivot == "view" else "image"
         fast_view_sig = (f"{mod_prefix}.sparse_patches", piv)
     elif has_paired and has_crop:

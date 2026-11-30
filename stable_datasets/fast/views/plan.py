@@ -308,7 +308,12 @@ def _match_single_stream_branch(
 
     extra_targets: tuple[str, ...] = ()
     if patch_mask_idx is not None:
-        extra_targets = ops[patch_mask_idx].extra_targets
+        pm = ops[patch_mask_idx]
+        if pm.is_tubelet and modality != "video":
+            return None, "tubelet PatchMask needs a video source"
+        if pm.is_tubelet and contrast_pivot == "view":
+            return None, "tubelet PatchMask supports only ColorJitter(contrast_pivot='image')"
+        extra_targets = pm.extra_targets
         sig = (f"{modality}.sparse_patches", contrast_pivot)
     else:
         sig = ("video.dense_clips",) if modality == "video" else ("img2d.dense_ssl",)
@@ -362,7 +367,7 @@ def _match_branch(
     name: str, ops: tuple[Any, ...], *, modality: str, is_single_op: bool
 ) -> tuple[BranchViewPlan | None, str | None]:
     """Image/video view signatures first, then the ``vol3d`` / ``audio`` / ``ts1d`` / ``text`` op-type signatures."""
-    from ...transforms.signatures import match_ops_signature
+    from ...transforms.signatures import match_ops_signature, split_trailing_callables
 
     plan, reason = _match_single_stream_branch(name, ops, modality=modality, is_single_op=is_single_op)
     if plan is not None:
@@ -372,6 +377,7 @@ def _match_branch(
         return None, reason
     codec, signature = matched
     srcs, tgts, extras = _collect_io_keys(ops)
+    n_trailing = len(split_trailing_callables(ops)[1])
     return (
         BranchViewPlan(
             name=name,
@@ -382,6 +388,7 @@ def _match_branch(
             targets=tgts,
             extra_targets=extras,
             is_single_op=is_single_op,
+            trailing_indices=tuple(range(len(ops) - n_trailing, len(ops))),
         ),
         None,
     )

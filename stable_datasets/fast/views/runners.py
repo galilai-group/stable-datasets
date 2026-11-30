@@ -109,7 +109,8 @@ def extract_branch_arrays(
     patch_flatten = True
     if plan.patch_mask_idx is not None:
         pm_op = plan.ops[plan.patch_mask_idx]
-        patch_idx = np.asarray(p_list[plan.patch_mask_idx]["patch_idx"], dtype=np.int64)
+        if not pm_op.is_tubelet:
+            patch_idx = np.asarray(p_list[plan.patch_mask_idx]["patch_idx"], dtype=np.int64)
         patch_hw = pm_op._patch_hw()
         patch_flatten = bool(pm_op.flatten)
 
@@ -767,6 +768,11 @@ def _execute_single_stream_branch(
         source, base_boxes=base_boxes
     )
     info = extract_branch_arrays(plan, branch_params, origins)
+    tubelet_mask = plan.ops[plan.patch_mask_idx] if plan.patch_mask_idx is not None else None
+    if tubelet_mask is not None and not tubelet_mask.is_tubelet:
+        tubelet_mask = None
+    if tubelet_mask is not None:
+        sparse = False
 
     if _can_use_triton_canvas(src_t, channels_ok=(ch == 3)):
         out = _launch_canvas_triton(src_t, ly0, lx0, vh, vw, frames_t, ch_last, info, sparse=sparse)
@@ -774,6 +780,10 @@ def _execute_single_stream_branch(
         out = _run_sparse_cpu_or_torch(src_t, ly0, lx0, vh, vw, frames_t, is_video, ch_last, info)
     else:
         out = _run_dense_cpu_or_torch(src_t, ly0, lx0, vh, vw, frames_t, is_video, ch_last, info)
+
+    if tubelet_mask is not None:
+        p_list = [branch_params] if plan.is_single_op else branch_params
+        out = tubelet_mask.apply_batch_tensor(out, p_list[plan.patch_mask_idx])
 
     if info["trailing_ops"]:
         out = run_trailing_ops(

@@ -606,13 +606,13 @@ def _jpeg_planner_with(tmp_path, tf, n=18):
     return Planner(RestartJpeg(), records, tf, sampler=sampler), source
 
 
-def test_codec_loader_without_cuda_decode_runs_decode_in_workers_and_stream_copies(tmp_path, fake_cuda, monkeypatch):
+def test_codec_loader_without_cuda_decode_runs_decode_in_workers_and_views_on_stream(tmp_path, fake_cuda, monkeypatch):
     tf = T.Compose(T.RandomResizedCrop(32, scale=(0.25, 0.75)), T.Flip(p=0.5), T.Normalize())
     planner, source = _jpeg_planner_with(tmp_path, tf)
     for key in [k for k in registry.FAST if k[0] == "decode" and k[3] == "cuda"]:
         monkeypatch.delitem(registry.FAST, key)
     loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=2, pin_memory=False)
-    assert loader.codec_stage == "ready"
+    assert loader.codec_stage == "hybrid"
     report = loader.explain()
     assert "no CUDA site-1 decode matches" in str(report)
     ref = list(PlanLoader(planner, source, batch_size=4, seed=55))
@@ -651,7 +651,7 @@ def test_codec_loader_bytes_stage_ships_compressed_buffers_and_matches_cpu(tmp_p
 
 
 def test_codec_loader_with_cpu_only_chain_runs_everything_in_workers(tmp_path, fake_cuda):
-    tf = T.Compose(T.RandomResizedCrop(32, scale=(0.25, 0.75)), _invert, T.Normalize())
+    tf = T.Compose(T.RandomResizedCrop(32, scale=(0.25, 0.75)), T.Normalize(), _invert)
     planner, source = _jpeg_planner_with(tmp_path, tf)
     loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", warn_fusion_breaks=False)
     assert loader.codec_stage == "ready"

@@ -26,6 +26,7 @@ from ...transforms.timeseries import (
     InstanceNorm1D,
     NanFill,
     Pad1D,
+    PatchMask1D,
     RandomCrop1D,
     RandomScale,
 )
@@ -143,6 +144,24 @@ def jax_pad_1d(
         fn = jax.jit(lambda x: _pad_1d_jax(x, pl, pr, ax, mode, value))
         _JIT_CACHE[key] = fn
     return fn(arr)
+
+
+def jax_patch_mask_1d(xs, patch_idx, *, patch_size: int, time_axis: int = 0, flatten: bool = True):
+    """Kept 1D patch tokens ``(B, S, C * patch_size)`` (or ``(B, S, C, patch_size)``) from windows ``(B, T[, C])``."""
+    _, jnp = require_jax()
+    x = to_jax_array(xs)
+    b = x.shape[0]
+    x = jnp.moveaxis(x, _resolve_time_axis(x.ndim, time_axis), 1)
+    if x.ndim == 2:
+        x = x[..., None]
+    x = x.reshape(b, x.shape[1], -1)
+    t, c = x.shape[1], x.shape[2]
+    if t % patch_size:
+        raise ValueError(f"Window length {t} not divisible by patch_size {patch_size}")
+    patches = jnp.transpose(x.reshape(b, t // patch_size, patch_size, c), (0, 1, 3, 2))
+    idx = jnp.asarray(patch_idx, dtype=jnp.int32)
+    kept = jnp.take_along_axis(patches, idx[:, :, None, None], axis=1)
+    return kept.reshape(b, kept.shape[1], c * patch_size) if flatten else kept
 
 
 def jax_random_crop_1d(
@@ -741,6 +760,10 @@ def _run_1d_op_jax(op: Any, val: Any, p: Mapping[str, Any], *, key: str | None =
             pad_mode=op.pad_mode,
             pad_value=op._pad_value_for(key),
         )
+    if isinstance(op, PatchMask1D):
+        return jax_patch_mask_1d(
+            val, p["patch_idx"], patch_size=op.patch_size, time_axis=op.time_axis, flatten=op.flatten
+        )
     if isinstance(op, Pad1D):
         return jax_pad_1d(
             val,
@@ -854,4 +877,7 @@ def fast_jax_audio_or_ts1d(
         for src, tgt in zip(op.sources, op.targets):
             val = get_path(out, src)
             out = set_path(out, tgt, _run_1d_op_jax(op, val, p, key=src))
+        if op.extra_targets:
+            for ek, ev in zip(op.extra_targets, op.extra_outputs_batch(p, np.empty(0))):
+                out = set_path(out, ek, to_jax_array(ev))
     return out

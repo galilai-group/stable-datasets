@@ -32,7 +32,7 @@ from .node import (
     walk,
 )
 from .ops import ColorJitter, Op
-from .random import RandomApply, RandomChoice
+from .random import RandomApply, RandomChoice, fold_random_apply
 
 
 def unflat_patch_target_keys(transform: Any) -> set[str]:
@@ -602,6 +602,7 @@ class CompiledPipeline:
         from ._paths import get_path, has_path
 
         ndim_by_key: dict[str, int] = {}
+        timeline: dict[str, Op] = {}
 
         for node in walk(self.transform):
             if isinstance(node, Op):
@@ -610,12 +611,16 @@ class CompiledPipeline:
                         val = get_path(batch, src)
                         sample0 = val[0] if (hasattr(val, "__len__") and len(val) > 0) else val
                         ndim_by_key[src] = node._spatial_ndim(sample0)
+                        if node.ndim == 1:
+                            timeline[src] = node
 
         out: dict[str, np.ndarray] = {}
         for k, nd in ndim_by_key.items():
             val = get_path(batch, k)
             b = len(val)
-            if hasattr(val, "shape") and len(val.shape) > nd:
+            if k in timeline:
+                out[k] = timeline[k]._batch_shapes(val, key=k)
+            elif hasattr(val, "shape") and len(val.shape) > nd:
                 sh = val.shape
                 if nd == 2 and len(sh) == 4 and sh[-1] in (1, 3, 4) and sh[1] not in (1, 3, 4):
                     sp = (int(sh[1]), int(sh[2]))
@@ -878,11 +883,20 @@ def compile_pipeline(
     transform: Any,
     *,
     input_keys: Sequence[str] | None = None,
+    features: Mapping[str, Any] | None = None,
     record_params: bool | None = None,
     warn_fusion_breaks: bool = True,
 ) -> CompiledPipeline:
-    """Compile a transform tree once into integer tensor slots and a static output template."""
-    node = coerce_op(transform)
+    """Compile a transform tree once into integer tensor slots and a static output template.
+
+    Pass the dataset's ``features`` to bind every op without a ``source`` to a column first (``input_keys``, when
+    given, restricts the candidate columns); see :func:`~stable_datasets.transforms.resolve_sources`.
+    """
+    node = fold_random_apply(coerce_op(transform))
+    if features is not None:
+        from .sources import resolve_sources
+
+        node = resolve_sources(node, features=features, columns=input_keys)
     if warn_fusion_breaks:
         from .explain import emit_fusion_break_warnings
 

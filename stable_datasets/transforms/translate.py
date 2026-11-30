@@ -403,12 +403,12 @@ def _tv_compose(fn: Any) -> Any:
 
 
 def _tv_random_apply(fn: Any) -> Any:
-    from .random import RandomApply
+    from .random import RandomApply, fold_random_apply
 
     kids, p = _children(fn), getattr(fn, "p", None)
     if not kids or not isinstance(p, (int, float)):
         return decline("RandomApply needs transforms and a numeric p")
-    return RandomApply(kids, p=float(p))
+    return fold_random_apply(RandomApply(kids, p=float(p)))
 
 
 def _tv_random_choice(fn: Any) -> Any:
@@ -440,7 +440,7 @@ def _ta_mask(native_name: str, axis: int) -> Translator:
         width = getattr(fn, "mask_param", None)
         if not isinstance(width, int) or getattr(fn, "p", 1.0) != 1.0:
             return decline(f"unsupported mask_param={width!r} / p={getattr(fn, 'p', None)!r}")
-        return getattr(audio, native_name)(max_width=width, source="image")
+        return getattr(audio, native_name)(max_width=width)
 
     return _translate
 
@@ -461,7 +461,7 @@ def _ta_vol(fn: Any) -> Any:
         return decline(f"unsupported gain_type={kind!r} / gain={gain!r}")
     if gain_db > 0.0:
         return decline("Vol clamps to [-1, 1] after amplification and the native gain does not")
-    return RandomGain(gain_db=(gain_db, gain_db), p=1.0, source="image")
+    return RandomGain(gain_db=(gain_db, gain_db), p=1.0)
 
 
 def _register_builtins() -> None:

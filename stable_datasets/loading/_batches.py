@@ -12,6 +12,7 @@ from .engine import (
     build_dataset_batch,
     build_dataset_batch_staged,
     fetch_batch_bytes,
+    stage_codec_hybrid,
     torch_default_convert,
 )
 from .stages import StagedBatch, check_worker_stage_cpu
@@ -46,7 +47,8 @@ class PlanBatches(torch.utils.data.IterableDataset):
 
     ``stage`` selects what a worker does for a CUDA loader: ``"all"`` yields finished batches (CPU / JAX loaders),
     ``"ready"`` yields finished CPU batches for the CUDA stage to copy, ``"bytes"`` yields only the fetched compressed
-    bytes (Site-1 decode and views then run on the main-process CUDA stream).
+    bytes (Site-1 decode and views then run on the main-process CUDA stream), ``"hybrid"`` yields CPU-decoded canvases
+    (after the CPU-only prefix) whose fused Site-2 view runs on the main-process CUDA stream.
     """
 
     def __init__(
@@ -63,18 +65,20 @@ class PlanBatches(torch.utils.data.IterableDataset):
         backend="torch",
         layout=None,
         stage="all",
+        hybrid=None,
     ):
         self.planner, self.source, self.batch_size = planner, source, batch_size
         self.seed, self.ctrl, self.key = seed, ctrl, key
         self.reference, self.drop_last, self.pad_value = reference, drop_last, pad_value
         self.backend, self.layout, self.stage = backend, layout, stage
+        self.hybrid = hybrid
 
     def __iter__(self):
         from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
 
         epoch, start, stop = _read_control(self.ctrl)
         decode_fast = view_fast = view_plan = None
-        if self.stage != "bytes":
+        if self.stage not in ("bytes", "hybrid"):
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
             view_dev = "jax" if self.backend == "jax" else "cpu"
             decode_fast = _select_site1_decode(self.planner, "cpu", self.reference)
@@ -83,8 +87,23 @@ class PlanBatches(torch.utils.data.IterableDataset):
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
         b = start + wid
+        hybrid_decode = _select_site1_decode(self.planner, "cpu", False) if self.stage == "hybrid" else None
         while stop is None or b < stop:
-            if self.stage == "bytes":
+            if self.stage == "hybrid":
+                yield stage_codec_hybrid(
+                    self.planner,
+                    self.source,
+                    self.hybrid,
+                    self.batch_size,
+                    self.seed,
+                    b,
+                    self.key,
+                    epoch=epoch,
+                    drop_last=self.drop_last,
+                    pad_value=self.pad_value,
+                    decode_fast=hybrid_decode,
+                )
+            elif self.stage == "bytes":
                 plan, buf, piece_start = fetch_batch_bytes(
                     self.planner,
                     self.source,

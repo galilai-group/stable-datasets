@@ -969,6 +969,11 @@ def _execute_single_stream_branch_jax(
 
     src_j, ly0, lx0, vh, vw, _, is_video, origins, ch_last = _unpack_source_jax(source, base_boxes=base_boxes)
     info = extract_branch_arrays(plan, branch_params, origins)
+    tubelet_mask = plan.ops[plan.patch_mask_idx] if plan.patch_mask_idx is not None else None
+    if tubelet_mask is not None and not tubelet_mask.is_tubelet:
+        tubelet_mask = None
+    if tubelet_mask is not None:
+        sparse = False
 
     b = info["B"]
     has_jitter = info["jitter"] is not None
@@ -1051,6 +1056,14 @@ def _execute_single_stream_branch_jax(
             mean_j,
             std_j,
         )
+
+    if tubelet_mask is not None:
+        p_list = [branch_params] if plan.is_single_op else branch_params
+        clips = jnp.moveaxis(out, -1, -3) if layout == "NHWC" else out
+        idx = tubelet_mask.tubelet_indices(p_list[plan.patch_mask_idx], int(clips.shape[1]))
+        out = tubelet_mask._tubelet_tokens(clips, idx, jax_array=True)
+        if layout == "NHWC" and not tubelet_mask.flatten:
+            out = jnp.moveaxis(out, 2, -1)
 
     if info["trailing_ops"]:
         out = run_trailing_ops_jax(info["trailing_ops"], info["trailing_params"], out, layout=layout)

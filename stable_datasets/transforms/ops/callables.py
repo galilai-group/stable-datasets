@@ -16,9 +16,13 @@ class _UnmarkedCallable(Op):
     public name of an external class a translator declined to lower (``untranslated_reason`` says why).
     ``compile_custom_ops`` (set by ``Compose(..., compile_custom_ops=True)``) opts it into ``torch.compile`` /
     ``jax.jit`` with an eager fallback, bypassed by ``reference=True``.
+
+    Without a ``source`` it reads ``"image"`` on a plain dict and, once attached to a dataset, the one primary data
+    column that no sibling op or enclosing ``Compose(source=...)`` / ``{col: ...}`` already names.
     """
 
     is_recognized = False
+    modalities = ("*",)
 
     @property
     def cpu_only(self) -> bool:  # type: ignore[override]
@@ -29,7 +33,7 @@ class _UnmarkedCallable(Op):
         self,
         fn: Callable[[Any], Any],
         *,
-        source: str | Sequence[str] = "image",
+        source: str | Sequence[str] | None = None,
         external: str | None = None,
         untranslated_reason: str | None = None,
         compile_custom_ops: bool = False,

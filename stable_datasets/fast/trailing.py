@@ -194,3 +194,28 @@ def run_trailing_ops(
             else:
                 cur = op.apply_batch(cur, p)
     return cur
+
+
+def run_trailing_whole_batch(
+    batch: Any,
+    ops: Sequence[Any],
+    params: Sequence[Any],
+    *,
+    jax_out: bool = False,
+    reference: bool = False,
+) -> Any:
+    """Run trailing ``compile_custom_ops`` callables over a whole-batch Site-2 result dict (``audio`` / ``ts1d`` / ``text`` / ...).
+
+    Each callable reads ``source`` from ``batch`` and writes ``target``: per sample on the batch's own device for
+    torch (``torch.compile``d when opted in), ``jax.jit(jax.vmap(fn))`` for JAX arrays.
+    """
+    from ..transforms._paths import get_path, set_path
+
+    out = batch
+    with custom_ops_reference(reference):
+        for op, p in zip(ops, params):
+            for src, tgt in zip(op.sources, op.targets):
+                val = get_path(out, src)
+                res = run_custom_callable_jax(op, val) if jax_out else op.apply_batch_tensor(val, p, key=src)
+                out = set_path(out, tgt, res)
+    return out

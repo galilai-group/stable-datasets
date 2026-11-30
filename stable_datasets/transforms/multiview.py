@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -35,6 +36,7 @@ class MultiView(Combinator):
         *,
         target: str = "views",
         keep_unused: bool = True,
+        source: str | None = None,
         record_params: bool = False,
     ):
         if isinstance(views, Mapping):
@@ -52,7 +54,11 @@ class MultiView(Combinator):
         else:
             raise TypeError(f"MultiView expects a Mapping or Sequence of transforms, got {type(views).__name__}")
 
-        self.branches: tuple[Compose, ...] = tuple(b if isinstance(b, Compose) else Compose(b) for b in raw_branches)
+        self.branches: tuple[Compose, ...] = tuple(
+            b if isinstance(b, Compose) else Compose(b, source=source) for b in raw_branches
+        )
+        if source is not None:
+            self.branches = tuple(b.bound_to(str(source)) for b in self.branches)
         self.target = str(target)
         self.keep_unused = bool(keep_unused)
         self.record_params = bool(record_params)
@@ -68,6 +74,11 @@ class MultiView(Combinator):
 
     def children(self) -> tuple[Node, ...]:
         return self.branches
+
+    def _with_children(self, children: tuple[Node, ...]) -> MultiView:
+        new = copy.copy(self)
+        new.branches = tuple(children)
+        return new
 
     def keeps_origin(self) -> bool:
         return False

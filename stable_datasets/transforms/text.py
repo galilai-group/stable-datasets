@@ -331,6 +331,8 @@ class Tokenize(Op):
 
     ndim = 1
     cpu_only = True
+    default_source = "text"
+    modalities = ("text",)
 
     def __init__(
         self,
@@ -343,7 +345,7 @@ class Tokenize(Op):
         bos_token_id: int | None = None,
         eos_token_id: int | None = None,
         dtype: str = "int64",
-        source: str | Sequence[str] = "text",
+        source: str | Sequence[str] | None = None,
         target: str | Sequence[str] | None = None,
         name: str | None = None,
     ):
@@ -476,7 +478,9 @@ class TruncatePad1D(Op):
     truncate_side: str = field(default="right", kw_only=True)
     time_axis: int | Mapping[str, int] | Sequence[int] = field(default=-1, kw_only=True)
     attention_mask_target: str | None = field(default=None, kw_only=True)
-    source: str | tuple[str, ...] = field(default="tokens", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "tokens"
+    modalities = ("tokens",)
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     crops = True
@@ -637,7 +641,9 @@ class TokenWindow(Op):
     pad_side: str = field(default="right", kw_only=True)
     time_axis: int | Mapping[str, int] | Sequence[int] = field(default=-1, kw_only=True)
     attention_mask_target: str | None = field(default=None, kw_only=True)
-    source: str | tuple[str, ...] = field(default="tokens", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "tokens"
+    modalities = ("tokens",)
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     crops = True
@@ -935,7 +941,9 @@ class PackSequences(Op):
     position_ids_target: str = field(default="position_ids", kw_only=True)
     cu_seqlens_target: str = field(default="cu_seqlens", kw_only=True)
     attention_mask_target: str | None = field(default="attention_mask", kw_only=True)
-    source: str | tuple[str, ...] = field(default="tokens", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "tokens"
+    modalities = ("tokens",)
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
 
@@ -1206,7 +1214,9 @@ class TokenMask(Op):
     labels_target: str | None = field(default="labels", kw_only=True)
     mask_target: str | None = field(default=None, kw_only=True)
     time_axis: int = field(default=-1, kw_only=True)
-    source: str | tuple[str, ...] = field(default="tokens", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "tokens"
+    modalities = ("tokens",)
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     pointwise = True
@@ -1369,7 +1379,9 @@ class SpanMask(Op):
     labels_target: str | None = field(default="labels", kw_only=True)
     mask_target: str | None = field(default=None, kw_only=True)
     time_axis: int = field(default=-1, kw_only=True)
-    source: str | tuple[str, ...] = field(default="tokens", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "tokens"
+    modalities = ("tokens",)
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
 

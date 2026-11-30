@@ -108,8 +108,9 @@ class FittedOp(Op):
     pointwise = True
     preserves_origin = True
     ndim = 1
+    modalities = ("series", "audio")
 
-    def __init__(self, *, source: str | Sequence[str] = "image", target: str | Sequence[str] | None = None):
+    def __init__(self, *, source: str | Sequence[str] | None = None, target: str | Sequence[str] | None = None):
         self.source = source  # type: ignore[assignment]
         self.target = target  # type: ignore[assignment]
         self._validate_keys()
@@ -125,6 +126,13 @@ class FittedOp(Op):
 
     def fit(self, data: Any, *, column: str | None = None) -> FittedOp:
         raise NotImplementedError
+
+    def _fit_column(self, column: str | None) -> str:
+        """The column to fit on; naming one on an op without a ``source`` also makes it that op's ``source``."""
+        if column is not None and self.source is None:
+            self.source = column  # type: ignore[assignment]
+            self._validate_keys()
+        return column if column is not None else self.sources[0]
 
     def inverse(self, x: Any) -> Any:
         raise NotImplementedError
@@ -189,7 +197,7 @@ class ZScoreScaler(FittedOp):
         eps: float = 1e-6,
         axis: int | tuple[int, ...] = 0,
         channel_axis: int | None = None,
-        source: str | Sequence[str] = "image",
+        source: str | Sequence[str] | None = None,
         target: str | Sequence[str] | None = None,
     ):
         super().__init__(source=source, target=target)
@@ -202,7 +210,7 @@ class ZScoreScaler(FittedOp):
     def fit(self, data: Any, *, column: str | None = None) -> ZScoreScaler:
         import warnings
 
-        col = column if column is not None else self.sources[0]
+        col = self._fit_column(column)
         arr = _extract_fit_array(data, col, channel_axis=self.channel_axis)
         reduce_axis = 0 if self.channel_axis is not None else self.axis
         with warnings.catch_warnings():
@@ -312,7 +320,7 @@ class PercentileScaler(FittedOp):
         eps: float = 1e-6,
         axis: int | tuple[int, ...] = 0,
         channel_axis: int | None = None,
-        source: str | Sequence[str] = "image",
+        source: str | Sequence[str] | None = None,
         target: str | Sequence[str] | None = None,
     ):
         super().__init__(source=source, target=target)
@@ -331,7 +339,7 @@ class PercentileScaler(FittedOp):
     def fit(self, data: Any, *, column: str | None = None) -> PercentileScaler:
         import warnings
 
-        col = column if column is not None else self.sources[0]
+        col = self._fit_column(column)
         arr = _extract_fit_array(data, col, channel_axis=self.channel_axis)
         reduce_axis = 0 if self.channel_axis is not None else self.axis
         with warnings.catch_warnings():

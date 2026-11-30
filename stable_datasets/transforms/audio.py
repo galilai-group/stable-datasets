@@ -220,7 +220,9 @@ class RandomGain(Op):
     gain_db: tuple[float, float] | float = (-6.0, 6.0)
     p: float = 0.5
     time_axis: int = field(default=0, kw_only=True)
-    source: str | tuple[str, ...] = field(default="audio", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "audio"
+    modalities = ("audio", "series")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     pointwise = True
@@ -284,7 +286,9 @@ class PolarityInvert(Op):
 
     p: float = 0.5
     time_axis: int = field(default=0, kw_only=True)
-    source: str | tuple[str, ...] = field(default="audio", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "audio"
+    modalities = ("audio", "series")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     pointwise = True
@@ -351,7 +355,9 @@ class LogMelSpectrogram(Op):
     mel_scale: str = field(default="htk", kw_only=True)
     norm: str | None = field(default=None, kw_only=True)
     time_axis: int = field(default=0, kw_only=True)
-    source: str | tuple[str, ...] = field(default="audio", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "audio"
+    modalities = ("audio", "series")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
 
@@ -480,7 +486,9 @@ class TimeMask(Op):
     p: float = 1.0
     mask_value: float = field(default=0.0, kw_only=True)
     time_axis: int = field(default=-1, kw_only=True)
-    source: str | tuple[str, ...] = field(default="mel", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "mel"
+    modalities = ("audio", "series")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 2
     pointwise = True
@@ -551,7 +559,9 @@ class FreqMask(Op):
     p: float = 1.0
     mask_value: float = field(default=0.0, kw_only=True)
     freq_axis: int = field(default=-2, kw_only=True)
-    source: str | tuple[str, ...] = field(default="mel", kw_only=True)
+    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    default_source = "mel"
+    modalities = ("audio",)
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 2
     pointwise = True
