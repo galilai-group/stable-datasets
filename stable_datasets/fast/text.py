@@ -28,6 +28,7 @@ from ..transforms.text import (
 )
 from ..transforms.timeseries import _pad_1d_tensor, _resolve_time_axis
 from ._compile import maybe_compile
+from .trailing import apply_staged
 
 
 def _batch_token_window_kernel(xs, starts_t, length: int, batch_t_ax: int, pad_side: str, pad_value: int | float):
@@ -223,7 +224,7 @@ def _run_op_fast(
             extra_list.append(selected)
         return masked, tuple(extra_list)
 
-    return op.apply_batch_tensor(xs, p, key=key), ()
+    return apply_staged(op, xs, p, key=key), ()
 
 
 def tokens_window_mask(

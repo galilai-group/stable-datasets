@@ -9,7 +9,7 @@ from typing import Any, Literal
 import numpy as np
 
 from ..regions import Regions
-from .base import Op, _broadcast_batch_param, _is_torch_tensor, _sizes
+from .base import Op, _broadcast_batch_param, _is_torch_tensor, _sizes, device_param
 
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
@@ -175,31 +175,42 @@ class ColorJitter(Op):
 
         x = xs if xs.is_floating_point() else xs.float().div(255)
         j = params["jitter"]
+        jd = None
+
+        def jit():
+            nonlocal jd
+            if jd is None:
+                jd = device_param("jitter", j, device=x.device)
+            return jd
 
         def lum(y):
             return 0.299 * y[..., 0:1, :, :] + 0.587 * y[..., 1:2, :, :] + 0.114 * y[..., 2:3, :, :]
 
+        def col(k, nd=x.ndim):
+            return jit()[:, k].to(x.dtype).view(-1, *([1] * (nd - 1)))
+
         b_fac = j[:, 0]
         if np.any(b_fac != 1.0):
-            bf = _broadcast_batch_param(b_fac, x.ndim, device=x.device, dtype=x.dtype)
+            bf = col(0)
             x = torch.where(bf != 1.0, (x * bf).clamp(0, 1), x)
         c_fac = j[:, 1]
         if np.any(c_fac != 1.0):
-            cf = _broadcast_batch_param(c_fac, x.ndim, device=x.device, dtype=x.dtype)
+            cf = col(1)
             mu = self._contrast_mean(x, is_batched=True, contrast_mask=contrast_mask)
             x = torch.where(cf != 1.0, ((x - mu) * cf + mu).clamp(0, 1), x)
         s_fac = j[:, 2]
         if np.any(s_fac != 1.0):
-            sf = _broadcast_batch_param(s_fac, x.ndim, device=x.device, dtype=x.dtype)
+            sf = col(2)
             lu = lum(x)
             x = torch.where(sf != 1.0, ((x - lu) * sf + lu).clamp(0, 1), x)
         if "hue" in params and np.any(params["hue"] != 0.0) and x.shape[-3] == 3:
-            hf = _broadcast_batch_param(params["hue"], x.ndim - 1, device=x.device, dtype=x.dtype)
-            nz = _broadcast_batch_param(params["hue"] != 0.0, x.ndim, device=x.device, dtype=torch.bool)
+            hue = params["hue"]
+            hf = _broadcast_batch_param(hue, x.ndim - 1, device=x.device, dtype=x.dtype, name="hue")
+            nz = _broadcast_batch_param(hue, x.ndim, device=x.device, name="hue") != 0.0
             x = torch.where(nz, _adjust_hue_torch(x, hf), x)
         g_fac = j[:, 3]
         if np.any(g_fac != 0.0):
-            gm = _broadcast_batch_param(g_fac != 0.0, x.ndim, device=x.device, dtype=torch.bool)
+            gm = jit()[:, 3].view(-1, *([1] * (x.ndim - 1))) != 0.0
             x = torch.where(gm, lum(x).expand_as(x), x)
         return x
 
@@ -257,7 +268,7 @@ class Grayscale(Op):
             out = out.round().clamp(0, 255).to(xs.dtype)
         if np.all(gray):
             return out
-        mask = _broadcast_batch_param(gray, xs.ndim, device=xs.device, dtype=torch.bool)
+        mask = _broadcast_batch_param(gray, xs.ndim, device=xs.device, dtype=torch.bool, name="gray")
         return torch.where(mask, out, xs)
 
     def signature(self) -> tuple:
@@ -301,7 +312,7 @@ class Solarize(Op):
         sol = params["solarize"]
         if not np.any(sol):
             return xs
-        mask = _broadcast_batch_param(sol, xs.ndim, device=xs.device, dtype=torch.bool)
+        mask = _broadcast_batch_param(sol, xs.ndim, device=xs.device, dtype=torch.bool, name="solarize")
         if xs.is_floating_point():
             return torch.where(mask & (xs >= self.threshold), 1.0 - xs, xs)
         thresh = int(round(self.threshold * 255)) if self.threshold <= 1.0 else int(self.threshold)
@@ -309,6 +320,10 @@ class Solarize(Op):
 
     def signature(self) -> tuple:
         return ("Solarize", self.threshold, self.p)
+
+
+def _blur_active_idx(sigmas: np.ndarray) -> np.ndarray:
+    return np.flatnonzero(sigmas > 0.0)
 
 
 @dataclass(frozen=True)
@@ -370,6 +385,13 @@ class GaussianBlur(Op):
         y = F.conv2d(y, kx, groups=c)
         return y.reshape(*lead, *y.shape[-3:])
 
+    def device_arrays(self, params):
+        arrays = super().device_arrays(params)
+        sigmas = params["sigma"]
+        if np.any(sigmas > 0.0) and not np.all(sigmas > 0.0):
+            arrays["active_idx"] = _blur_active_idx(sigmas)
+        return arrays
+
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if not _is_torch_tensor(xs) or xs.shape[0] == 0:
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
@@ -387,17 +409,17 @@ class GaussianBlur(Op):
         t = xs.float() if xs.is_floating_point() else xs.float().div(255)
 
         all_active = bool(np.all(active))
+        sig_all = device_param("sigma", sigmas, device=xs.device, dtype=t.dtype)
         if all_active:
             sub = t
-            sig_act = sigmas.astype(np.float32, copy=False)
+            sig_t = sig_all
         else:
-            active_idx = torch.as_tensor(np.flatnonzero(active), dtype=torch.long, device=xs.device)
+            active_idx = device_param("active_idx", _blur_active_idx(sigmas), device=xs.device, dtype=torch.long)
             sub = t.index_select(0, active_idx)
-            sig_act = sigmas[active].astype(np.float32, copy=False)
+            sig_t = sig_all.index_select(0, active_idx)
 
         b_act = sub.shape[0]
         flat = sub.reshape(b_act * frames_per_sample, c, h, w)
-        sig_t = torch.as_tensor(sig_act, dtype=t.dtype, device=xs.device)
         if frames_per_sample > 1:
             sig_t = sig_t.repeat_interleave(frames_per_sample)
         n_f = len(sig_t)

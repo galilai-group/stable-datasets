@@ -152,7 +152,7 @@ def fake_cuda_site2(counts: dict[str, int]):
     for owner, name, value in (
         (runners, "_can_use_triton_canvas", lambda src, channels_ok: channels_ok),
         (execute, "_on_cuda", lambda pixels: True),
-        (runners, "run_trailing_ops", lambda ops, params, x, reference=False: x),
+        (runners, "run_trailing_ops", lambda ops, params, x, **kw: x),
     ):
         patched.append((owner, name, getattr(owner, name, None)))
         setattr(owner, name, value)
@@ -205,22 +205,34 @@ def site2_host(planner, plan, buf, piece_start, reps: int) -> dict[str, dict[str
         res.update({k: float(v) for k, v in per_batch.items()})
         return res
 
-    def trailing():
-        from stable_datasets.fast.trailing import run_trailing_ops
+    from stable_datasets.fast.trailing import run_trailing_ops, stage_trailing, trailing_arrays
 
-        x = torch.rand(len(plan), 3, 32, 32)
-        branch_params = [eff_params] if view_plan.kind == "single" else eff_params["branches"]
-        for bp, params in zip(view_plan.branches, branch_params):
-            p_list = [params] if bp.is_single_op else params
-            run_trailing_ops(
-                tuple(bp.ops[i] for i in bp.trailing_indices), [p_list[i] for i in bp.trailing_indices], x
-            )
+    x = torch.rand(len(plan), 3, 32, 32)
+    branch_params = [eff_params] if view_plan.kind == "single" else eff_params["branches"]
+    chains = []
+    for bp, params in zip(view_plan.branches, branch_params):
+        p_list = [params] if bp.is_single_op else params
+        ops = tuple(bp.ops[i] for i in bp.trailing_indices)
+        chains.append((ops, [p_list[i] for i in bp.trailing_indices]))
+    # what a CPU worker packs ahead of time; on a GPU the main process copies each buffer once
+    staged = [stage_trailing(trailing_arrays(ops, ps), "cpu") for ops, ps in chains]
 
-    counts: dict[str, int] = {}
-    with fake_cuda_site2(counts):
-        trailing()
-        counts.update(kernel_launches=0, host_tensors=0, device_allocs=0)
-        trailing()
+    def trailing(prestaged):
+        for (ops, ps), st in zip(chains, staged):
+            run_trailing_ops(ops, ps, x, staged=st if prestaged else {})
+
+    counts = {}
+    trailing_counts = {}
+    for key, prestaged in (("trailing_host_tensors", False), ("trailing_staged_host_tensors", True)):
+        counts = {}
+        with fake_cuda_site2(counts):
+            trailing(prestaged)
+            counts.update(kernel_launches=0, host_tensors=0, device_allocs=0)
+            trailing(prestaged)
+            trailing_counts[key] = float(counts["host_tensors"])
+            trailing_counts[key.replace("host_tensors", "ms")] = _time(lambda p=prestaged: trailing(p), reps)[
+                "median_ms"
+            ]
     out = {"site2_host": measure(None)}
     if hasattr(views, "prepare_view_launches"):
 
@@ -232,7 +244,7 @@ def site2_host(planner, plan, buf, piece_start, reps: int) -> dict[str, dict[str
         out["site2_host_prepacked"] = measure(packed)
     for k in ("site2_host", "site2_host_prepacked"):
         if k in out:
-            out[k]["trailing_host_tensors"] = float(counts["host_tensors"])
+            out[k].update(trailing_counts)
     return out
 
 
@@ -295,6 +307,10 @@ def main() -> None:
                         f"  {k:15s} median {v['median_ms']:8.2f} ms   min {v['min_ms']:8.2f}   p95 {v['p95_ms']:8.2f}"
                         f"   ({v['kernel_launches']:.0f} launches, {v['host_tensors']:.0f} host tensors"
                         f" + {v['trailing_host_tensors']:.0f} in trailing ops, {v['device_allocs']:.0f} device allocs)"
+                    )
+                    print(
+                        f"  {'':15s} trailing ops: {v['trailing_host_tensors']:.0f} host tensors / {v['trailing_ms']:.2f} ms "
+                        f"per-op uploads -> {v['trailing_staged_host_tensors']:.0f} / {v['trailing_staged_ms']:.2f} ms staged"
                     )
                 elif k not in ("units_per_batch", "pickle_kb"):
                     print(

@@ -21,7 +21,7 @@ from .engine import (
     torch_default_convert,
 )
 from .plan import prepare_decode
-from .stages import StagedBatch, check_worker_stage_cpu
+from .stages import StagedBatch, check_worker_stage_cpu, pack_staged
 
 
 def make_control(epoch: int, start: int, stop: int | None, *, shared: bool) -> torch.Tensor:
@@ -55,6 +55,13 @@ def worker_init(worker_id: int) -> None:
     ``close()`` stops workers mid-epoch.
     """
     atexit.register(_exit_without_native_teardown)
+
+
+def _handoff(staged):
+    """Pack a staged batch's small tensors into one shared-memory buffer when it is about to cross a process boundary."""
+    if torch.utils.data.get_worker_info() is None or not isinstance(staged, StagedBatch):
+        return staged
+    return pack_staged(staged)
 
 
 def _for_worker_ipc(batch, backend):
@@ -122,18 +129,20 @@ class PlanBatches(torch.utils.data.IterableDataset):
             bytes_views = _select_site2_view(self.planner.chain, "cpu", False, modality=mod)[2]
         while stop is None or b < stop:
             if self.stage == "hybrid":
-                yield stage_codec_hybrid(
-                    self.planner,
-                    self.source,
-                    self.hybrid,
-                    self.batch_size,
-                    self.seed,
-                    b,
-                    self.key,
-                    epoch=epoch,
-                    drop_last=self.drop_last,
-                    pad_value=self.pad_value,
-                    decode_fast=hybrid_decode,
+                yield _handoff(
+                    stage_codec_hybrid(
+                        self.planner,
+                        self.source,
+                        self.hybrid,
+                        self.batch_size,
+                        self.seed,
+                        b,
+                        self.key,
+                        epoch=epoch,
+                        drop_last=self.drop_last,
+                        pad_value=self.pad_value,
+                        decode_fast=hybrid_decode,
+                    )
                 )
             elif self.stage == "bytes":
                 plan, buf, piece_start = fetch_batch_bytes(
@@ -166,7 +175,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         views=prepare_site2(plan, self.planner, prepared, bytes_views),
                     )
                 check_worker_stage_cpu(staged, stage="fetch")
-                yield staged
+                yield _handoff(staged)
             else:
                 batch = build_batch(
                     self.planner,
@@ -190,7 +199,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                 if self.stage == "ready":
                     staged = StagedBatch("ready", index=b, batch=torch_default_convert(batch))
                     check_worker_stage_cpu(staged, stage="codec batch")
-                    yield staged
+                    yield _handoff(staged)
                 else:
                     yield _for_worker_ipc(batch, self.backend)
             b += nw
@@ -217,7 +226,7 @@ class DatasetPlanBatches(torch.utils.data.IterableDataset):
         b = start + wid
         while stop is None or b < stop:
             if self.stage == "cuda":
-                yield build_dataset_batch_staged(spec, b)
+                yield _handoff(build_dataset_batch_staged(spec, b))
             else:
                 yield _for_worker_ipc(build_dataset_batch(spec, b), spec.backend)
             b += nw

@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from .ops import Op, _broadcast_batch_param, _is_torch_tensor
+from .ops import Op, _broadcast_batch_param, _is_torch_tensor, device_param
 from .regions import Regions
 
 
@@ -808,9 +808,9 @@ class GaussianNoise(Op):
         stds = params["std"]
         if not np.any(stds != 0.0):
             return y
-        seed_t = torch.as_tensor(params["seed"], dtype=torch.int64, device=y.device)
+        seed_t = device_param("seed", params["seed"], dtype=torch.int64, device=y.device)
         noise = _stateless_randn(tuple(y.shape), seed_t, device=y.device, dtype=y.dtype)
-        sig_t = _broadcast_batch_param(stds, y.ndim, device=y.device, dtype=y.dtype)
+        sig_t = _broadcast_batch_param(stds, y.ndim, device=y.device, dtype=y.dtype, name="std")
         return y + noise * sig_t
 
     def signature(self) -> tuple:
@@ -893,7 +893,7 @@ class RandomScale(Op):
             facs = params["factor"]
             if not np.any(facs != 1.0):
                 return y
-            ft = _broadcast_batch_param(facs, y.ndim, device=y.device, dtype=y.dtype)
+            ft = _broadcast_batch_param(facs, y.ndim, device=y.device, dtype=y.dtype, name="factor")
             return y * ft
         active = params["apply"]
         if not np.any(active):
@@ -901,10 +901,10 @@ class RandomScale(Op):
         b = y.shape[0]
         c_ax = _resolve_channel_axis(y.ndim, self.channel_axis, self.time_axis, batched=True)
         c_len = 1 if c_ax is None else y.shape[c_ax]
-        seed_t = torch.as_tensor(params["seed"], dtype=torch.int64, device=y.device)
+        seed_t = device_param("seed", params["seed"], dtype=torch.int64, device=y.device)
         u = _stateless_uniform((b, c_len), seed_t, device=y.device, dtype=y.dtype)
         fac_t = self.scale[0] + u * (self.scale[1] - self.scale[0])
-        act_t = torch.as_tensor(active, device=y.device, dtype=torch.bool).unsqueeze(1)
+        act_t = device_param("apply", active, device=y.device, dtype=torch.bool).unsqueeze(1)
         fac_t = torch.where(act_t, fac_t, torch.ones_like(fac_t))
         shape = [1] * y.ndim
         shape[0] = b

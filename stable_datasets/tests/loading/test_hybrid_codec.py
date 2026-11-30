@@ -14,6 +14,7 @@ import stable_datasets.transforms as T
 from stable_datasets.fast import registry
 from stable_datasets.loading import PlanLoader
 from stable_datasets.loading._batches import write_control
+from stable_datasets.loading.stages import unpack_staged
 from stable_datasets.tests.loading.test_cuda_stages import (  # noqa: F401
     _invert,
     _jpeg_planner_with,
@@ -48,7 +49,7 @@ def _same_batches(got, ref, atol=1e-5):
 def _staged(loader, n=2):
     dl = loader._build_data_loader()
     write_control(loader._ctrl, 0, 0, n)
-    staged = list(dl)
+    staged = [unpack_staged(s) for s in dl]
     _stop(dl)
     return staged
 

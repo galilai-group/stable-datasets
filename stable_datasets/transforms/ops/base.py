@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import copy
 import dataclasses
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import numpy as np
@@ -26,6 +28,7 @@ from ..regions import Regions
 
 _NATIVE_PREFIX = __name__.rsplit(".", 2)[0] + "."
 _VALID_INTERP = ("bilinear", "nearest", "bicubic")
+_MAX_STAGED_ELEMS = 1 << 20
 
 
 def _sizes(size: int | Sequence[int], ndim: int) -> tuple[int, ...]:
@@ -59,11 +62,40 @@ def _normalize_interpolation(
     return modes
 
 
-def _broadcast_batch_param(arr: np.ndarray, ndim: int, *, device, dtype=None):
-    """Convert a ``(B,)`` numpy array into a ``(B, 1, ..., 1)`` torch tensor matching ``ndim``."""
+_STAGED: ContextVar[Mapping[str, Any] | None] = ContextVar("staged_op_params", default=None)
+
+
+@contextmanager
+def staged_params(tensors: Mapping[str, Any] | None) -> Iterator[None]:
+    """Make ``tensors`` (name -> device tensor, one op's pre-staged parameters) visible to :func:`device_param`."""
+    token = _STAGED.set(tensors)
+    try:
+        yield
+    finally:
+        _STAGED.reset(token)
+
+
+def device_param(name: str | None, arr: Any, *, device: Any, dtype=None):
+    """``arr`` as a tensor on ``device``: the pre-staged slice named ``name`` when a batch stager provided one, else a
+    fresh ``torch.as_tensor`` upload.
+
+    A staged batch ships every trailing op's numeric parameters in one buffer and one host-to-device copy
+    (:func:`stable_datasets.fast.trailing.stage_trailing`), so ops that look their parameters up here never upload them one
+    small array at a time. The staged value must be exactly what the op would upload: same name, same host array
+    (:meth:`Op.device_arrays`).
+    """
     import torch
 
-    t = torch.as_tensor(arr, device=device, dtype=dtype)
+    staged = _STAGED.get()
+    t = None if staged is None or name is None else staged.get(name)
+    if t is None or t.device != torch.device(device) or tuple(t.shape) != np.shape(arr):
+        return torch.as_tensor(arr, device=device, dtype=dtype)
+    return t if dtype is None or t.dtype == dtype else t.to(dtype)
+
+
+def _broadcast_batch_param(arr: np.ndarray, ndim: int, *, device, dtype=None, name: str | None = None):
+    """Convert a ``(B,)`` numpy array into a ``(B, 1, ..., 1)`` torch tensor matching ``ndim``."""
+    t = device_param(name, arr, device=device, dtype=dtype)
     return t.view(t.shape[0], *([1] * (ndim - 1)))
 
 
@@ -196,6 +228,25 @@ class Op(Node):
     ) -> Any:
         """Apply this op to sample ``i``'s tensor ``x``."""
         raise NotImplementedError
+
+    def device_arrays(self, params: Any) -> dict[str, np.ndarray]:
+        """The host arrays :meth:`apply_batch_tensor` copies to its device, by the name it asks :func:`device_param` for.
+
+        A batch stager packs them for every op of a trailing chain into one buffer built in a CPU worker and copies it once.
+        The default is every numeric array in ``params`` (bar internal ``_``-prefixed bookkeeping); an op that uploads a *derived* array (not a parameter itself)
+        overrides this to add it, computed by the same function the op calls.
+        """
+        if not isinstance(params, Mapping):
+            return {}
+        return {
+            k: v
+            for k, v in params.items()
+            if not k.startswith("_")
+            and isinstance(v, np.ndarray)
+            and v.dtype.kind in "biuf"
+            and v.ndim >= 1
+            and 0 < v.size <= _MAX_STAGED_ELEMS
+        }
 
     def extra_outputs(self, params: dict[str, Any], i: int, x: Any) -> tuple[Any, ...]:
         """Values corresponding to ``extra_targets`` for sample ``i``."""

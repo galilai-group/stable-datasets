@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 
 from ._paths import get_path, set_path
-from .ops import Op, _is_torch_tensor
+from .ops import Op, _is_torch_tensor, device_param
 from .regions import Regions
 from .timeseries import (
     _as_torch,
@@ -1305,7 +1305,7 @@ class TokenMask(Op):
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
         import torch
 
-        seeds = torch.as_tensor(params["seed"], dtype=torch.int64, device=xs.device)
+        seeds = device_param("seed", params["seed"], dtype=torch.int64, device=xs.device)
         masked, _labels, _sel = _token_mask_core(
             xs,
             seeds,
@@ -1325,7 +1325,7 @@ class TokenMask(Op):
             return super().extra_outputs_batch(params, xs)
         import torch
 
-        seeds = torch.as_tensor(params["seed"], dtype=torch.int64, device=xs.device)
+        seeds = device_param("seed", params["seed"], dtype=torch.int64, device=xs.device)
         _masked, labels, selected = _token_mask_core(
             xs,
             seeds,
@@ -1487,7 +1487,7 @@ class SpanMask(Op):
         import torch
 
         seq_ax = _resolve_time_axis(xs.ndim, self.time_axis, batched=True)
-        seeds = torch.as_tensor(params["seed"], dtype=torch.int64, device=xs.device)
+        seeds = device_param("seed", params["seed"], dtype=torch.int64, device=xs.device)
         masked, _labels, _sel = _span_mask_core(
             xs,
             seeds,
@@ -1512,7 +1512,7 @@ class SpanMask(Op):
         import torch
 
         seq_ax = _resolve_time_axis(xs.ndim, self.time_axis, batched=True)
-        seeds = torch.as_tensor(params["seed"], dtype=torch.int64, device=xs.device)
+        seeds = device_param("seed", params["seed"], dtype=torch.int64, device=xs.device)
         _masked, labels, selected = _span_mask_core(
             xs,
             seeds,

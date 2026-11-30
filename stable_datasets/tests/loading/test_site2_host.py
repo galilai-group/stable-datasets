@@ -87,7 +87,7 @@ def fake_triton(monkeypatch):
     for name in ("_canvas_view_kernel", "_canvas_jitter_kernel"):
         monkeypatch.setattr(kernels, name, _Recorder(calls, name), raising=False)
     monkeypatch.setattr(runners, "_can_use_triton_canvas", lambda src, channels_ok: channels_ok)
-    monkeypatch.setattr(runners, "run_trailing_ops", lambda ops, params, x, reference=False: x)
+    monkeypatch.setattr(runners, "run_trailing_ops", lambda ops, params, x, **kw: x)
     monkeypatch.setattr(torch, "empty", torch.zeros)  # kernels are no-ops: keep the output buffers comparable
     for name in ("as_tensor", "tensor", "from_numpy"):
         orig = getattr(torch, name)

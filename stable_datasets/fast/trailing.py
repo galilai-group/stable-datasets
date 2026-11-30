@@ -171,26 +171,77 @@ def run_custom_callable_jax(op: Any, batch: Any) -> Any:
     return to_jax_array(cached(batch))
 
 
+def trailing_arrays(ops: Sequence[Any], params: Sequence[Any]) -> dict[int, dict[str, Any]]:
+    """The host arrays each built-in trailing op would copy to its device (:meth:`Op.device_arrays`), by op position."""
+    from ..transforms.ops import Op
+
+    out = {}
+    for j, (op, p) in enumerate(zip(ops, params)):
+        arrays = op.device_arrays(p) if isinstance(op, Op) else {}
+        if arrays:
+            out[j] = arrays
+    return out
+
+
+def stage_trailing(arrays: dict[int, dict[str, Any]], device: Any) -> dict[int, dict[str, Any]]:
+    """Copy every trailing op's arrays to ``device`` as ONE buffer: ``{op position: {name: device tensor}}``.
+
+    This is the main-process fallback of what a CPU worker does ahead of time (:class:`PackedViews` carries the same
+    arrays), so a chain of N trailing ops costs one host-to-device copy instead of one per array.
+    """
+    from .views.launch import pack_launches, trailing_key
+
+    flat = {trailing_key(j, name): a for j, named in arrays.items() for name, a in named.items()}
+    if not flat:
+        return {}
+    return pack_launches([({}, flat)]).to(device).launch(0).trailing
+
+
+def apply_staged(op: Any, xs: Any, params: Any, **kw: Any) -> Any:
+    """``op.apply_batch_tensor(xs, params, **kw)`` with its device parameters copied in one transfer.
+
+    For the whole-batch (audio / series / text) executors, which apply one op at a time: a CUDA ``xs`` gets the op's
+    :meth:`Op.device_arrays` as one buffer, so e.g. a noise op's seeds, scales and flags are one copy, not three."""
+    from ..transforms.ops import Op, staged_params
+
+    device = getattr(xs, "device", None)
+    if not isinstance(op, Op) or getattr(device, "type", "cpu") == "cpu":
+        return op.apply_batch_tensor(xs, params, **kw)
+    with staged_params(stage_trailing(trailing_arrays([op], [params]), device).get(0)):
+        return op.apply_batch_tensor(xs, params, **kw)
+
+
 def run_trailing_ops(
     ops: Sequence[Any],
     params: Sequence[Any],
     x: Any,
     *,
     reference: bool = False,
+    staged: dict[int, dict[str, Any]] | None = None,
 ) -> Any:
     """Execute trailing ops cleanly after a Site-2 fused view kernel on a batched tensor ``x``.
 
     Built-in ops (e.g. separable ``GaussianBlur(23)``, ``Normalize``) run their vectorized ``apply_batch_tensor``.
     Plain custom callables run per sample, compiled when their ``Compose`` set ``compile_custom_ops=True`` unless
     ``reference=True``.
-    """
-    from ..transforms.ops import Op
 
+    ``staged`` holds the ops' device parameters when a worker already packed and the main stage already copied them
+    (``ViewLaunch.trailing``). Without it a CUDA ``x`` stages them here in one copy; either way no op uploads a
+    parameter of its own.
+    """
+    from ..transforms.ops import Op, staged_params
+
+    if staged is None:
+        device = getattr(x, "device", None)
+        staged = (
+            stage_trailing(trailing_arrays(ops, params), device) if getattr(device, "type", "cpu") != "cpu" else {}
+        )
     cur = x
     with custom_ops_reference(reference):
-        for op, p in zip(ops, params):
+        for j, (op, p) in enumerate(zip(ops, params)):
             if isinstance(op, Op):
-                cur = op.apply_batch_tensor(cur, p)
+                with staged_params(staged.get(j)):
+                    cur = op.apply_batch_tensor(cur, p)
             else:
                 cur = op.apply_batch(cur, p)
     return cur

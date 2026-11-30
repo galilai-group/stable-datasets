@@ -273,7 +273,7 @@ class RandomGain(Op):
         gains = params["gain"]
         if not np.any(gains != 1.0):
             return y
-        gt = _broadcast_batch_param(gains, y.ndim, device=y.device, dtype=y.dtype)
+        gt = _broadcast_batch_param(gains, y.ndim, device=y.device, dtype=y.dtype, name="gain")
         return y * gt
 
     def signature(self) -> tuple:
@@ -327,7 +327,7 @@ class PolarityInvert(Op):
             return xs
         if np.all(inv):
             return -xs
-        mask = _broadcast_batch_param(inv, xs.ndim, device=xs.device, dtype=torch.bool)
+        mask = _broadcast_batch_param(inv, xs.ndim, device=xs.device, dtype=torch.bool, name="invert")
         return torch.where(mask, -xs, xs)
 
     def signature(self) -> tuple:

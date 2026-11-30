@@ -23,7 +23,13 @@ from stable_datasets.codecs import RestartJpeg
 from stable_datasets.fast import registry
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Records, engine, stages
 from stable_datasets.loading._batches import make_control, write_control
-from stable_datasets.loading.stages import StagedBatch, check_worker_stage_cpu, prefetch_cuda, split_cpu_prefix
+from stable_datasets.loading.stages import (
+    StagedBatch,
+    check_worker_stage_cpu,
+    prefetch_cuda,
+    split_cpu_prefix,
+    unpack_staged,
+)
 from stable_datasets.schema import Features, Image, Value
 from stable_datasets.sources import LocalSource
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
@@ -638,7 +644,7 @@ def test_codec_loader_bytes_stage_ships_compressed_buffers_and_matches_cpu(tmp_p
 
     dl = loader._build_data_loader()
     write_control(loader._ctrl, 0, 0, 2)
-    staged = list(dl)
+    staged = [unpack_staged(s) for s in dl]
     _stop(dl)
     assert [s.kind for s in staged] == ["codec", "codec"]
     assert staged[0].buf.dtype == torch.uint8 and staged[0].buf.is_contiguous()

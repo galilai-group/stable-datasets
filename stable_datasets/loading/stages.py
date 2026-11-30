@@ -77,23 +77,29 @@ def check_prefix_cuda_free(prefix: tuple[Node, ...], workers: int) -> None:
                 )
 
 
+def _map_leaves(obj: Any, is_leaf: Callable[[Any], bool], fn: Callable[[Any], Any]) -> Any:
+    if is_leaf(obj):
+        return fn(obj)
+    if isinstance(obj, _Slot):
+        return obj
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return dataclasses.replace(
+            obj, **{f.name: _map_leaves(getattr(obj, f.name), is_leaf, fn) for f in dataclasses.fields(obj)}
+        )
+    if isinstance(obj, Mapping):
+        return {k: _map_leaves(v, is_leaf, fn) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_map_leaves(v, is_leaf, fn) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_map_leaves(v, is_leaf, fn) for v in obj)
+    return obj
+
+
 def map_tensors(obj: Any, fn: Callable[[Any], Any]) -> Any:
     """Apply ``fn`` to every ``torch.Tensor`` leaf of nested dicts / lists / tuples / dataclasses; others pass through."""
     import torch
 
-    if isinstance(obj, torch.Tensor):
-        return fn(obj)
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return dataclasses.replace(
-            obj, **{f.name: map_tensors(getattr(obj, f.name), fn) for f in dataclasses.fields(obj)}
-        )
-    if isinstance(obj, Mapping):
-        return {k: map_tensors(v, fn) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [map_tensors(v, fn) for v in obj]
-    if isinstance(obj, tuple):
-        return tuple(map_tensors(v, fn) for v in obj)
-    return obj
+    return _map_leaves(obj, lambda x: isinstance(x, torch.Tensor), fn)
 
 
 def to_device(obj: Any, device: Any) -> Any:
@@ -166,6 +172,108 @@ class StagedBatch:
         for name in ("batch", "src", "extras", "buf", "piece_start", "canvas", "views"):
             setattr(self, name, map_tensors(getattr(self, name), _pin))
         return self
+
+
+# --------------------------------------------------------------------------------------------------------------
+# One shared-memory handoff per batch
+# --------------------------------------------------------------------------------------------------------------
+COALESCE_BYTES = 1 << 20
+_ALIGN = 16
+
+
+@dataclass(frozen=True)
+class _Slot:
+    """Where a small tensor sits in a :class:`PackedStaged` buffer."""
+
+    offset: int
+    dtype: Any
+    shape: tuple[int, ...]
+
+
+@dataclass
+class PackedStaged:
+    """A :class:`StagedBatch` whose small tensors travel as ONE shared-memory buffer.
+
+    PyTorch hands every tensor of a worker's batch to the main process through its own shared-memory file descriptor,
+    and the receiver fetches each descriptor with a socket round trip to a thread of the sending worker (connect,
+    authenticate, ``SCM_RIGHTS``) that has to win the worker's GIL. That costs about half a millisecond per tensor, in
+    the one thread (the DataLoader pin-memory thread) that serves every worker, so a batch of a few dozen small tensors
+    (per-table-group decode offsets, packed view parameters, ...) stalled the main process for 13 ms no matter how many
+    workers or prefetched batches there were. A packed batch has one small-tensor buffer plus its few large tensors,
+    so the handoff costs the same for any number of small tensors.
+
+    ``staged`` holds :class:`_Slot` markers where the small tensors were; :meth:`unpack` puts back views of ``buf``.
+    """
+
+    staged: StagedBatch
+    buf: Any
+
+    def unpack(self) -> StagedBatch:
+        import torch
+
+        buf = self.buf
+
+        def _view(slot: _Slot) -> Any:
+            n = _numel(slot.shape) * torch.empty((), dtype=slot.dtype).element_size()
+            return buf[slot.offset : slot.offset + n].view(slot.dtype).view(slot.shape)
+
+        return _map_leaves(self.staged, lambda x: isinstance(x, _Slot), _view)
+
+    def pin_memory(self) -> StagedBatch:
+        """Hook called by the ``DataLoader`` pin-memory thread: pin the one buffer, then hand over the unpacked batch."""
+        self.staged.pin_memory()
+        if not self.buf.is_pinned():
+            self.buf = self.buf.pin_memory()
+        return self.unpack()
+
+
+def _numel(shape: tuple[int, ...]) -> int:
+    n = 1
+    for d in shape:
+        n *= d
+    return n
+
+
+def pack_staged(staged: StagedBatch, *, threshold: int = COALESCE_BYTES) -> StagedBatch | PackedStaged:
+    """``staged`` with every CPU tensor under ``threshold`` bytes moved into one buffer (see :class:`PackedStaged`).
+
+    Only worth doing for a batch that crosses a process boundary, so a worker calls it and the main process (or a
+    ``workers=0`` loader) never does. Larger tensors stay separate: they would cost a copy into the buffer."""
+    import torch
+
+    chunks: list[tuple[int, Any]] = []
+    end = 0
+
+    def _slot(t: Any) -> Any:
+        nonlocal end
+        if (
+            t.is_cuda
+            or t.requires_grad
+            or not t.numel()
+            or t.numel() * t.element_size() >= threshold
+            or t.layout != torch.strided
+        ):
+            return t
+        t = t.contiguous()
+        end = -(-end // _ALIGN) * _ALIGN
+        slot = _Slot(end, t.dtype, tuple(t.shape))
+        chunks.append((end, t))
+        end += t.numel() * t.element_size()
+        return slot
+
+    skeleton = map_tensors(staged, _slot)
+    if not chunks:
+        return staged
+    buf = torch.zeros(-(-end // _ALIGN) * _ALIGN, dtype=torch.uint8)
+    for off, t in chunks:
+        if t.numel():
+            buf[off : off + t.numel() * t.element_size()] = t.reshape(-1).view(torch.uint8)
+    return PackedStaged(skeleton, buf)
+
+
+def unpack_staged(batch: Any) -> Any:
+    """``batch`` as a :class:`StagedBatch` (a no-op unless it is still a :class:`PackedStaged`)."""
+    return batch.unpack() if isinstance(batch, PackedStaged) else batch
 
 
 class _TorchCuda:

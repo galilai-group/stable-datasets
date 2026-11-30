@@ -20,6 +20,16 @@
     main process makes one host-to-device copy per batch instead of about 9 per view and no per-view numpy extraction
     (`StagedBatch.views`); `Normalize` and `GaussianBlur` keep their device constants instead of copying them on every
     call
+  - worker-to-main handoff: a CPU worker now ships all small tensors of a staged batch (per-table-group decode offsets,
+    the packed view buffer, ...) as ONE shared-memory buffer (`pack_staged` / `PackedStaged`) next to its few large
+    ones. PyTorch fetches every tensor's shared-memory descriptor with its own socket round trip to a thread of the
+    sending worker, about half a millisecond each in the single pin-memory thread, so a 21-tensor batch stalled the main
+    process ~13 ms per batch regardless of workers or `prefetch`; now it is 2 tensors (`profiling/handoff_microbench.py`)
+  - trailing ops after a Site-2 view (`ColorJitter`, `Grayscale`, `Solarize`, `GaussianBlur`, `Flip`, `Normalize`, ...)
+    no longer upload their drawn arrays one `torch.as_tensor` at a time: the worker packs them into the same
+    `PackedViews` buffer (`Op.device_arrays`, derived arrays such as the blur's active-sample index included), the main
+    process copies it once and ops read device slices through `device_param`. A CUDA chain without a worker pack
+    stages them in one copy (`stage_trailing`); whole-batch audio / series / text ops do the same per op (`apply_staged`)
   - `PlanLoader(batches=N)` with `N` past the end of an epoch stops at the epoch end instead of yielding empty batches
   - `Audio` columns run the fused Site-2 views (CPU and CUDA stream) like `Series` waveforms, with
     `<col>_sample_rate` kept when the chain stays a waveform; `FreqMask` binds to `Series` waveform columns

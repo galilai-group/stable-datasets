@@ -11,16 +11,16 @@ of the main process and lets the pin-memory thread pin the buffer, making the co
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
 
 _ALIGN = 16
-_ITEMSIZE = {"int32": 4, "float32": 4, "uint8": 1}
+TRAILING_PREFIX = "t"
 
-# Device array name -> dtype the kernels read it as.
+# Device array name -> dtype the kernels read it as. Trailing-op arrays (``"t{j}:{name}"``) keep their own dtype.
 _DTYPES: dict[str, str] = {
     "sample_idx": "int32",
     "ly0": "int32",
@@ -39,10 +39,17 @@ _DTYPES: dict[str, str] = {
 
 @dataclass(frozen=True)
 class ViewLaunch:
-    """One branch's launch inputs: ``meta`` (host scalars and flags) and ``fields`` (device arrays by name)."""
+    """One branch's launch inputs: ``meta`` (host scalars and flags), ``fields`` (device arrays by name) and ``trailing``
+    (device arrays of trailing op ``j`` by parameter name, see :func:`trailing_key`)."""
 
     meta: dict[str, Any]
     fields: dict[str, Any]
+    trailing: dict[int, dict[str, Any]] = field(default_factory=dict)
+
+
+def trailing_key(j: int, name: str) -> str:
+    """Key of trailing op ``j``'s array ``name`` among a branch's packed arrays."""
+    return f"{TRAILING_PREFIX}{j}:{name}"
 
 
 def launch_meta(info: dict[str, Any], vh: np.ndarray, vw: np.ndarray) -> dict[str, Any]:
@@ -123,13 +130,21 @@ class PackedViews:
         """Branch ``i``'s inputs: its scalars and a free view of ``buf`` for each array."""
         import torch
 
-        typed = {"int32": self.buf.view(torch.int32), "float32": self.buf.view(torch.float32), "uint8": self.buf}
-        fields = {}
+        typed: dict[str, Any] = {}
+        fields: dict[str, Any] = {}
+        trailing: dict[int, dict[str, Any]] = {}
         for name, (off, dtype, shape) in self.layouts[i].items():
-            size = _ITEMSIZE[dtype]
+            if dtype not in typed:
+                typed[dtype] = self.buf.view(getattr(torch, dtype))
+            size = np.dtype(dtype).itemsize
             flat = typed[dtype][off // size : off // size + _count(shape)]
-            fields[name] = flat if len(shape) == 1 else flat.view(shape)
-        return ViewLaunch(self.metas[i], fields)
+            view = flat if len(shape) == 1 else flat.view(shape)
+            if ":" in name:
+                j, _, arr = name[len(TRAILING_PREFIX) :].partition(":")
+                trailing.setdefault(int(j), {})[arr] = view
+            else:
+                fields[name] = view
+        return ViewLaunch(self.metas[i], fields, trailing)
 
 
 def _count(shape: tuple[int, ...]) -> int:
@@ -149,7 +164,8 @@ def pack_launches(parts: list[tuple[dict[str, Any], dict[str, np.ndarray]]]) -> 
     for _, arrays in parts:
         layout = {}
         for name, a in arrays.items():
-            dtype = _DTYPES[name]
+            a = np.asarray(a)
+            dtype = _DTYPES.get(name) or a.dtype.name
             a = np.ascontiguousarray(a, dtype=dtype)
             off = -(-off // _ALIGN) * _ALIGN
             layout[name] = (off, dtype, tuple(a.shape))

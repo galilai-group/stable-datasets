@@ -50,6 +50,7 @@ from .stages import (
     prefetch_cuda,
     split_cpu_prefix,
     to_device,
+    unpack_staged,
 )
 
 
@@ -1647,6 +1648,7 @@ class PlanLoader:
         )
 
     def _finish_staged(self, staged: StagedBatch, device: Any) -> Any:
+        staged = unpack_staged(staged)
         if staged.kind == "codec":
             assert self.planner is not None
             batch = decode_batch_bytes(

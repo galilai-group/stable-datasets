@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from ..regions import Regions
-from .base import Op, _is_torch_tensor, _sizes
+from .base import Op, _is_torch_tensor, _sizes, device_param
 
 
 @dataclass(frozen=True)
@@ -247,7 +247,7 @@ class PatchMask(Op):
         c = xs.shape[-3]
         patches = xs.reshape(b, *lead_mid, c, gh, ph, gw, pw).movedim((-4, -2), (-5, -4))
         patches = patches.reshape(b, *lead_mid, gh * gw, c * ph * pw)
-        idx = torch.as_tensor(params["patch_idx"], dtype=torch.long, device=xs.device)  # (B, S)
+        idx = device_param("patch_idx", params["patch_idx"], dtype=torch.long, device=xs.device)  # (B, S)
         s = idx.shape[1]
         view_shape = (b, *([1] * len(lead_mid)), s, 1)
         gather_idx = idx.view(*view_shape).expand(b, *lead_mid, s, c * ph * pw)

@@ -505,7 +505,7 @@ class Flip(Op):
             return xs
         if np.all(flips):
             return xs.flip(self.axis)
-        mask = _broadcast_batch_param(flips, xs.ndim, device=xs.device, dtype=torch.bool)
+        mask = _broadcast_batch_param(flips, xs.ndim, device=xs.device, dtype=torch.bool, name="flip")
         return torch.where(mask, xs.flip(self.axis), xs)
 
     def signature(self) -> tuple:

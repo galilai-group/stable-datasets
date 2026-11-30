@@ -8,10 +8,10 @@ from typing import Any
 import numpy as np
 import torch
 
-from ..trailing import run_trailing_ops
+from ..trailing import apply_staged, run_trailing_ops, trailing_arrays
 from . import kernels
 from .kernels import PATCH, Views, view_frames, view_patches
-from .launch import ViewLaunch, launch_arrays, launch_meta, pack_launches
+from .launch import ViewLaunch, launch_arrays, launch_meta, pack_launches, trailing_key
 from .plan import BranchViewPlan
 
 
@@ -239,12 +239,24 @@ def canvas_branch_supported(channels: np.ndarray, plan: BranchViewPlan) -> bool:
     return not (ch != 3 and plan.norm_idx is not None and len(plan.ops[plan.norm_idx].mean) != 1)
 
 
+def branch_trailing_arrays(plan: BranchViewPlan, branch_params: Any) -> dict[str, np.ndarray]:
+    """The device arrays of a branch's trailing ops, keyed for packing next to its launch arrays."""
+    ops = tuple(plan.ops[ti] for ti in plan.trailing_indices)
+    if not ops:
+        return {}
+    p_list = [branch_params] if plan.is_single_op else branch_params
+    named = trailing_arrays(ops, [p_list[ti] for ti in plan.trailing_indices])
+    return {trailing_key(j, name): a for j, arrays in named.items() for name, a in arrays.items()}
+
+
 def make_view_launch_parts(plan: BranchViewPlan, branch_params: Any, geometry: Any, base_boxes: np.ndarray | None):
-    """``(meta, arrays)`` of one branch's fused launch (see :mod:`.launch`) from its drawn params and canvas geometry."""
+    """``(meta, arrays)`` of one branch's fused launch (see :mod:`.launch`) from its drawn params and canvas geometry.
+
+    ``arrays`` also carries the branch's trailing-op parameters, so one copy stages the whole branch."""
     ly0, lx0, vh, vw, origins = canvas_geometry(geometry, base_boxes)
     info = extract_branch_arrays(plan, branch_params, origins)
     meta = launch_meta(info, vh, vw)
-    return meta, launch_arrays(info, meta, ly0, lx0, vh, vw)
+    return meta, {**launch_arrays(info, meta, ly0, lx0, vh, vw), **branch_trailing_arrays(plan, branch_params)}
 
 
 def _unpack_source_for_canvas(source: Any, base_boxes: np.ndarray | None = None, *, geometry: bool = True):
@@ -289,10 +301,12 @@ def _unpack_source_for_canvas(source: Any, base_boxes: np.ndarray | None = None,
     raise ValueError(f"Unsupported input shape {tuple(t.shape)} for Site-2 view kernel")
 
 
-def _pack_single_launch(info: dict[str, Any], ly0, lx0, vh, vw, src_t: torch.Tensor) -> ViewLaunch:
-    """One branch's launch inputs packed and copied to ``src_t``'s device in a single transfer."""
+def _pack_single_launch(
+    info: dict[str, Any], ly0, lx0, vh, vw, src_t: torch.Tensor, trailing: dict[str, np.ndarray] | None = None
+) -> ViewLaunch:
+    """One branch's launch inputs (and its trailing ops' parameters) packed and copied to ``src_t``'s device at once."""
     meta = launch_meta(info, vh, vw)
-    packed = pack_launches([(meta, launch_arrays(info, meta, ly0, lx0, vh, vw))])
+    packed = pack_launches([(meta, {**launch_arrays(info, meta, ly0, lx0, vh, vw), **(trailing or {})})])
     return packed.to(src_t.device).launch(0)
 
 
@@ -801,7 +815,11 @@ def _execute_single_stream_branch(
 
     if _can_use_triton_canvas(src_t, channels_ok=(ch == 3)):
         if launch is None:
-            launch = _pack_single_launch(extract_branch_arrays(plan, branch_params, origins), ly0, lx0, vh, vw, src_t)
+            launch = _pack_single_launch(
+                extract_branch_arrays(plan, branch_params, origins),
+                ly0, lx0, vh, vw, src_t,
+                branch_trailing_arrays(plan, branch_params),
+            )  # fmt: skip
         out = _launch_canvas_triton(src_t, frames_t, ch_last, launch, sparse=sparse)
     else:
         info = extract_branch_arrays(plan, branch_params, origins)
@@ -822,6 +840,7 @@ def _execute_single_stream_branch(
             [p_list[ti] for ti in plan.trailing_indices],
             out,
             reference=reference,
+            staged=None if launch is None else launch.trailing,
         )
     return out
 
@@ -1077,7 +1096,7 @@ def fast_img2d_paired_spatial(
             for k_idx, (src, tgt) in enumerate(zip(op.sources, op.targets)):
                 interp = op.interpolation_for(src, k_idx)
                 val = get_path(out, src)
-                out = set_path(out, tgt, op.apply_batch_tensor(val, p, key=src, interpolation=interp))
+                out = set_path(out, tgt, apply_staged(op, val, p, key=src, interpolation=interp))
 
     # Execute trailing single-field photometric / blur / normalize ops cleanly (e.g. ColorJitter + GaussianBlur + Normalize on image only)
     for pi in plan.paired_post_indices:

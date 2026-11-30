@@ -36,6 +36,7 @@ from ..transforms.timeseries import (
     _stateless_uniform,
 )
 from ._compile import maybe_compile
+from .trailing import apply_staged
 
 
 def _batch_crop1d_kernel(xs, starts_t, length: int, batch_t_ax: int, pad_mode: str, pad_value: float | int):
@@ -255,7 +256,7 @@ def _run_op_tensor_fast(
         starts, widths = op._resolve_spans(p["u_width"], p["u_start"], xs.shape[batch_t_ax])
         return _apply_band_mask(xs, starts, widths, p["apply"], batch_t_ax, op.mask_value)
 
-    return op.apply_batch_tensor(xs, p, key=key)
+    return apply_staged(op, xs, p, key=key)
 
 
 def window_norm_aug(
