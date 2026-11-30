@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from .base import Units, grid_cover, ragged_unit_ranges
+from .base import Units, cover_grid_or_regions, grid_cover, ragged_unit_ranges
 
 
 COMPRESSIONS = ("zstd", "zlib", "none")
@@ -82,9 +82,9 @@ class Chunks:
         return np.asarray(meta["shape"], np.int64)[np.asarray(record, np.int64)]
 
     def cover(self, meta, record, boxes) -> Units:
-        """Chunks of each record a box (starts then stops) overlaps."""
+        """Chunks of each record a box (starts then stops) or multi-box ``Regions`` overlaps."""
         record = np.asarray(record, np.int64)
-        return grid_cover(np.asarray(meta["shape"])[record], np.asarray(meta["chunk"])[record], boxes)
+        return cover_grid_or_regions(np.asarray(meta["shape"])[record], np.asarray(meta["chunk"])[record], boxes)
 
     @staticmethod
     def header_size(meta, record) -> np.ndarray:
@@ -99,10 +99,10 @@ class Chunks:
     @staticmethod
     def decode_units(header, pieces, ids, meta_row, box) -> np.ndarray:
         """``box`` of a record from the compressed chunks ``ids`` (bytes each, in the order of ids)."""
-        return Chunks.decode_region(dict(zip((int(i) for i in ids), pieces)), meta_row, box)
+        return Chunks.decode_region(dict(zip((int(i) for i in ids), pieces)), meta_row, box, allow_missing=True)
 
     @staticmethod
-    def decode_region(chunks: Mapping[int, bytes], meta: Mapping, box) -> np.ndarray:
+    def decode_region(chunks: Mapping[int, bytes], meta: Mapping, box, *, allow_missing: bool = False) -> np.ndarray:
         """The region ``box`` (starts then stops) of the array, from the chunks it covers (chunk id -> bytes)."""
         shape, chunk = np.asarray(meta["shape"], np.int64), np.asarray(meta["chunk"], np.int64)
         ndim, dtype = len(shape), np.dtype(meta["dtype"])
@@ -117,6 +117,8 @@ class Chunks:
         for cid in units.ids:
             c = every[cid]
             if cid not in chunks:
+                if allow_missing:
+                    continue
                 raise KeyError(f"chunk {cid} of the region is missing")
             data = np.frombuffer(decompress(chunks[cid]), dtype).reshape(tuple(c[ndim:] - c[:ndim]))
             a, b = np.maximum(c[:ndim], lo), np.minimum(c[ndim:], hi)

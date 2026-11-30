@@ -23,8 +23,11 @@ from .combinators import (
     MultiView,
     RandomApply,
     RandomChoice,
+    _batch_size_of,
     _coerce_op,
     _extract_params_tree,
+    _is_batched_tensor_mapping,
+    _shapes_from_batch,
     _shapes_from_sample,
     _stack_batch_outputs,
 )
@@ -270,6 +273,108 @@ def _run_steps(
                     slots[p_slot] = local_slots[l_slot]
 
 
+def _run_steps_batch(
+    steps: tuple[Any, ...],
+    slots: list[Any],
+    params: Any,
+    batch_size: int,
+    *,
+    is_compose: bool = True,
+) -> None:
+    """Vectorized batch hot loop: runs compiled steps on batched CPU/GPU tensors using integer slots only."""
+    param_iter = params if is_compose else (params,)
+
+    for step, p in zip(steps, param_iter):
+        if isinstance(step, _OpStep):
+            op = step.op
+            first_val = None
+            in_slots = step.in_slots
+            out_slots = step.out_slots
+            interps = step.interp_modes
+            for k in range(len(in_slots)):
+                s_idx = in_slots[k]
+                t_idx = out_slots[k]
+                val = slots[s_idx]
+                res = op.apply_batch_tensor(val, p, interpolation=interps[k])
+                if first_val is None:
+                    first_val = val
+                slots[t_idx] = res
+            if step.extra_out_slots:
+                extras = op.extra_outputs_batch(p, first_val)
+                for ek_idx in range(len(step.extra_out_slots)):
+                    slots[step.extra_out_slots[ek_idx]] = extras[ek_idx]
+
+        elif isinstance(step, _RandomApplyStep):
+            mask = p["apply"]
+            if not np.any(mask):
+                continue
+            if np.all(mask):
+                _run_steps_batch(step.inner_steps, slots, p["inner"], batch_size, is_compose=step.inner_is_compose)
+                continue
+            cand = list(slots)
+            _run_steps_batch(step.inner_steps, cand, p["inner"], batch_size, is_compose=step.inner_is_compose)
+            import torch
+
+            for idx in range(len(slots)):
+                new_v, old_v = cand[idx], slots[idx]
+                if new_v is old_v:
+                    continue
+                if isinstance(new_v, torch.Tensor) and isinstance(old_v, torch.Tensor) and new_v.shape == old_v.shape:
+                    m_t = torch.as_tensor(mask, device=new_v.device, dtype=torch.bool).view(
+                        batch_size, *([1] * (new_v.ndim - 1))
+                    )
+                    old_cast = old_v.to(dtype=new_v.dtype) if old_v.dtype != new_v.dtype else old_v
+                    slots[idx] = torch.where(m_t, new_v, old_cast)
+                else:
+                    slots[idx] = new_v
+
+        elif isinstance(step, _RandomChoiceStep):
+            choice = p["choice"]
+            cands = []
+            for k in range(len(step.branch_steps)):
+                c_slots = list(slots)
+                _run_steps_batch(
+                    step.branch_steps[k],
+                    c_slots,
+                    p["inner"][k],
+                    batch_size,
+                    is_compose=step.branch_is_compose[k],
+                )
+                cands.append(c_slots)
+            import torch
+
+            for idx in range(len(slots)):
+                if all(c[idx] is slots[idx] for c in cands):
+                    continue
+                vals = [c[idx] for c in cands]
+                first = vals[0]
+                if isinstance(first, torch.Tensor) and all(
+                    isinstance(v, torch.Tensor) and v.shape == first.shape for v in vals
+                ):
+                    res = first.clone()
+                    for k, v in enumerate(vals):
+                        sel = choice == k
+                        if np.any(sel):
+                            m_t = torch.as_tensor(sel, device=res.device, dtype=torch.bool).view(
+                                batch_size, *([1] * (res.ndim - 1))
+                            )
+                            res = torch.where(m_t, v.to(dtype=res.dtype), res)
+                    slots[idx] = res
+                else:
+                    slots[idx] = _stack_batch_outputs([vals[int(choice[i])][i] for i in range(batch_size)])
+
+        elif isinstance(step, _MultiViewStep):
+            branch_params = p["branches"]
+            for b_idx in range(len(step.branches)):
+                bp = step.branches[b_idx]
+                local_slots: list[Any] = [None] * bp.num_local_slots
+                for p_slot, l_slot in bp.in_copies:
+                    local_slots[l_slot] = slots[p_slot]
+                _run_steps_batch(bp.steps, local_slots, branch_params[b_idx], batch_size, is_compose=True)
+                for l_slot, p_slot in bp.out_copies:
+                    slots[p_slot] = local_slots[l_slot]
+
+
 @dataclass(frozen=True)
 class CompiledPipeline:
     """Slot-compiled transform pipeline with zero dict lookups in ``run_slots()``."""
@@ -292,12 +397,28 @@ class CompiledPipeline:
         return self.slot_names.index(key)
 
     def draw(self, rng: np.random.Generator, shapes: Any) -> Any:
+        if isinstance(self.transform, Op) and isinstance(shapes, Mapping):
+            arr = (
+                shapes[self.transform.sources[0]]
+                if self.transform.sources[0] in shapes
+                else next(iter(shapes.values()))
+            )
+            p = self.transform.draw(rng, arr)
+            if isinstance(p, dict) and "_in" not in p:
+                p["_in"] = arr
+            return p
         return self.transform.draw(rng, shapes)
 
     def regions(self, params: Any, *, source: str | None = None):
         if isinstance(self.transform, (Compose, MultiView)):
             return self.transform.regions(params, source=source)
-        return self.transform.regions(params, None, params["_in"])
+        if isinstance(self.transform, (RandomApply, RandomChoice)):
+            return self.transform.regions(params, None, params["_in"])
+        from .regions import Regions
+
+        in_s = params["_in"]
+        out_s = np.asarray(self.transform.out_shape(params, in_s), dtype=np.int64)
+        return self.transform.regions(params, Regions.full(out_s), in_s)
 
     def ingest(self, sample: Mapping[str, Any]) -> list[Any]:
         """Boundary step: copy input fields from a plain dict into a flat slot list."""
@@ -371,17 +492,27 @@ class CompiledPipeline:
     def execute_batch(
         self,
         xs: Mapping[str, Any] | Sequence[Mapping[str, Any]],
-        params: Any,
+        params: Any = None,
         origins: Any = None,
         *,
+        rng: np.random.Generator | None = None,
         record_params: bool | None = None,
     ) -> dict[str, Any]:
         """Execute a batch (sequence of sample dicts or dict of batched tensors) through compiled slots."""
         if isinstance(xs, Mapping):
-            n = len(next(iter(xs.values())))
+            n = _batch_size_of(xs)
+            if params is None:
+                rng = np.random.default_rng() if rng is None else rng
+                shapes = _shapes_from_batch(self.transform, xs)
+                params = self.draw(rng, shapes)
             samples = [{k: v[i] for k, v in xs.items()} for i in range(n)]
         else:
             samples = list(xs)
+            if params is None:
+                rng = np.random.default_rng() if rng is None else rng
+                per_shapes = [_shapes_from_sample(self.transform, s) for s in samples]
+                shapes = {k: np.concatenate([ps[k] for ps in per_shapes], axis=0) for k in per_shapes[0]}
+                params = self.draw(rng, shapes)
         items = [
             self.execute_sample(
                 samples[i],
@@ -394,6 +525,60 @@ class CompiledPipeline:
         ]
         return _stack_batch_outputs(items)
 
+    def apply_batch(
+        self,
+        batch: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        params: Any = None,
+        origins: Any = None,
+        *,
+        rng: np.random.Generator | None = None,
+        record_params: bool | None = None,
+    ) -> dict[str, Any]:
+        """Apply this compiled pipeline directly to a pre-loaded CPU or GPU tensor batch dict (no disk decode).
+
+        Runs vectorized PyTorch ops through integer slots on the batch's current device, preserving any extra
+        passthrough keys (e.g. ``reward``, ``label``, ``done``) that are not consumed by the pipeline.
+        """
+        if (
+            not isinstance(batch, Mapping)
+            or origins is not None
+            or not _is_batched_tensor_mapping(batch, self.transform.sources)
+        ):
+            return self.execute_batch(batch, params, origins=origins, rng=rng, record_params=record_params)
+
+        n = _batch_size_of(batch)
+        if params is None:
+            rng = np.random.default_rng() if rng is None else rng
+            shapes = _shapes_from_batch(self.transform, batch)
+            params = self.draw(rng, shapes)
+
+        slots = self.ingest(batch)
+        _run_steps_batch(self.steps, slots, params, n, is_compose=self.root_is_compose)
+
+        rec = self.record_params if record_params is None else bool(record_params)
+        if rec:
+            p_rec = [_extract_params_tree(self.transform, params, i) for i in range(n)]
+            if isinstance(self.transform, Op):
+                p_rec = [[p] for p in p_rec]
+        else:
+            p_rec = None
+        out = self.materialize(slots, params_record=p_rec)
+
+        # Preserve extra passthrough keys not bound at compile time (unless MultiView drops unused keys).
+        keep_unused = getattr(self.transform, "keep_unused", True)
+        if keep_unused:
+            consumed_roots = {s.split(".", 1)[0] for s in self.transform.sources}
+            is_mv = isinstance(self.transform, MultiView) or (
+                isinstance(self.transform, Compose) and any(isinstance(sub, MultiView) for sub in self.transform.ops)
+            )
+            for k, v in batch.items():
+                if k in out or k == "_params":
+                    continue
+                if is_mv and k in consumed_roots:
+                    continue
+                out[k] = v
+        return out
+
     def __call__(
         self,
         sample: Mapping[str, Any],
@@ -403,9 +588,7 @@ class CompiledPipeline:
     ) -> dict[str, Any]:
         rng = np.random.default_rng() if rng is None else rng
         shapes = _shapes_from_sample(self.transform, sample)
-        params = self.transform.draw(rng, shapes)
-        if isinstance(params, dict) and "_in" not in params:
-            params["_in"] = next(iter(shapes.values()))
+        params = self.draw(rng, shapes)
         return self.execute_sample(sample, params, 0, record_params=record_params)
 
     def explain(self, *, input_shape: Sequence[int] | None = None, emit_warnings: bool = True):

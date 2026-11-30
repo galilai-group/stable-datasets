@@ -93,9 +93,15 @@ def test_apply_declares_the_storage_in_the_features():
 
 
 def test_loader_needs_a_layout_with_one():
+    from stable_datasets.loading import PlanLoader
+
     ds = StableDataset.from_dict({"x": [1.0], "y": [0]}, ROWS)
-    with pytest.raises(NotImplementedError, match="RowStorage has no batch loader"):
-        ds.loader(4)
+    loader = ds.loader(4)
+    assert isinstance(loader, PlanLoader)
+
+    ds_custom = ds._shallow_copy(storage=JsonRows())
+    with pytest.raises(NotImplementedError, match="JsonRows has no batch loader"):
+        ds_custom.loader(4)
 
 
 def test_register_layout_rejects_a_second_class_for_one_name():

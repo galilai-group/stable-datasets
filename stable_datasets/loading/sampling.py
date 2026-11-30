@@ -7,6 +7,7 @@ with no boxes samples whole records.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -116,3 +117,231 @@ def clip_windows(lengths, frames: int, stride: int = 1) -> SamplingIndex:
     first = np.repeat(np.cumsum(starts) - starts, starts)
     start = np.arange(int(starts.sum())) - first
     return SamplingIndex(record, box=np.stack([start, start + span], 1))
+
+
+def _resolve_distributed(rank: int | None, world_size: int | None) -> tuple[int, int]:
+    """Resolve ``(rank, world_size)``, falling back to ``torch.distributed`` when initialized, else ``(0, 1)``."""
+    if rank is not None and world_size is not None:
+        r, w = int(rank), int(world_size)
+    else:
+        r_det, w_det = 0, 1
+        try:
+            import torch.distributed as dist
+
+            if dist.is_available() and dist.is_initialized():
+                r_det = int(dist.get_rank())
+                w_det = int(dist.get_world_size())
+        except Exception:
+            pass
+        r = r_det if rank is None else int(rank)
+        w = w_det if world_size is None else int(world_size)
+    if w <= 0:
+        raise ValueError(f"world_size must be positive, got {w}")
+    if not (0 <= r < w):
+        raise ValueError(f"rank must be in [0, {w}), got {r}")
+    return r, w
+
+
+class EpochSampler(Sampler):
+    """Finite without-replacement sampler keyed by ``(seed, epoch)`` with exact DDP sharding.
+
+    Across all ``world_size`` ranks:
+    - With ``drop_last=False`` (default), rank ``r`` receives ``perm[r::world_size]`` so the disjoint union across
+      all ranks covers every index ``0 .. N - 1`` **exactly once per epoch** (no duplicates, no omissions).
+    - With ``drop_last=True``, ``perm`` is truncated to ``(N // world_size) * world_size`` before sharding so every
+      rank has identical shard length ``N // world_size``.
+    """
+
+    def __init__(
+        self,
+        num_samples: int | None = None,
+        *,
+        shuffle: bool = True,
+        seed: int = 0,
+        epoch: int = 0,
+        rank: int | None = None,
+        world_size: int | None = None,
+        drop_last: bool = False,
+    ):
+        if num_samples is not None and num_samples < 0:
+            raise ValueError(f"num_samples must be >= 0, got {num_samples}")
+        self._num_samples = None if num_samples is None else int(num_samples)
+        self.shuffle = bool(shuffle)
+        self.seed = int(seed)
+        self.epoch = int(epoch)
+        self._rank_arg = rank
+        self._world_size_arg = world_size
+        self.rank, self.world_size = _resolve_distributed(rank, world_size)
+        self.drop_last = bool(drop_last)
+        # Single-slot cache: (n, epoch) -> np.ndarray of this rank's row indices (keeps memory flat across epochs).
+        self._cache_key: tuple[int, int] | None = None
+        self._cache_rows: np.ndarray | None = None
+
+    def set_epoch(self, epoch: int) -> None:
+        """Advance or set the epoch, deterministically changing the shuffle order without retaining past epochs."""
+        new_epoch = int(epoch)
+        if new_epoch != self.epoch:
+            self.epoch = new_epoch
+            self._cache_key = None
+            self._cache_rows = None
+
+    def shard_size(self, n: int) -> int:
+        """Number of samples assigned to this rank for a dataset/index of length ``n``."""
+        if n <= 0:
+            return 0
+        if self.drop_last:
+            return n // self.world_size
+        return (n - self.rank + self.world_size - 1) // self.world_size if self.rank < n else 0
+
+    def num_batches(self, n: int, batch_size: int, *, drop_last: bool | None = None) -> int:
+        """Number of batches this rank yields for an index of length ``n``."""
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
+        dl = self.drop_last if drop_last is None else bool(drop_last)
+        # When drop_last=True, align shard length across ranks to a multiple of batch_size so DDP stays in lockstep.
+        if dl:
+            per_rank = n // self.world_size
+            return per_rank // batch_size
+        s = self.shard_size(n)
+        return math.ceil(s / batch_size) if s > 0 else 0
+
+    def epoch_rows(self, n: int) -> np.ndarray:
+        """This rank's exact row order for the current ``(seed, epoch)``."""
+        key = (int(n), self.epoch)
+        if self._cache_key == key and self._cache_rows is not None:
+            return self._cache_rows
+        if n <= 0:
+            rows = np.empty(0, dtype=np.int64)
+        else:
+            if self.shuffle:
+                rng = np.random.default_rng(np.random.SeedSequence([self.seed, self.epoch]))
+                perm = rng.permutation(n).astype(np.int64, copy=False)
+            else:
+                perm = np.arange(n, dtype=np.int64)
+            if self.drop_last:
+                usable = (n // self.world_size) * self.world_size
+                perm = perm[:usable]
+            rows = np.ascontiguousarray(perm[self.rank :: self.world_size], dtype=np.int64)
+        self._cache_key = key
+        self._cache_rows = rows
+        return rows
+
+    def batch_rows(self, n: int, batch_size: int, batch_index: int, *, drop_last: bool | None = None) -> np.ndarray:
+        """Exact row indices for batch ``batch_index`` on this rank."""
+        rows = self.epoch_rows(n)
+        start = batch_index * batch_size
+        stop = min(start + batch_size, len(rows))
+        dl = self.drop_last if drop_last is None else bool(drop_last)
+        if dl and (stop - start) < batch_size:
+            return np.empty(0, dtype=np.int64)
+        return rows[start:stop]
+
+    def __len__(self) -> int:
+        if self._num_samples is None:
+            raise TypeError("EpochSampler length is unknown until bound to a dataset or size")
+        return self.shard_size(self._num_samples)
+
+    def __iter__(self):
+        if self._num_samples is None:
+            raise TypeError("Cannot iterate an unbound EpochSampler without num_samples")
+        return iter(self.epoch_rows(self._num_samples).tolist())
+
+    def draw(self, rng: np.random.Generator, index: SamplingIndex, n: int) -> np.ndarray:
+        """Draw ``n`` without-replacement rows from this rank's epoch permutation (wraps only if ``n > shard``)."""
+        rows = self.epoch_rows(len(index))
+        if len(rows) == 0 or n <= 0:
+            return np.empty(0, dtype=np.int64)
+        if n <= len(rows):
+            return rows[:n].copy()
+        reps = (n + len(rows) - 1) // len(rows)
+        return np.tile(rows, reps)[:n].copy()
+
+    def __getstate__(self) -> dict:
+        # Freeze resolved (rank, world_size) for spawned workers and omit the cached permutation array.
+        return {
+            "_num_samples": self._num_samples,
+            "shuffle": self.shuffle,
+            "seed": self.seed,
+            "epoch": self.epoch,
+            "rank": self.rank,
+            "world_size": self.world_size,
+            "drop_last": self.drop_last,
+        }
+
+    def __setstate__(self, state: dict) -> None:
+        self._num_samples = state["_num_samples"]
+        self.shuffle = state["shuffle"]
+        self.seed = state["seed"]
+        self.epoch = state["epoch"]
+        self._rank_arg = state["rank"]
+        self._world_size_arg = state["world_size"]
+        self.rank = state["rank"]
+        self.world_size = state["world_size"]
+        self.drop_last = state["drop_last"]
+        self._cache_key = None
+        self._cache_rows = None
+
+    def __repr__(self) -> str:
+        return (
+            f"EpochSampler(num_samples={self._num_samples}, shuffle={self.shuffle}, seed={self.seed}, "
+            f"epoch={self.epoch}, rank={self.rank}, world_size={self.world_size}, drop_last={self.drop_last})"
+        )
+
+
+def coerce_sampler(
+    sampler: Sampler | str | None,
+    *,
+    num_samples: int | None = None,
+    shuffle: bool = False,
+    seed: int = 0,
+    epoch: int = 0,
+    rank: int | None = None,
+    world_size: int | None = None,
+    drop_last: bool = False,
+) -> Sampler:
+    """Resolve a sampler spec (``Sampler`` instance, string name, or ``None``) into a ``Sampler``."""
+    if isinstance(sampler, Sampler):
+        return sampler
+    if sampler is None:
+        return EpochSampler(
+            num_samples,
+            shuffle=shuffle,
+            seed=seed,
+            epoch=epoch,
+            rank=rank,
+            world_size=world_size,
+            drop_last=drop_last,
+        )
+    if isinstance(sampler, str):
+        key = sampler.lower().replace("-", "_")
+        if key == "epoch":
+            return EpochSampler(
+                num_samples,
+                shuffle=True,
+                seed=seed,
+                epoch=epoch,
+                rank=rank,
+                world_size=world_size,
+                drop_last=drop_last,
+            )
+        if key == "sequential":
+            return EpochSampler(
+                num_samples,
+                shuffle=False,
+                seed=seed,
+                epoch=epoch,
+                rank=rank,
+                world_size=world_size,
+                drop_last=drop_last,
+            )
+        if key == "uniform":
+            return Uniform()
+        if key == "weighted":
+            return Weighted()
+        if key in ("class_balanced", "balanced"):
+            return ClassBalanced()
+        raise ValueError(
+            f"Unknown sampler {sampler!r}; expected one of 'epoch', 'sequential', 'uniform', "
+            f"'weighted', 'class_balanced', or a Sampler instance."
+        )
+    raise TypeError(f"Expected a Sampler, str, or None, got {type(sampler).__name__}")

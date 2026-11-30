@@ -78,6 +78,40 @@ class Storage:
         """A batch loader over a dataset in this storage."""
         raise NotImplementedError(f"{type(self).__name__} has no batch loader")
 
+    def read_row(self, dataset: StableDataset, physical_idx: int) -> dict:
+        """Read one raw row by physical index from ``dataset``'s backend."""
+        return dataset._backend.get_row(physical_idx)
+
+    def read_rows(self, dataset: StableDataset, physical_indices):
+        """Read a batch of raw rows by physical indices from ``dataset``'s backend."""
+        return dataset._backend.take(physical_indices)
+
+    def format_row(self, dataset: StableDataset, raw_row: dict, *, sample_index: int | None = None) -> dict:
+        """Decode/format one raw row dict for ``dataset``."""
+        row = dataset._formatter.format_row(raw_row)
+        return dataset._apply_video_decode_row(row, sample_index=sample_index)
+
+    def format_columns(
+        self,
+        dataset: StableDataset,
+        raw_columns,
+        sample_indices: list[int],
+        *,
+        columns: tuple[str, ...] | list[str] | None = None,
+    ) -> list[dict]:
+        """Decode/format a batch of backend ``Columns`` into per-sample dicts."""
+        cols = raw_columns
+        if columns is not None:
+            from ..backends.protocol import Columns
+
+            cols = Columns({k: raw_columns[k] for k in columns if k in raw_columns}, raw_columns.num_rows)
+        rows = dataset._formatter.format_batch(cols)
+        if columns is None or (
+            dataset._video_decode_config is not None and dataset._video_decode_config.column in columns
+        ):
+            rows = dataset._apply_video_decode_batch(rows, sample_indices=sample_indices)
+        return rows
+
     @staticmethod
     def coerce(value) -> Storage:
         """A Storage from itself or from an alias of a layout, e.g. ``"mp4"`` or ``"frames"``."""

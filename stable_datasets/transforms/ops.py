@@ -58,11 +58,13 @@ def _normalize_interpolation(
     return modes
 
 
-def _adjust_hue_torch(x, hue_factor: float):
+def _adjust_hue_torch(x, hue_factor: float | Any):
     """Pure-PyTorch RGB->HSV->RGB hue shift matching ``torchvision.transforms.functional.adjust_hue``."""
     import torch
 
-    if hue_factor == 0.0 or x.shape[-3] != 3:
+    if isinstance(hue_factor, (int, float)) and hue_factor == 0.0:
+        return x
+    if x.shape[-3] != 3:
         return x
     r, g, b = x.unbind(dim=-3)
     maxc = torch.maximum(torch.maximum(r, g), b)
@@ -95,6 +97,18 @@ def _adjust_hue_torch(x, hue_factor: float):
     a3 = torch.stack((p, p, t, maxc, maxc, q), dim=-3)
     a4 = torch.stack((a1, a2, a3), dim=-4)
     return torch.einsum("...ijk, ...xijk -> ...xjk", mask.to(dtype=x.dtype), a4)
+
+
+def _broadcast_batch_param(arr: np.ndarray, ndim: int, *, device, dtype=None):
+    """Convert a ``(B,)`` numpy array into a ``(B, 1, ..., 1)`` torch tensor matching ``ndim``."""
+    import torch
+
+    t = torch.as_tensor(arr, device=device, dtype=dtype)
+    return t.view(t.shape[0], *([1] * (ndim - 1)))
+
+
+def _is_torch_tensor(x: Any) -> bool:
+    return hasattr(x, "device") and hasattr(x, "dtype") and hasattr(x, "shape") and not isinstance(x, np.ndarray)
 
 
 class Op:
@@ -191,6 +205,110 @@ class Op:
     def extra_outputs(self, params: dict[str, Any], i: int, x: Any) -> tuple[Any, ...]:
         """Values corresponding to ``extra_targets`` for sample ``i``."""
         return ()
+
+    def extra_outputs_batch(self, params: dict[str, Any], xs: Any) -> tuple[Any, ...]:
+        """Batched values corresponding to ``extra_targets`` for a batched tensor ``xs``."""
+        if not self.extra_targets:
+            return ()
+        n = len(xs)
+        per_sample = [self.extra_outputs(params, i, xs[i]) for i in range(n)]
+        out = []
+        for k in range(len(self.extra_targets)):
+            vals = [row[k] for row in per_sample]
+            if _is_torch_tensor(vals[0]):
+                import torch
+
+                out.append(torch.stack(vals, dim=0))
+            elif isinstance(vals[0], np.ndarray):
+                out.append(np.stack(vals, axis=0))
+            else:
+                out.append(vals)
+        return tuple(out)
+
+    def apply_batch_tensor(
+        self,
+        xs: Any,
+        params: dict[str, Any],
+        origins: np.ndarray | None = None,
+        *,
+        key: str | None = None,
+        interpolation: str | None = None,
+    ) -> Any:
+        """Apply this op to a batched tensor ``xs`` of shape ``(B, ...)`` on its current device (CPU or GPU).
+
+        Built-in ops override this with vectorized PyTorch kernels so GPU batches run without CPU round-trips.
+        """
+        n = len(xs)
+        items = [
+            self.apply(
+                xs[i],
+                params,
+                i,
+                origin=None if origins is None else origins[i],
+                key=key,
+                interpolation=interpolation,
+            )
+            for i in range(n)
+        ]
+        if not items:
+            return xs
+        if _is_torch_tensor(items[0]):
+            import torch
+
+            return torch.stack(items, dim=0)
+        if isinstance(items[0], np.ndarray):
+            return np.stack(items, axis=0)
+        return items
+
+    def apply_batch(
+        self,
+        xs: Any,
+        params: dict[str, Any] | None = None,
+        origins: Any = None,
+        *,
+        rng: np.random.Generator | None = None,
+        record_params: bool = False,
+    ) -> Any:
+        """Apply this op to a batched dict of tensors or a batched tensor (CPU or GPU) with zero disk decode."""
+        if isinstance(xs, Mapping):
+            first = get_path(xs, self.sources[0])
+            b = len(first)
+            if params is None:
+                rng = np.random.default_rng() if rng is None else rng
+                nd = self._spatial_ndim(first[0] if b > 0 else first)
+                sp = tuple(int(d) for d in first.shape[-nd:]) if hasattr(first, "shape") else (1,) * nd
+                shapes = np.broadcast_to(np.array(sp, dtype=np.int64), (b, nd)).copy()
+                params = self.draw(rng, shapes)
+                params["_in"] = shapes
+            out = dict(xs)
+            first_val = None
+            for idx, (src, tgt) in enumerate(zip(self.sources, self.targets)):
+                val = get_path(xs, src)
+                orig = origins.get(src) if isinstance(origins, Mapping) else origins
+                interp = self.interpolation_for(src, idx)
+                res = self.apply_batch_tensor(val, params, origins=orig, key=src, interpolation=interp)
+                if first_val is None:
+                    first_val = val
+                out = set_path(out, tgt, res)
+            if self.extra_targets:
+                for ek, ev in zip(self.extra_targets, self.extra_outputs_batch(params, first_val)):
+                    out = set_path(out, ek, ev)
+            if record_params:
+                out["_params"] = [
+                    [extract_sample_params(type(self).__name__, params, i, self.sources, self.targets)]
+                    for i in range(b)
+                ]
+            return out
+
+        b = len(xs)
+        if params is None:
+            rng = np.random.default_rng() if rng is None else rng
+            nd = self._spatial_ndim(xs[0] if b > 0 else xs)
+            sp = tuple(int(d) for d in xs.shape[-nd:]) if hasattr(xs, "shape") else (1,) * nd
+            shapes = np.broadcast_to(np.array(sp, dtype=np.int64), (b, nd)).copy()
+            params = self.draw(rng, shapes)
+            params["_in"] = shapes
+        return self.apply_batch_tensor(xs, params, origins=origins)
 
     def apply_sample(
         self,
@@ -366,6 +484,24 @@ class CenterCrop(Op):
             out = F.pad(out, [p for q in reversed(pad.tolist()) for p in (0, q)])
         return out
 
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if _is_torch_tensor(xs) and origins is None and len(xs) > 0:
+            starts = params["start"]
+            if np.all(starts == starts[0]):
+                import torch.nn.functional as F
+
+                nd = starts.shape[1]
+                size = self._size(nd)
+                start = starts[0]
+                spatial = np.array(xs.shape[-nd:], dtype=np.int64)
+                stop = np.minimum(start + size, spatial)
+                out = xs[(..., *[slice(int(a), int(b)) for a, b in zip(start, stop)])]
+                pad = size - (stop - start)
+                if pad.any():
+                    out = F.pad(out, [p for q in reversed(pad.tolist()) for p in (0, q)])
+                return out
+        return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+
     def signature(self) -> tuple:
         return ("CenterCrop", self.size)
 
@@ -495,6 +631,68 @@ class RandomResizedCrop(Op):
         out = out.reshape(*lead, *out.shape[-3:])
         return out[0] if squeeze_ch else out
 
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
+            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        import torch
+
+        mode = interpolation if interpolation is not None else self.interpolation_for(key)
+        out_h, out_w = self._out_hw()
+        b = xs.shape[0]
+        boxes = params["box"].astype(np.float32, copy=True)
+        if origins is not None:
+            orig_arr = np.asarray(origins, dtype=np.float32)
+            boxes[:, 0] -= orig_arr[:, 0]
+            boxes[:, 2] -= orig_arr[:, 0]
+            boxes[:, 1] -= orig_arr[:, 1]
+            boxes[:, 3] -= orig_arr[:, 1]
+
+        if mode == "nearest":
+            h_in, w_in = xs.shape[-2], xs.shape[-1]
+            box_t = torch.as_tensor(boxes, dtype=torch.float32, device=xs.device)
+            y0, x0, y1, x1 = box_t[:, 0:1], box_t[:, 1:2], box_t[:, 2:3], box_t[:, 3:4]
+            bin_h = (y1 - y0) / out_h
+            bin_w = (x1 - x0) / out_w
+            ry = torch.arange(out_h, device=xs.device, dtype=torch.float32).unsqueeze(0) + 0.5
+            rx = torch.arange(out_w, device=xs.device, dtype=torch.float32).unsqueeze(0) + 0.5
+            ys = torch.floor(y0 + ry * bin_h).long().clamp(0, h_in - 1)  # (B, out_h)
+            xs_idx = torch.floor(x0 + rx * bin_w).long().clamp(0, w_in - 1)  # (B, out_w)
+            b_idx = torch.arange(b, device=xs.device, dtype=torch.long)
+            if xs.ndim == 3:  # (B, H, W)
+                return xs[b_idx[:, None, None], ys[:, :, None], xs_idx[:, None, :]]
+            lead_mid = xs.shape[1:-2]
+            flat = xs.reshape(b, -1, h_in, w_in)
+            out = flat[
+                b_idx[:, None, None, None],
+                torch.arange(flat.shape[1], device=xs.device)[None, :, None, None],
+                ys[:, None, :, None],
+                xs_idx[:, None, None, :],
+            ]
+            return out.reshape(b, *lead_mid, out_h, out_w)
+
+        in_shapes = params["_in"]
+        ratios = {self.sampling_ratio(in_shapes[i]) for i in range(b)}
+        if len(ratios) != 1:
+            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        sampling_ratio = next(iter(ratios))
+
+        from torchvision.ops import roi_align
+
+        squeeze_ch = xs.ndim == 3  # (B, H, W)
+        t = xs.unsqueeze(1) if squeeze_ch else xs  # (B, ..., C, H, W)
+        lead_mid = t.shape[1:-3]
+        frames_per_sample = int(np.prod(lead_mid)) if lead_mid else 1
+        frames = t.reshape(b * frames_per_sample, *t.shape[-3:])
+        frames = frames.float() if frames.is_floating_point() else frames.float().div(255)
+        batch_ids = torch.arange(b * frames_per_sample, dtype=torch.float32, device=xs.device).unsqueeze(1)
+        box_t = torch.as_tensor(boxes[:, [1, 0, 3, 2]], dtype=torch.float32, device=xs.device)
+        if frames_per_sample > 1:
+            box_t = box_t.repeat_interleave(frames_per_sample, dim=0)
+        rois = torch.cat([batch_ids, box_t], dim=1)
+        out = roi_align(frames, rois, (out_h, out_w), 1.0, sampling_ratio, aligned=True)
+        out = out.reshape(b, *lead_mid, *out.shape[-3:])
+        return out.squeeze(1) if squeeze_ch else out
+
     def signature(self) -> tuple:
         interp_sig = self._interp_modes[0] if len(set(self._interp_modes)) == 1 else self._interp_modes
         base = ("RandomResizedCrop", self.size, self.scale, self.ratio)
@@ -561,6 +759,37 @@ class Resize(Op):
         y = y.reshape(*lead, *y.shape[-3:])
         return y[0] if squeeze_ch else y
 
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
+            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        import torch
+        import torch.nn.functional as F
+
+        mode = interpolation if interpolation is not None else self.interpolation_for(key)
+        out_h, out_w = _sizes(self.size, 2)
+        if mode == "nearest":
+            h_in, w_in = xs.shape[-2], xs.shape[-1]
+            ys = (
+                torch.floor((torch.arange(out_h, device=xs.device, dtype=torch.float32) + 0.5) * (h_in / out_h))
+                .long()
+                .clamp(0, h_in - 1)
+            )
+            xs_idx = (
+                torch.floor((torch.arange(out_w, device=xs.device, dtype=torch.float32) + 0.5) * (w_in / out_w))
+                .long()
+                .clamp(0, w_in - 1)
+            )
+            return xs[..., ys[:, None], xs_idx[None, :]]
+
+        squeeze_ch = xs.ndim == 3  # (B, H, W)
+        t = xs.unsqueeze(1) if squeeze_ch else xs
+        y = t.float().div(255) if not t.is_floating_point() else t.float()
+        lead = y.shape[:-3]
+        y = y.reshape(-1, *y.shape[-3:])
+        y = F.interpolate(y, size=(out_h, out_w), mode=mode, antialias=True, align_corners=False)
+        y = y.reshape(*lead, *y.shape[-3:])
+        return y.squeeze(1) if squeeze_ch else y
+
     def signature(self) -> tuple:
         interp_sig = self._interp_modes[0] if len(set(self._interp_modes)) == 1 else self._interp_modes
         base = ("Resize", _sizes(self.size, 2))
@@ -622,6 +851,19 @@ class Flip(Op):
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
         return x.flip(self.axis) if params["flip"][i] else x
+
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
+            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        import torch
+
+        flips = params["flip"]
+        if not np.any(flips):
+            return xs
+        if np.all(flips):
+            return xs.flip(self.axis)
+        mask = _broadcast_batch_param(flips, xs.ndim, device=xs.device, dtype=torch.bool)
+        return torch.where(mask, xs.flip(self.axis), xs)
 
     def signature(self) -> tuple:
         return ("Flip",) if self.axis == -1 else ("Flip", self.axis)
@@ -694,6 +936,43 @@ class ColorJitter(Op):
             x = _adjust_hue_torch(x, float(params["hue"][i]))
         return lum(x).expand_as(x) if j[3] else x
 
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
+            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        import torch
+
+        x = xs if xs.is_floating_point() else xs.float().div(255)
+        j = params["jitter"]
+
+        def lum(y):
+            return 0.299 * y[..., 0:1, :, :] + 0.587 * y[..., 1:2, :, :] + 0.114 * y[..., 2:3, :, :]
+
+        b_fac = j[:, 0]
+        if np.any(b_fac != 1.0):
+            bf = _broadcast_batch_param(b_fac, x.ndim, device=x.device, dtype=x.dtype)
+            x = torch.where(bf != 1.0, (x * bf).clamp(0, 1), x)
+        c_fac = j[:, 1]
+        if np.any(c_fac != 1.0):
+            cf = _broadcast_batch_param(c_fac, x.ndim, device=x.device, dtype=x.dtype)
+            mu = (
+                lum(x).mean(dim=(-2, -1), keepdim=True) if x.shape[-3] == 3 else x.mean(dim=(-3, -2, -1), keepdim=True)
+            )
+            x = torch.where(cf != 1.0, ((x - mu) * cf + mu).clamp(0, 1), x)
+        s_fac = j[:, 2]
+        if np.any(s_fac != 1.0):
+            sf = _broadcast_batch_param(s_fac, x.ndim, device=x.device, dtype=x.dtype)
+            lu = lum(x)
+            x = torch.where(sf != 1.0, ((x - lu) * sf + lu).clamp(0, 1), x)
+        if "hue" in params and np.any(params["hue"] != 0.0) and x.shape[-3] == 3:
+            hf = _broadcast_batch_param(params["hue"], x.ndim - 1, device=x.device, dtype=x.dtype)
+            nz = _broadcast_batch_param(params["hue"] != 0.0, x.ndim, device=x.device, dtype=torch.bool)
+            x = torch.where(nz, _adjust_hue_torch(x, hf), x)
+        g_fac = j[:, 3]
+        if np.any(g_fac != 0.0):
+            gm = _broadcast_batch_param(g_fac != 0.0, x.ndim, device=x.device, dtype=torch.bool)
+            x = torch.where(gm, lum(x).expand_as(x), x)
+        return x
+
     def signature(self) -> tuple:
         base = ("ColorJitter", self.brightness, self.contrast, self.saturation, self.p, self.gray_p)
         return base if self.hue == 0.0 else (*base, self.hue)
@@ -722,6 +1001,28 @@ class Grayscale(Op):
         lum = 0.299 * t[..., 0:1, :, :] + 0.587 * t[..., 1:2, :, :] + 0.114 * t[..., 2:3, :, :]
         out = lum.expand_as(t)
         return out if x.is_floating_point() else out.round().clamp(0, 255).to(x.dtype)
+
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0 or xs.shape[-3] != 3:
+            return (
+                xs
+                if _is_torch_tensor(xs)
+                else super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+            )
+        import torch
+
+        gray = params["gray"]
+        if not np.any(gray):
+            return xs
+        t = xs if xs.is_floating_point() else xs.float()
+        lum = 0.299 * t[..., 0:1, :, :] + 0.587 * t[..., 1:2, :, :] + 0.114 * t[..., 2:3, :, :]
+        out = lum.expand_as(t)
+        if not xs.is_floating_point():
+            out = out.round().clamp(0, 255).to(xs.dtype)
+        if np.all(gray):
+            return out
+        mask = _broadcast_batch_param(gray, xs.ndim, device=xs.device, dtype=torch.bool)
+        return torch.where(mask, out, xs)
 
     def signature(self) -> tuple:
         return ("Grayscale", self.p)
@@ -753,6 +1054,20 @@ class Solarize(Op):
             return torch.where(x >= self.threshold, 1.0 - x, x)
         thresh = int(round(self.threshold * 255)) if self.threshold <= 1.0 else int(self.threshold)
         return torch.where(x >= thresh, 255 - x, x)
+
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
+            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        import torch
+
+        sol = params["solarize"]
+        if not np.any(sol):
+            return xs
+        mask = _broadcast_batch_param(sol, xs.ndim, device=xs.device, dtype=torch.bool)
+        if xs.is_floating_point():
+            return torch.where(mask & (xs >= self.threshold), 1.0 - xs, xs)
+        thresh = int(round(self.threshold * 255)) if self.threshold <= 1.0 else int(self.threshold)
+        return torch.where(mask & (xs >= thresh), 255 - xs, xs)
 
     def signature(self) -> tuple:
         return ("Solarize", self.threshold, self.p)
@@ -815,6 +1130,52 @@ class GaussianBlur(Op):
         y = F.conv2d(y, kx, groups=c)
         return y.reshape(*lead, *y.shape[-3:])
 
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
+            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        import torch
+        import torch.nn.functional as F
+
+        sigmas = params["sigma"]
+        active = sigmas > 0.0
+        if not np.any(active):
+            return xs
+        kh, kw = _sizes(self.kernel_size, 2)
+        b = xs.shape[0]
+        lead_mid = xs.shape[1:-3]
+        frames_per_sample = int(np.prod(lead_mid)) if lead_mid else 1
+        c, h, w = xs.shape[-3:]
+        t = xs.float() if xs.is_floating_point() else xs.float().div(255)
+        flat = t.reshape(b * frames_per_sample, c, h, w)
+
+        sig_safe = np.where(active, sigmas, 1.0).astype(np.float32)
+        sig_t = torch.as_tensor(sig_safe, dtype=t.dtype, device=xs.device)
+        if frames_per_sample > 1:
+            sig_t = sig_t.repeat_interleave(frames_per_sample)
+        n_f = len(sig_t)
+
+        cy = torch.arange(kh, dtype=t.dtype, device=xs.device).unsqueeze(0) - (kh - 1) / 2.0
+        gy = torch.exp(-0.5 * (cy / sig_t.unsqueeze(1)) ** 2)
+        gy = gy / gy.sum(dim=1, keepdim=True)
+        ky = gy.unsqueeze(1).expand(n_f, c, kh).reshape(n_f * c, 1, kh, 1)
+
+        cx = torch.arange(kw, dtype=t.dtype, device=xs.device).unsqueeze(0) - (kw - 1) / 2.0
+        gx = torch.exp(-0.5 * (cx / sig_t.unsqueeze(1)) ** 2)
+        gx = gx / gx.sum(dim=1, keepdim=True)
+        kx = gx.unsqueeze(1).expand(n_f, c, kw).reshape(n_f * c, 1, 1, kw)
+
+        py, px = kh // 2, kw // 2
+        pad_mode = "reflect" if (h > py and w > px) else "replicate"
+        y = F.pad(flat, (px, px, py, py), mode=pad_mode).reshape(1, n_f * c, h + 2 * py, w + 2 * px)
+        y = F.conv2d(y, ky, groups=n_f * c)
+        y = F.conv2d(y, kx, groups=n_f * c)
+        y = y.reshape(b, *lead_mid, c, h, w)
+        if np.all(active):
+            return y
+        mask = _broadcast_batch_param(active, xs.ndim, device=xs.device, dtype=torch.bool)
+        base = xs if xs.is_floating_point() else xs.float().div(255)
+        return torch.where(mask, y, base)
+
     def signature(self) -> tuple:
         return ("GaussianBlur", _sizes(self.kernel_size, 2), self.sigma, self.p)
 
@@ -852,6 +1213,11 @@ class Normalize(Op):
         m = torch.tensor(self.mean, dtype=t.dtype, device=t.device).view(*shape)
         s = torch.tensor(self.std, dtype=t.dtype, device=t.device).view(*shape)
         return (t - m) / s
+
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if _is_torch_tensor(xs):
+            return self.apply(xs, params, 0)
+        return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
 
     def signature(self) -> tuple:
         return ("Normalize", self.mean, self.std)
@@ -976,6 +1342,40 @@ class PatchMask(Op):
             return kept.reshape(*lead, len(idx), c * ph * pw)
         return kept
 
+    def extra_outputs_batch(self, params: dict[str, Any], xs: Any) -> tuple[Any, ...]:
+        if self.mask_target is None:
+            return ()
+        idx = params["patch_idx"]
+        if _is_torch_tensor(xs):
+            import torch
+
+            return (torch.as_tensor(idx, dtype=torch.int64, device=xs.device),)
+        return (idx.copy(),)
+
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
+            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        import torch
+
+        ph, pw = self._patch_hw()
+        h, w = xs.shape[-2], xs.shape[-1]
+        if h % ph != 0 or w % pw != 0:
+            raise ValueError(f"Tensor spatial shape {(h, w)} not divisible by patch_size {(ph, pw)}")
+        gh, gw = h // ph, w // pw
+        b = xs.shape[0]
+        lead_mid = xs.shape[1:-3]
+        c = xs.shape[-3]
+        patches = xs.reshape(b, *lead_mid, c, gh, ph, gw, pw).movedim((-4, -2), (-5, -4))
+        patches = patches.reshape(b, *lead_mid, gh * gw, c * ph * pw)
+        idx = torch.as_tensor(params["patch_idx"], dtype=torch.long, device=xs.device)  # (B, S)
+        s = idx.shape[1]
+        view_shape = (b, *([1] * len(lead_mid)), s, 1)
+        gather_idx = idx.view(*view_shape).expand(b, *lead_mid, s, c * ph * pw)
+        kept = torch.gather(patches, dim=1 + len(lead_mid), index=gather_idx)
+        if self.flatten:
+            return kept
+        return kept.reshape(b, *lead_mid, s, c, ph, pw)
+
     def signature(self) -> tuple:
         return ("PatchMask", self._patch_hw(), self.keep_ratio, self.num_keep, self.flatten)
 
@@ -1099,6 +1499,9 @@ class ZScoreScaler(FittedOp):
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
         return self._transform_tensor(x, invert=False)
 
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        return self._transform_tensor(xs, invert=False)
+
     def inverse(self, x: Any) -> Any:
         self._require_fitted()
         if isinstance(x, Mapping):
@@ -1189,6 +1592,9 @@ class PercentileScaler(FittedOp):
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
         return self._transform_tensor(x, invert=False)
+
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        return self._transform_tensor(xs, invert=False)
 
     def inverse(self, x: Any) -> Any:
         self._require_fitted()

@@ -86,6 +86,63 @@ def _shapes_from_sample(transform: Any, sample: Mapping[str, Any]) -> dict[str, 
     return out
 
 
+def _batch_size_of(batch: Mapping[str, Any]) -> int:
+    for v in batch.values():
+        if isinstance(v, Mapping):
+            return _batch_size_of(v)
+        if hasattr(v, "__len__"):
+            return len(v)
+    return 0
+
+
+def _shapes_from_batch(transform: Any, batch: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    """Infer ``(B, ndim)`` spatial shapes for every external source key in a batched tensor dict."""
+    ndim_by_key: dict[str, int] = {}
+
+    def _visit(node: Any) -> None:
+        if isinstance(node, Compose):
+            for sub in node.ops:
+                _visit(sub)
+        elif isinstance(node, MultiView):
+            for br in node.branches:
+                _visit(br)
+        elif isinstance(node, RandomApply):
+            _visit(node.op)
+        elif isinstance(node, RandomChoice):
+            for sub in node.ops:
+                _visit(sub)
+        elif isinstance(node, Op):
+            for src in node.sources:
+                if src not in ndim_by_key and has_path(batch, src):
+                    val = get_path(batch, src)
+                    sample0 = val[0] if (hasattr(val, "__len__") and len(val) > 0) else val
+                    ndim_by_key[src] = node._spatial_ndim(sample0)
+
+    _visit(transform)
+    out: dict[str, np.ndarray] = {}
+    for k, nd in ndim_by_key.items():
+        val = get_path(batch, k)
+        b = len(val)
+        if hasattr(val, "shape") and len(val.shape) > nd:
+            sp = tuple(int(d) for d in val.shape[-nd:])
+            out[k] = np.broadcast_to(np.array(sp, dtype=np.int64), (b, nd)).copy()
+        elif isinstance(val, (list, tuple)) and b > 0:
+            out[k] = np.concatenate([spatial_shape_of(v, nd) for v in val], axis=0)
+        else:
+            out[k] = np.ones((b, nd), dtype=np.int64)
+    return out
+
+
+def _is_batched_tensor_mapping(xs: Mapping[str, Any], sources: Sequence[str]) -> bool:
+    """Return True when every present source value in ``xs`` is a batched tensor/array (not a ragged list)."""
+    for s in sources:
+        if has_path(xs, s):
+            v = get_path(xs, s)
+            if not (hasattr(v, "shape") and len(v.shape) >= 1):
+                return False
+    return True
+
+
 def _stack_batch_outputs(items: list[Any]) -> Any:
     """Stack a list of per-sample outputs (tensors, dicts, or lists of dicts/tensors)."""
     if not items:
@@ -342,6 +399,12 @@ class Compose:
                 if all(_node_preserves_origin(sub) for sub in op.ops):
                     continue
                 return False
+            if isinstance(op, MultiView):
+                return all(br.can_accept_region(source=source) for br in op.branches)
+            if isinstance(op, Compose):
+                if op.can_accept_region(source=source):
+                    return True
+                return False
             if getattr(op, "crops", False):
                 return True
             if getattr(op, "preserves_origin", False) or getattr(op, "pointwise", False):
@@ -449,15 +512,25 @@ class Compose:
     def apply_batch(
         self,
         xs: Any,
-        params: list[dict[str, Any]],
+        params: list[dict[str, Any]] | None = None,
         origins=None,
         *,
+        rng: np.random.Generator | None = None,
         record_params: bool | None = None,
     ) -> Any:
-        """Apply every sample in a batch (list of tensors, list of dicts, or dict of batched tensors)."""
+        """Apply every sample in a batch (dict of batched CPU/GPU tensors, list of dicts, or list of tensors).
+
+        When ``params is None``, parameters are drawn automatically from ``rng``. Batched tensor dicts run
+        vectorized PyTorch kernels on their current device (CPU or GPU) with zero disk decode or CPU transfers.
+        """
+        rec = self.record_params if record_params is None else bool(record_params)
         if isinstance(xs, Mapping):
-            first = next(iter(xs.values()))
-            n = len(first)
+            n = _batch_size_of(xs)
+            if params is None:
+                rng = np.random.default_rng() if rng is None else rng
+                params = self.draw(rng, _shapes_from_batch(self, xs))
+            if origins is None and _is_batched_tensor_mapping(xs, self.sources):
+                return self._apply_batch_dict_vectorized(xs, params, n, record_params=rec)
             items = []
             for i in range(n):
                 sample_i = {k: v[i] for k, v in xs.items()}
@@ -466,13 +539,65 @@ class Compose:
                     if origins is None
                     else (origins[i] if not isinstance(origins, Mapping) else {k: v[i] for k, v in origins.items()})
                 )
-                items.append(self.apply(sample_i, params, i, origin=orig_i, record_params=record_params))
+                items.append(self.apply(sample_i, params, i, origin=orig_i, record_params=rec))
             return _stack_batch_outputs(items)
+
+        if params is None:
+            rng = np.random.default_rng() if rng is None else rng
+            nd = (
+                self.ops[0]._spatial_ndim(xs[0] if len(xs) > 0 else xs)
+                if self.ops and isinstance(self.ops[0], Op)
+                else 2
+            )
+            if hasattr(xs, "shape") and len(xs.shape) > nd:
+                sp = tuple(int(d) for d in xs.shape[-nd:])
+                shapes_arr = np.broadcast_to(np.array(sp, dtype=np.int64), (len(xs), nd)).copy()
+            else:
+                shapes_arr = np.concatenate([spatial_shape_of(x, nd) for x in xs], axis=0)
+            params = self.draw(rng, shapes_arr)
+
+        if origins is None and hasattr(xs, "shape") and hasattr(xs, "device"):
+            cur = xs
+            for op, p in zip(self.ops, params):
+                if isinstance(op, Op):
+                    cur = op.apply_batch_tensor(cur, p)
+                else:
+                    cur = op.apply_batch(cur, p)
+            return cur
+
         items = [
-            self.apply(x, params, i, origin=None if origins is None else origins[i], record_params=record_params)
+            self.apply(x, params, i, origin=None if origins is None else origins[i], record_params=rec)
             for i, x in enumerate(xs)
         ]
         return _stack_batch_outputs(items)
+
+    def _apply_batch_dict_vectorized(
+        self,
+        batch: Mapping[str, Any],
+        params: list[dict[str, Any]],
+        n: int,
+        *,
+        record_params: bool = False,
+    ) -> dict[str, Any]:
+        out = dict(batch)
+        for op, p in zip(self.ops, params):
+            if isinstance(op, (Compose, MultiView, RandomApply, RandomChoice)):
+                out = op.apply_batch(out, p, record_params=False)
+            else:
+                first_val = None
+                for idx, (src, tgt) in enumerate(zip(op.sources, op.targets)):
+                    val = get_path(out, src)
+                    interp = op.interpolation_for(src, idx)
+                    res = op.apply_batch_tensor(val, p, key=src, interpolation=interp)
+                    if first_val is None:
+                        first_val = val
+                    out = set_path(out, tgt, res)
+                if op.extra_targets:
+                    for ek, ev in zip(op.extra_targets, op.extra_outputs_batch(p, first_val)):
+                        out = set_path(out, ek, ev)
+        if record_params:
+            out["_params"] = [_extract_params_tree(self, params, i) for i in range(n)]
+        return out
 
     def __call__(
         self,
@@ -624,6 +749,15 @@ class MultiView:
             in_s = in_s.get(key)
         return self.regions(params, source=source).bounding_boxes(in_s)
 
+    def out_origin(
+        self,
+        params: dict[str, Any],
+        i: int,
+        origin: np.ndarray | None,
+        in_spatial: tuple[int, ...],
+    ) -> np.ndarray | None:
+        return None
+
     def _branch_dict_output(
         self, branch: Compose, sample: Mapping[str, Any], bp: list[dict[str, Any]], i: int, origin=None
     ) -> dict[str, Any]:
@@ -674,29 +808,81 @@ class MultiView:
             }
         return [b.apply(x, bp, i, origin=origin) for b, bp in zip(self.branches, params["branches"])]
 
+    def _branch_batch_dict_output(
+        self, branch: Compose, batch: Mapping[str, Any], bp: list[dict[str, Any]], n: int
+    ) -> dict[str, Any]:
+        full_out = branch.apply_batch(batch, bp, record_params=branch.record_params)
+        branch_keys = list(branch.targets)
+        if branch.record_params and "_params" in full_out:
+            branch_keys.append("_params")
+        view_dict: dict[str, Any] = {}
+        for k in branch_keys:
+            if has_path(full_out, k):
+                view_dict = set_path(view_dict, k, get_path(full_out, k))
+        return view_dict
+
     def apply_batch(
         self,
         xs: Any,
-        params: dict[str, Any],
+        params: dict[str, Any] | None = None,
         origins=None,
         *,
+        rng: np.random.Generator | None = None,
         record_params: bool | None = None,
     ) -> Any:
+        rec = self.record_params if record_params is None else bool(record_params)
         if isinstance(xs, Mapping):
-            n = len(next(iter(xs.values())))
+            n = _batch_size_of(xs)
+            if params is None:
+                rng = np.random.default_rng() if rng is None else rng
+                params = self.draw(rng, _shapes_from_batch(self, xs))
+            if origins is None and _is_batched_tensor_mapping(xs, self.sources):
+                consumed_roots = {s.split(".", 1)[0] for s in self.sources}
+                out: dict[str, Any] = {}
+                if self.keep_unused:
+                    for k, v in xs.items():
+                        if k not in consumed_roots and k != "_params":
+                            out[k] = v
+                if self.is_named:
+                    for name, b, bp in zip(self.names, self.branches, params["branches"]):
+                        out[name] = self._branch_batch_dict_output(b, xs, bp, n)
+                else:
+                    out[self.target] = [
+                        self._branch_batch_dict_output(b, xs, bp, n)
+                        for b, bp in zip(self.branches, params["branches"])
+                    ]
+                if rec:
+                    out["_params"] = [_extract_params_tree(self, params, i) for i in range(n)]
+                return out
             items = [
                 self.apply(
                     {k: v[i] for k, v in xs.items()},
                     params,
                     i,
                     origin=None if origins is None else origins[i],
-                    record_params=record_params,
+                    record_params=rec,
                 )
                 for i in range(n)
             ]
             return _stack_batch_outputs(items)
+
+        if params is None:
+            rng = np.random.default_rng() if rng is None else rng
+            if hasattr(xs, "shape") and len(xs.shape) > 2:
+                shapes_arr = np.broadcast_to(np.array(xs.shape[-2:], dtype=np.int64), (len(xs), 2)).copy()
+            else:
+                shapes_arr = np.concatenate([spatial_shape_of(x, 2) for x in xs], axis=0)
+            params = self.draw(rng, shapes_arr)
+
+        if origins is None and hasattr(xs, "shape") and hasattr(xs, "device"):
+            if self.is_named:
+                return {
+                    name: b.apply_batch(xs, bp) for name, b, bp in zip(self.names, self.branches, params["branches"])
+                }
+            return [b.apply_batch(xs, bp) for b, bp in zip(self.branches, params["branches"])]
+
         items = [
-            self.apply(x, params, i, origin=None if origins is None else origins[i], record_params=record_params)
+            self.apply(x, params, i, origin=None if origins is None else origins[i], record_params=rec)
             for i, x in enumerate(xs)
         ]
         return _stack_batch_outputs(items)
@@ -836,6 +1022,83 @@ class RandomApply:
                 out["_params"] = _extract_params_tree(self, params, i)
             return out
         return x
+
+    def apply_batch(
+        self,
+        xs: Any,
+        params: dict[str, Any] | None = None,
+        origins=None,
+        *,
+        rng: np.random.Generator | None = None,
+        record_params: bool | None = None,
+    ) -> Any:
+        rec = self.record_params if record_params is None else bool(record_params)
+        if isinstance(xs, Mapping):
+            n = _batch_size_of(xs)
+            if params is None:
+                rng = np.random.default_rng() if rng is None else rng
+                params = self.draw(rng, _shapes_from_batch(self, xs))
+            mask = params["apply"]
+            if origins is None and _is_batched_tensor_mapping(xs, self.sources):
+                if not np.any(mask):
+                    out = dict(xs)
+                    if rec:
+                        out["_params"] = [_extract_params_tree(self, params, i) for i in range(n)]
+                    return out
+                if np.all(mask):
+                    out = self.op.apply_batch(xs, params["inner"], record_params=False)
+                    if rec:
+                        out["_params"] = [_extract_params_tree(self, params, i) for i in range(n)]
+                    return out
+                cand = self.op.apply_batch(xs, params["inner"], record_params=False)
+                out = dict(xs)
+                import torch
+
+                for tgt in (*self.targets, *self.extra_targets):
+                    new_v = get_path(cand, tgt)
+                    if has_path(xs, tgt):
+                        old_v = get_path(xs, tgt)
+                        if (
+                            isinstance(new_v, torch.Tensor)
+                            and isinstance(old_v, torch.Tensor)
+                            and new_v.shape == old_v.shape
+                        ):
+                            m_t = torch.as_tensor(mask, device=new_v.device, dtype=torch.bool).view(
+                                n, *([1] * (new_v.ndim - 1))
+                            )
+                            old_cast = old_v.to(dtype=new_v.dtype) if old_v.dtype != new_v.dtype else old_v
+                            out = set_path(out, tgt, torch.where(m_t, new_v, old_cast))
+                            continue
+                    out = set_path(out, tgt, new_v)
+                if rec:
+                    out["_params"] = [_extract_params_tree(self, params, i) for i in range(n)]
+                return out
+            items = [
+                self.apply(
+                    {k: v[i] for k, v in xs.items()},
+                    params,
+                    i,
+                    origin=None if origins is None else origins[i],
+                    record_params=rec,
+                )
+                for i in range(n)
+            ]
+            return _stack_batch_outputs(items)
+
+        if params is None:
+            rng = np.random.default_rng() if rng is None else rng
+            nd = self.op._spatial_ndim(xs[0] if len(xs) > 0 else xs) if isinstance(self.op, Op) else 2
+            shapes_arr = (
+                np.broadcast_to(np.array(xs.shape[-nd:], dtype=np.int64), (len(xs), nd)).copy()
+                if hasattr(xs, "shape") and len(xs.shape) > nd
+                else np.concatenate([spatial_shape_of(x, nd) for x in xs], axis=0)
+            )
+            params = self.draw(rng, shapes_arr)
+        items = [
+            self.apply(x, params, i, origin=None if origins is None else origins[i], record_params=rec)
+            for i, x in enumerate(xs)
+        ]
+        return _stack_batch_outputs(items)
 
     def __call__(
         self,
@@ -1008,6 +1271,74 @@ class RandomChoice:
                 out["_params"] = _extract_params_tree(self, params, i)
             return out
         return op.apply(x, p_k, i, origin=origin)
+
+    def apply_batch(
+        self,
+        xs: Any,
+        params: dict[str, Any] | None = None,
+        origins=None,
+        *,
+        rng: np.random.Generator | None = None,
+        record_params: bool | None = None,
+    ) -> Any:
+        rec = self.record_params if record_params is None else bool(record_params)
+        if isinstance(xs, Mapping):
+            n = _batch_size_of(xs)
+            if params is None:
+                rng = np.random.default_rng() if rng is None else rng
+                params = self.draw(rng, _shapes_from_batch(self, xs))
+            choice = params["choice"]
+            if origins is None and _is_batched_tensor_mapping(xs, self.sources):
+                import torch
+
+                out = dict(xs)
+                cands = [op.apply_batch(xs, p_k, record_params=False) for op, p_k in zip(self.ops, params["inner"])]
+                for tgt in (*self.targets, *self.extra_targets):
+                    vals = [get_path(c, tgt) if has_path(c, tgt) else None for c in cands]
+                    first = next((v for v in vals if v is not None), None)
+                    if isinstance(first, torch.Tensor) and all(
+                        isinstance(v, torch.Tensor) and v.shape == first.shape for v in vals
+                    ):
+                        res = first.clone()
+                        for k, v in enumerate(vals):
+                            sel = choice == k
+                            if np.any(sel):
+                                m_t = torch.as_tensor(sel, device=res.device, dtype=torch.bool).view(
+                                    n, *([1] * (res.ndim - 1))
+                                )
+                                res = torch.where(m_t, v.to(dtype=res.dtype), res)
+                        out = set_path(out, tgt, res)
+                    else:
+                        out = set_path(out, tgt, _stack_batch_outputs([vals[int(choice[i])][i] for i in range(n)]))
+                if rec:
+                    out["_params"] = [_extract_params_tree(self, params, i) for i in range(n)]
+                return out
+            items = [
+                self.apply(
+                    {k: v[i] for k, v in xs.items()},
+                    params,
+                    i,
+                    origin=None if origins is None else origins[i],
+                    record_params=rec,
+                )
+                for i in range(n)
+            ]
+            return _stack_batch_outputs(items)
+
+        if params is None:
+            rng = np.random.default_rng() if rng is None else rng
+            nd = self.ops[0]._spatial_ndim(xs[0] if len(xs) > 0 else xs) if isinstance(self.ops[0], Op) else 2
+            shapes_arr = (
+                np.broadcast_to(np.array(xs.shape[-nd:], dtype=np.int64), (len(xs), nd)).copy()
+                if hasattr(xs, "shape") and len(xs.shape) > nd
+                else np.concatenate([spatial_shape_of(x, nd) for x in xs], axis=0)
+            )
+            params = self.draw(rng, shapes_arr)
+        items = [
+            self.apply(x, params, i, origin=None if origins is None else origins[i], record_params=rec)
+            for i, x in enumerate(xs)
+        ]
+        return _stack_batch_outputs(items)
 
     def __call__(
         self,

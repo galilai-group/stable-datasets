@@ -93,3 +93,47 @@ class VideoStorage(Storage):
         return CacheOpenResult(
             backend=backend, num_rows=backend.num_rows, layout=cls.layout, metadata=backend.metadata
         )
+
+    def loader(
+        self,
+        dataset,
+        batch_size: int,
+        *,
+        frames: int | None = None,
+        stride: int | None = None,
+        **kwargs,
+    ):
+        """Return a unified :class:`~stable_datasets.loading.PlanLoader` yielding decoded video clip batches."""
+        from ..features.video import Video
+        from ..loading import PlanLoader
+        from ..schema import VideoDecodeConfig
+
+        video_col = next((k for k, f in dataset.features.items() if isinstance(f, Video)), None)
+        ds = dataset
+        if video_col is not None:
+            cur_cfg = ds._video_decode_config
+            if cur_cfg is not None:
+                upd = {}
+                if frames is not None:
+                    upd["num_frames"] = int(frames)
+                if stride is not None:
+                    upd["frame_stride"] = int(stride)
+                if upd:
+                    ds = ds.set_video_decode(cur_cfg, **upd)
+            else:
+                num_frames = int(frames) if frames is not None else int(getattr(ds._backend, "window_length", 1))
+                frame_stride = int(stride) if stride is not None else int(getattr(ds._backend, "frame_skip", 0)) + 1
+                cfg = VideoDecodeConfig(
+                    column=video_col,
+                    num_frames=num_frames,
+                    frame_stride=frame_stride,
+                    layout="TCHW",
+                    dtype="float32",
+                    scale="zero_one",
+                    output="torch",
+                )
+                if ds._indices is None:
+                    ds = ds.set_video_decode(cfg)
+                else:
+                    ds = ds._shallow_copy(_video_decode_config=cfg)
+        return PlanLoader.from_dataset(ds, batch_size, **kwargs)

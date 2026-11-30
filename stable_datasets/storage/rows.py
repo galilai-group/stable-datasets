@@ -66,6 +66,12 @@ class RowStorage(Storage):
         num_rows = backend.num_rows if other_version else meta.num_rows
         return CacheOpenResult(backend=backend, num_rows=num_rows, layout=cls.layout, metadata=meta)
 
+    def loader(self, dataset, batch_size: int, **kwargs):
+        """Return a unified :class:`~stable_datasets.loading.PlanLoader` over this row-stored dataset."""
+        from ..loading import PlanLoader
+
+        return PlanLoader.from_dataset(dataset, batch_size, **kwargs)
+
 
 def write_lance_cache(
     generator,

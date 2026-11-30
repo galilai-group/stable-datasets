@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Units, grid_cover, ragged_unit_ranges
+from .base import Units, cover_grid_or_regions, ragged_unit_ranges
 
 
 class RestartJpeg:
@@ -21,11 +21,11 @@ class RestartJpeg:
         return np.stack([np.asarray(meta["h"])[record], np.asarray(meta["w"])[record]], 1).astype(np.int64)
 
     def cover(self, meta, record, boxes) -> Units:
-        """MCUs of each record a box ``(y0, x0, y1, x1)`` overlaps, in raster order."""
+        """MCUs of each record a box ``(y0, x0, y1, x1)`` or multi-box ``Regions`` overlaps, in raster order."""
         record = np.asarray(record, np.int64)
         shape = np.stack([meta["h"][record], meta["w"][record]], 1)
         unit = np.stack([meta["mcu_h"][record], meta["mcu_w"][record]], 1)
-        return grid_cover(shape, unit, boxes)
+        return cover_grid_or_regions(shape, unit, boxes)
 
     @staticmethod
     def header_size(meta, record) -> np.ndarray:
@@ -95,12 +95,16 @@ def _assemble(tiles, ids, w, mh, mw, box) -> np.ndarray:
     """MCU tiles (n, mh, mw, ch) of raster ids covering a box -> the box's pixels (h, w, ch)."""
     y0, x0, y1, x1 = (int(v) for v in box)
     ch = tiles.shape[-1]
-    if len(ids) == 0:
-        return np.zeros((max(y1 - y0, 0), max(x1 - x0, 0), ch), np.uint8)
+    out_h, out_w = max(y1 - y0, 0), max(x1 - x0, 0)
+    if len(ids) == 0 or out_h == 0 or out_w == 0:
+        return np.zeros((out_h, out_w, ch), np.uint8)
     cols = -(-w // mw)
     r, c = ids // cols, ids % cols
-    r0, c0 = int(r.min()), int(c.min())
-    nr, nc = int(r.max()) - r0 + 1, int(c.max()) - c0 + 1
+    r0 = min(int(r.min()), y0 // mh)
+    c0 = min(int(c.min()), x0 // mw)
+    r1 = max(int(r.max()), (y1 - 1) // mh)
+    c1 = max(int(c.max()), (x1 - 1) // mw)
+    nr, nc = r1 - r0 + 1, c1 - c0 + 1
     grid = np.zeros((nr, nc, mh, mw, ch), np.uint8)
     grid[r - r0, c - c0] = tiles
     region = grid.transpose(0, 2, 1, 3, 4).reshape(nr * mh, nc * mw, ch)

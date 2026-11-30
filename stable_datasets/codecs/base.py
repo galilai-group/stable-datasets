@@ -58,9 +58,10 @@ class Codec(Protocol):
         """The pixels (voxels) of ``box`` from the record's header bytes and the fetched units ``ids``."""
         ...
 
-    def cover(self, meta: dict[str, np.ndarray], record: np.ndarray, boxes: np.ndarray) -> Units:
-        """Units of ``record[i]`` that ``boxes[i]`` needs. ``meta`` holds per-record arrays; a box is
-        ``(start_0, ..., start_k, stop_0, ..., stop_k)`` in the record's pixel (or voxel, or frame) coordinates."""
+    def cover(self, meta: dict[str, np.ndarray], record: np.ndarray, boxes) -> Units:
+        """Units of ``record[i]`` that ``boxes`` needs. ``meta`` holds per-record arrays; ``boxes`` is either
+        an ``(n, 2 * ndim)`` array of single boxes ``(start_0, ..., start_k, stop_0, ..., stop_k)`` or a CSR
+        multi-box :class:`~stable_datasets.transforms.Regions`."""
         ...
 
 
@@ -107,6 +108,60 @@ def grid_cover(shape: np.ndarray, unit: np.ndarray, boxes: np.ndarray) -> Units:
         else:
             ids += coord * strides[sample, d]
     return Units(offsets, ids)
+
+
+def grid_cover_regions(
+    shape: np.ndarray,
+    unit: np.ndarray,
+    boxes: np.ndarray,
+    offsets: np.ndarray,
+) -> Units:
+    """Vectorized deduplicated grid coverage over multi-box CSR regions.
+
+    ``shape``, ``unit``: ``(n, ndim)`` record sizes and cell sizes; ``boxes``: ``(M, 2 * ndim)`` starts then stops;
+    ``offsets``: ``(n + 1,)`` CSR offsets assigning boxes to samples. Every grid cell overlapped by one or more
+    boxes of sample ``i`` is returned at most once, in ascending row-major cell-id order.
+    """
+    shape = np.atleast_2d(np.asarray(shape, dtype=np.int64))
+    unit = np.broadcast_to(np.atleast_2d(np.asarray(unit, dtype=np.int64)), shape.shape)
+    boxes = np.asarray(boxes, dtype=np.int64)
+    offsets = np.asarray(offsets, dtype=np.int64)
+    n = len(offsets) - 1
+    if len(shape) != n:
+        raise ValueError(f"shape length {len(shape)} does not match {n} samples")
+    if len(boxes) == 0:
+        return Units(np.zeros(n + 1, dtype=np.int64), np.zeros(0, dtype=np.int64))
+
+    counts = np.diff(offsets)
+    box_sample = np.repeat(np.arange(n, dtype=np.int64), counts)
+    box_units = grid_cover(shape[box_sample], unit[box_sample], boxes)
+    if len(box_units.ids) == 0:
+        return Units(np.zeros(n + 1, dtype=np.int64), np.zeros(0, dtype=np.int64))
+
+    unit_sample = box_sample[box_units.sample()]
+    unit_id = box_units.ids
+
+    order = np.lexsort((unit_id, unit_sample))
+    s_sorted = unit_sample[order]
+    u_sorted = unit_id[order]
+    keep = np.empty(len(order), dtype=bool)
+    keep[0] = True
+    keep[1:] = (s_sorted[1:] != s_sorted[:-1]) | (u_sorted[1:] != u_sorted[:-1])
+    s_uniq = s_sorted[keep]
+    u_uniq = u_sorted[keep]
+
+    u_counts = np.bincount(s_uniq, minlength=n)
+    out_offsets = np.empty(n + 1, dtype=np.int64)
+    out_offsets[0] = 0
+    np.cumsum(u_counts, out=out_offsets[1:])
+    return Units(out_offsets, u_uniq)
+
+
+def cover_grid_or_regions(shape: np.ndarray, unit: np.ndarray, boxes_or_regions) -> Units:
+    """Dispatch ``Codec.cover`` for either single-box ``(n, 2 * ndim)`` arrays or multi-box CSR ``Regions``."""
+    if hasattr(boxes_or_regions, "boxes") and hasattr(boxes_or_regions, "offsets"):
+        return grid_cover_regions(shape, unit, boxes_or_regions.boxes, boxes_or_regions.offsets)
+    return grid_cover(shape, unit, boxes_or_regions)
 
 
 def ragged_unit_ranges(

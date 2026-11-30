@@ -17,7 +17,7 @@ from typing import Literal
 
 import numpy as np
 
-from ..codecs.base import Units, grid_cover
+from ..codecs.base import Units, grid_cover_regions
 
 
 RegionKind = Literal["box", "union", "sparse_patches"]
@@ -266,36 +266,7 @@ def cover_regions(shapes: np.ndarray, unit_sizes: np.ndarray, regions: Regions) 
     Every grid cell (MCU / chunk) overlapped by one or more boxes of sample ``i`` is returned at most once,
     in ascending row-major cell-id order.
     """
-    shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
-    unit_sizes = np.broadcast_to(np.atleast_2d(np.asarray(unit_sizes, dtype=np.int64)), shapes.shape)
-    n = len(regions)
-    if len(shapes) != n:
-        raise ValueError(f"shapes length {len(shapes)} does not match {n} samples")
-    if regions.num_boxes == 0:
-        return Units(np.zeros(n + 1, dtype=np.int64), np.zeros(0, dtype=np.int64))
-
-    box_sample = regions.sample_ids()
-    box_units = grid_cover(shapes[box_sample], unit_sizes[box_sample], regions.boxes)
-    if len(box_units.ids) == 0:
-        return Units(np.zeros(n + 1, dtype=np.int64), np.zeros(0, dtype=np.int64))
-
-    unit_sample = box_sample[box_units.sample()]
-    unit_id = box_units.ids
-
-    order = np.lexsort((unit_id, unit_sample))
-    s_sorted = unit_sample[order]
-    u_sorted = unit_id[order]
-    keep = np.empty(len(order), dtype=bool)
-    keep[0] = True
-    keep[1:] = (s_sorted[1:] != s_sorted[:-1]) | (u_sorted[1:] != u_sorted[:-1])
-    s_uniq = s_sorted[keep]
-    u_uniq = u_sorted[keep]
-
-    counts = np.bincount(s_uniq, minlength=n)
-    offsets = np.empty(n + 1, dtype=np.int64)
-    offsets[0] = 0
-    np.cumsum(counts, out=offsets[1:])
-    return Units(offsets, u_uniq)
+    return grid_cover_regions(shapes, unit_sizes, regions.boxes, regions.offsets)
 
 
 def token_footprints(

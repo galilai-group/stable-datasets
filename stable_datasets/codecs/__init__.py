@@ -7,7 +7,7 @@ A codec states its units so the planner never parses a format. Reference decoder
 calls; fast paths (GPU decoders, fused kernels) are checked against them.
 """
 
-from .base import Codec, Units, grid_cover
+from .base import Codec, Units, cover_grid_or_regions, grid_cover, grid_cover_regions
 from .chunks import Chunks
 from .jpeg import RestartJpeg
 
@@ -22,4 +22,13 @@ def get(name: str) -> Codec:
     return _CODECS[name]()
 
 
-__all__ = ["Chunks", "Codec", "RestartJpeg", "Units", "get", "grid_cover"]
+__all__ = [
+    "Chunks",
+    "Codec",
+    "RestartJpeg",
+    "Units",
+    "cover_grid_or_regions",
+    "get",
+    "grid_cover",
+    "grid_cover_regions",
+]

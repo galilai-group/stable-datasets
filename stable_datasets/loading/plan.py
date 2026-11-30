@@ -12,13 +12,48 @@ byte ranges; ranges of one file close together are merged into one read.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
 from ..codecs.base import Units
 from ..sources.ranges import Coalesced, coalesce
-from ..transforms import Chain
+from ..transforms import Chain, Compose, MultiView, Op, RandomApply, RandomChoice, Regions
+from ..transforms.compiler import CompiledPipeline
 from .sampling import Sampler, SamplingIndex, Uniform
+
+
+def _chain_draw(chain: Any, rng: np.random.Generator, shapes: np.ndarray) -> Any:
+    if chain is None or (isinstance(chain, Compose) and len(chain) == 0):
+        return []
+    params = chain.draw(rng, shapes)
+    if isinstance(params, dict) and "_in" not in params:
+        params["_in"] = shapes
+    return params
+
+
+def _chain_regions(chain: Any, params: Any, shapes: np.ndarray) -> Regions:
+    if chain is None or (isinstance(chain, Compose) and len(chain) == 0):
+        return Regions.full(shapes)
+    if isinstance(chain, CompiledPipeline):
+        return _chain_regions(chain.transform, params, shapes)
+    if isinstance(chain, (Compose, MultiView)):
+        return chain.regions(params)
+    if isinstance(chain, (RandomApply, RandomChoice)):
+        return chain.regions(params, None, shapes)
+    if isinstance(chain, Op):
+        out_s = np.asarray(chain.out_shape(params, shapes), dtype=np.int64)
+        return chain.regions(params, Regions.full(out_s), shapes)
+    # Fallback for custom chain objects implementing .region(params)
+    return Regions.from_boxes(chain.region(params))
+
+
+def _chain_apply(chain: Any, x: Any, params: Any, i: int, origin: np.ndarray) -> Any:
+    if chain is None or (isinstance(chain, Compose) and len(chain) == 0):
+        return x
+    if isinstance(chain, CompiledPipeline):
+        chain = chain.transform
+    return chain.apply(x, params, i, origin=origin)
 
 
 @dataclass(frozen=True)
@@ -59,15 +94,16 @@ class Records:
 @dataclass(frozen=True)
 class Plan:
     """One batch. Per sample: rows (sampling-index rows), record, label (or None), base (the sampling box in record
-    coordinates), params (one dict per chain op, drawn inside base), boxes (the region read, record coordinates),
-    units (CSR unit ids). Per piece (each sample's header, then each unit): piece_sample, piece_unit (-1 for a
-    header), fid, offset, size. reads: the coalesced reads covering every piece."""
+    coordinates), params (drawn inside base), boxes (the enclosing region read, record coordinates), units (CSR unit
+    ids). Per piece (each sample's header, then each unit): piece_sample, piece_unit (-1 for a header), fid, offset,
+    size. reads: the coalesced reads covering every piece. regions: exact multi-box CSR ``Regions`` in record
+    coordinates that produced ``units``."""
 
     rows: np.ndarray
     record: np.ndarray
     label: np.ndarray | None
     base: np.ndarray
-    params: list
+    params: Any
     boxes: np.ndarray
     units: Units
     piece_sample: np.ndarray
@@ -76,6 +112,7 @@ class Plan:
     offset: np.ndarray
     size: np.ndarray
     reads: Coalesced
+    regions: Regions | None = None
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -96,15 +133,27 @@ COALESCE_GAP = 16
 
 
 class Planner:
-    def __init__(self, codec, records: Records, chain: Chain, *, index: SamplingIndex | None = None,
-                 sampler: Sampler | None = None, gap: int = COALESCE_GAP):  # fmt: skip
+    def __init__(
+        self,
+        codec,
+        records: Records,
+        chain: Chain | Any = None,
+        *,
+        index: SamplingIndex | None = None,
+        sampler: Sampler | None = None,
+        gap: int = COALESCE_GAP,
+    ):
         self.codec, self.records, self.chain = codec, records, chain
         self.index = index if index is not None else SamplingIndex.whole(len(records))
         self.sampler = sampler or Uniform()
         self.gap = int(gap)
 
-    def plan(self, rng: np.random.Generator, n: int, rows=None) -> Plan:
-        """A plan for ``n`` samples drawn by the sampler (or for the given sampling-index rows)."""
+    def plan(self, rng: np.random.Generator, n: int, rows=None, *, full_decode: bool = False) -> Plan:
+        """A plan for ``n`` samples drawn by the sampler (or for the given sampling-index rows).
+
+        When ``full_decode=True`` (used by ``reference=True``), skips selective region pushdown and plans full-base
+        unit reads while still drawing identical transform parameters from ``rng``.
+        """
         rec, codec = self.records, self.codec
         rows = self.sampler.draw(rng, self.index, n) if rows is None else np.asarray(rows, np.int64)
         record = np.asarray(self.index.record, np.int64)[rows]
@@ -112,22 +161,41 @@ class Planner:
         nd = full.shape[1]
         base = self.index.boxes(rows, full)
         base = np.concatenate([np.clip(base[:, :nd], 0, full), np.clip(base[:, nd:], 0, full)], 1)
-        params = self.chain.draw(rng, base[:, nd:] - base[:, :nd])
-        local = self.chain.region(params)
-        boxes = local + np.tile(base[:, :nd], 2)
-        units = codec.cover(rec.meta, record, boxes)
+        base_shapes = base[:, nd:] - base[:, :nd]
+        params = _chain_draw(self.chain, rng, base_shapes)
+        if full_decode:
+            local_regions = Regions.full(base_shapes)
+        else:
+            local_regions = _chain_regions(self.chain, params, base_shapes)
+        record_regions = local_regions.translate(base[:, :nd]).clip(full)
+        boxes = record_regions.bounding_boxes(full)
+        units = codec.cover(rec.meta, record, record_regions)
         ustart, usize = codec.unit_ranges(rec.meta, rec.ragged, rec.ragged_off, record, units)
         hsize = codec.header_size(rec.meta, record)
         k = len(rows)
-        piece_sample = np.concatenate([np.arange(k), units.sample()])
-        piece_unit = np.concatenate([np.full(k, -1), units.ids])
+        piece_sample = np.concatenate([np.arange(k, dtype=np.int64), units.sample()])
+        piece_unit = np.concatenate([np.full(k, -1, dtype=np.int64), units.ids])
         start = np.concatenate([np.zeros(k, np.int64), ustart])
         size = np.concatenate([hsize, usize]).astype(np.int64)
         fid = rec.fid[record][piece_sample]
         offset = rec.pos[record][piece_sample] + start
         label = None if self.index.label is None else np.asarray(self.index.label)[rows]
-        return Plan(rows, record, label, base, params, boxes, units, piece_sample, piece_unit, fid, offset, size,
-                    coalesce(fid, offset, size, self.gap))  # fmt: skip
+        return Plan(
+            rows,
+            record,
+            label,
+            base,
+            params,
+            boxes,
+            units,
+            piece_sample,
+            piece_unit,
+            fid,
+            offset,
+            size,
+            coalesce(fid, offset, size, self.gap),
+            record_regions,
+        )
 
 
 def fetch(plan: Plan, source) -> tuple[np.ndarray, np.ndarray]:
@@ -135,6 +203,8 @@ def fetch(plan: Plan, source) -> tuple[np.ndarray, np.ndarray]:
     r = plan.reads
     at = np.concatenate(([0], np.cumsum(r.size)))
     buf = np.empty(int(at[-1]), np.uint8)
+    if len(r.size) == 0:
+        return buf, np.empty(0, dtype=np.int64)
     if hasattr(source, "read_into"):
         source.read_into(r.fid, r.offset, r.size, buf, at[:-1])
     else:
@@ -165,6 +235,6 @@ def fetch_and_decode(plan: Plan, planner: Planner, source) -> list:
     buf, piece_start = fetch(plan, source)
     origin = plan.origin
     return [
-        planner.chain.apply(decode_sample(plan, planner, buf, piece_start, i), plan.params, i, origin=origin[i])
+        _chain_apply(planner.chain, decode_sample(plan, planner, buf, piece_start, i), plan.params, i, origin[i])
         for i in range(len(plan))
     ]

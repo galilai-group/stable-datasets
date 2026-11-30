@@ -33,10 +33,8 @@ from .backends.table import TableBackend
 from .features.video import decode_frame_blobs, decode_store_window
 from .formatting import get_formatter
 from .schema import (
-    Array3D,
     DatasetInfo,
     Features,
-    Image,
     Value,
     Video,
     VideoDecodeConfig,
@@ -104,9 +102,6 @@ class StableDataset:
             decode_images=_decode_images,
             cache_dir=self._cache_dir,
         )
-
-        # Precompute whether we have binary columns (Image/Array3D/Video).
-        self._has_binary_cols = any(isinstance(f, (Image, Array3D, Video)) for f in features.values())
 
         # Cache row count
         if self._indices is not None:
@@ -200,40 +195,14 @@ class StableDataset:
         except TypeError:
             raise TypeError(f"Unsupported index type: {type(idx)}") from None
         physical = int(self._indices[idx]) if self._indices is not None else idx
-        row = self._backend.get_row(physical)
-        row = self._formatter.format_row(row)
-        row = self._apply_video_decode_row(row, sample_index=idx)
+        row = self.storage.read_row(self, physical)
+        row = self.storage.format_row(self, row, sample_index=idx)
         if self._transform is not None:
             row = self._transform(row)
         return row
 
     def __getitems__(self, indices: list[int]) -> list[dict]:
-        """Batched sample loading (called by PyTorch DataLoader).
-
-        Policy is backend-sensitive. TableBackend's ``slice(i, 1)`` on
-        an mmap'd table is zero-copy and unbeatable per-row, while its
-        ``take`` rebuilds chunk offsets -- so for binary columns the
-        per-row loop wins. LanceBackend inverts this: every call
-        crosses the Python<->Rust async boundary at fixed cost, so the
-        batched ``take`` path amortizes it and the per-row loop is
-        catastrophic. Backends advertise their preference via
-        ``prefer_batched_take``; when absent it defaults to False
-        (Arrow's shape).
-        """
-        prefer_batched = getattr(self._backend, "prefer_batched_take", False)
-        if self._has_binary_cols and not prefer_batched:
-            rows = []
-            sample_indices = []
-            for idx in indices:
-                normalized = self._normalize_index(int(idx))
-                physical = int(self._indices[normalized]) if self._indices is not None else normalized
-                rows.append(self._formatter.format_row(self._backend.get_row(physical)))
-                sample_indices.append(normalized)
-            rows = self._apply_video_decode_batch(rows, sample_indices=sample_indices)
-            if self._transform is not None:
-                rows = [self._transform(row) for row in rows]
-            return rows
-
+        """Batched sample loading via ``self.storage``."""
         idx_array = np.asarray(indices, dtype=np.int64)
         sample_indices = [self._normalize_index(int(idx)) for idx in idx_array.tolist()]
         if self._indices is not None:
@@ -241,7 +210,7 @@ class StableDataset:
         else:
             idx_array = np.asarray(sample_indices, dtype=np.int64)
 
-        return self._format_table(self._backend.take(idx_array), sample_indices)
+        return self._format_table(self.storage.read_rows(self, idx_array), sample_indices)
 
     def __iter__(self):
         """Iterate over all rows, yielding decoded dicts."""
@@ -268,21 +237,16 @@ class StableDataset:
             yield from self._format_table(batch, sample_indices)
 
     def _iter_positions(self, positions, chunk_size: int = _ROW_CHUNK_SIZE):
-        """Yield the rows at the logical ``positions``.
-
-        Read each chunk of rows with one batched ``take``. Apply the same
-        format, video decode and transform steps as ``__getitems__``.
-        """
+        """Yield the rows at the logical ``positions`` via ``self.storage``."""
         positions = np.asarray(positions, dtype=np.int64)
         for start in range(0, len(positions), chunk_size):
             chunk = positions[start : start + chunk_size]
             physical = self._indices[chunk] if self._indices is not None else chunk
-            yield from self._format_table(self._backend.take(physical), chunk.tolist())
+            yield from self._format_table(self.storage.read_rows(self, physical), chunk.tolist())
 
     def _format_table(self, columns, sample_indices: list[int]) -> list[dict]:
         """Format, decode and transform a batch of rows (backend :class:`Columns`)."""
-        rows = self._formatter.format_batch(columns)
-        rows = self._apply_video_decode_batch(rows, sample_indices=sample_indices)
+        rows = self.storage.format_columns(self, columns, sample_indices)
         if self._transform is not None:
             rows = [self._transform(row) for row in rows]
         return rows
