@@ -1,5 +1,16 @@
 # Unreleased
 
+- `materialize`: a lossy or task-specific copy of a dataset, made once and reused (`docs/source/introduction/materialize.rst`)
+  - `codec.prepare(raw, **opts)` for every media feature (`ImagePrep`, `AudioPrep`, `SeriesPrep`, `TextPrep`,
+    `VideoPrep`): frozen options validated when built, `describe()` as JSON, `check_chain` for provenance warnings
+  - `load_dataset(builder, ..., materialize={...}, path=..., overwrite=...)` and `ds.materialize(path, ...)`: reuse a
+    matching store; else convert from the canonical cache with no download; else stream download -> convert -> save
+    in one pass. Stores are staged in `<path>.tmp`, renamed when complete, and carry `materialize.json`;
+    `MaterializeWarning` on upscaling and on a second lossy encode. Plain loads stay canonical
+  - `ResizedImageStorage` (`resized-images`): image columns stored as restart-coded JPEG by the same `ImagePrep`, read
+    through the planner with the `FAST` decode and view paths
+  - views of a dataset keep its storage layout (`select`, `filter`, `shuffle` dropped it)
+
 - transform UX and fusion fixes
   - column inference: ops no longer need `source=`. Standing alone an op reads its modality default; attached to a
     dataset (`ds.loader`, `PlanLoader.from_dataset`, `compile_pipeline(..., features=)`) every unset op and bare

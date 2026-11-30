@@ -1,0 +1,165 @@
+"""Image prep: resize and re-encode as baseline JPEG with restart markers (the units of ``RestartJpeg``).
+
+    ImagePrep.prepare(raw, max_side=256)                         # longest side <= 256
+    ImagePrep.prepare(raw, max_size=(224, 320), quality=85)      # fits a 224 x 320 box
+    ImagePrep.prepare(jpeg_bytes)                                # no resize: a lossless restart re-code
+
+Images are only ever made smaller: one that already fits is left as it is. A baseline JPEG that needs no resize and
+no explicit ``quality`` is re-coded bit for bit (restart markers added, pixels untouched); anything else is decoded,
+resized (Lanczos) and encoded as RGB at ``quality`` (90 unless set).
+"""
+
+from __future__ import annotations
+
+import io
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from .prepare import Prep
+
+
+_DEFAULT_QUALITY = 90
+
+
+@dataclass(frozen=True)
+class ImagePrep(Prep):
+    """max_side: longest side cap. max_size: (height, width) box to fit (an int is a square box); one of the two.
+    quality: JPEG quality 1-100; setting it re-encodes even when no resize is needed. restart_interval: MCUs per
+    restart marker (1 makes every MCU a unit that decodes alone, which ``RestartJpeg`` needs)."""
+
+    feature = "Image"
+    stored_format = "raw"
+
+    max_side: int | None = None
+    max_size: int | tuple[int, int] | None = None
+    quality: int | None = None
+    restart_interval: int = 1
+
+    def __post_init__(self):
+        if self.max_side is not None and self.max_size is not None:
+            raise ValueError("pass max_side or max_size, not both")
+        if self.max_side is not None:
+            _positive(self.max_side, "max_side")
+        if self.max_size is not None:
+            size = (self.max_size, self.max_size) if isinstance(self.max_size, int) else tuple(self.max_size)
+            if len(size) != 2:
+                raise ValueError(f"max_size must be an int or (height, width), got {self.max_size!r}")
+            for v in size:
+                _positive(v, "max_size")
+            object.__setattr__(self, "max_size", size)
+        if self.quality is not None and not (isinstance(self.quality, int) and 1 <= self.quality <= 100):
+            raise ValueError(f"quality must be an int in [1, 100], got {self.quality!r}")
+        _positive(self.restart_interval, "restart_interval")
+
+    @property
+    def box(self) -> tuple[int, int] | None:
+        """The (height, width) box images are fitted into, or None."""
+        if self.max_side is not None:
+            return (self.max_side, self.max_side)
+        return self.max_size
+
+    def __call__(self, raw) -> bytes:
+        data = _as_bytes(raw)
+        from PIL import Image as PILImage
+
+        img = PILImage.open(io.BytesIO(data))
+        width, height = img.size
+        target = self._target(height, width)
+        if target is None and self.quality is None and img.format == "JPEG" and img.mode == "RGB":
+            out = self._recode(data)
+            if out is not None:
+                return out
+        if target is not None:
+            img.draft("RGB", (target[1], target[0]))  # JPEG: decode at a reduced DCT scale, still >= the target
+        img = img.convert("RGB")
+        if target is not None and img.size != (target[1], target[0]):
+            img = img.resize((target[1], target[0]), PILImage.LANCZOS)
+        return self._encode(img)
+
+    def _target(self, height: int, width: int) -> tuple[int, int] | None:
+        """(height, width) after resizing, or None when the image already fits (never upscales)."""
+        box = self.box
+        if box is None:
+            return None
+        scale = min(box[0] / height, box[1] / width)
+        if scale >= 1:
+            return None
+        return max(1, round(height * scale)), max(1, round(width * scale))
+
+    def _recode(self, data: bytes) -> bytes | None:
+        from . import jpeg_restart
+
+        buf = np.frombuffer(data, np.uint8)
+        out, off, status = jpeg_restart.to_restart(buf, np.array([0, len(buf)], np.int64), self.restart_interval)
+        return out[: off[1]].tobytes() if status[0] >= 0 else None
+
+    def _encode(self, img) -> bytes:
+        from . import jpeg_restart
+
+        quality = self.quality or _DEFAULT_QUALITY
+        if self.restart_interval == 1:
+            out, off = jpeg_restart.encode(np.asarray(img)[None], quality)
+            return out[: off[1]].tobytes()
+        plain = io.BytesIO()
+        img.save(plain, format="JPEG", quality=quality, subsampling=2)
+        buf = np.frombuffer(plain.getvalue(), np.uint8)
+        out, off, status = jpeg_restart.to_restart(
+            buf, np.array([0, len(buf)], np.int64), self.restart_interval, False
+        )
+        if status[0] < 0:
+            raise ValueError("re-coding the encoded image failed")
+        return out[: off[1]].tobytes()
+
+    def output_feature(self, feature):
+        from ..features.image import Image
+
+        return Image(encode_format="JPEG")
+
+    def check_chain(self, previous: dict) -> list[str]:
+        """Upscaling and double lossy re-encoding of an image column that ``previous`` already prepared."""
+        bound = _bound(previous)
+        mine = _bound(self.describe())
+        out = []
+        if mine is not None and bound is not None and mine > bound:
+            out.append(
+                f"asked for a longest side of {mine}px but the source images were already reduced to {bound}px: "
+                "images are never upscaled, so they stay at that size"
+            )
+        was_lossy = previous.get("quality") is not None or bound is not None
+        reencodes = self.quality is not None or (mine is not None and (bound is None or mine < bound))
+        if was_lossy and reencodes:
+            out.append(
+                "re-encoding images that were already JPEG-compressed by materialize loses quality twice; "
+                "materialize from the canonical dataset (load_dataset(...) without materialize) to compress once"
+            )
+        return out
+
+
+def _bound(desc: dict) -> int | None:
+    side, size = desc.get("max_side"), desc.get("max_size")
+    if side is not None:
+        return int(side)
+    return None if size is None else int(max(size))
+
+
+def _positive(value, name: str) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError(f"{name} must be a positive int, got {value!r}")
+
+
+def _as_bytes(raw) -> bytes:
+    if isinstance(raw, bytes | bytearray | memoryview):
+        return bytes(raw)
+    if isinstance(raw, str | Path):
+        return Path(raw).read_bytes()
+    from PIL import Image as PILImage
+
+    if isinstance(raw, np.ndarray):
+        raw = PILImage.fromarray(raw)
+    if isinstance(raw, PILImage.Image):
+        buf = io.BytesIO()
+        raw.save(buf, format="PNG")
+        return buf.getvalue()
+    raise TypeError(f"cannot prepare an image from {type(raw).__name__}")

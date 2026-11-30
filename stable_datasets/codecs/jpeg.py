@@ -188,6 +188,13 @@ class RestartJpeg:
         return DCT_SCALE_DENOM.get(self.dct_scale)
 
     @staticmethod
+    def prepare(raw, **opts) -> bytes:
+        """``raw`` as restart-coded JPEG bytes, resized by ``max_side`` / ``max_size`` (see :class:`ImagePrep`)."""
+        from .image import ImagePrep
+
+        return ImagePrep.prepare(raw, **opts)
+
+    @staticmethod
     def shapes(meta, record) -> np.ndarray:
         record = np.asarray(record, np.int64)
         return np.stack([np.asarray(meta["h"])[record], np.asarray(meta["w"])[record]], 1).astype(np.int64)

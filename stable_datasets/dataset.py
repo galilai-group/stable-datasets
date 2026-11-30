@@ -447,6 +447,34 @@ class StableDataset:
             _cache_dir=self._cache_dir,
         )
 
+    # -- Materializing a task's copy ------------------------------------------
+
+    def materialize(
+        self,
+        path: Path | str | None = None,
+        spec: Mapping | None = None,
+        *,
+        overwrite: bool = False,
+        workers: int | None = None,
+        **opts,
+    ) -> StableDataset:
+        """A lossy or task-specific copy of this dataset (or its selected rows) stored at ``path``, made once and reused.
+
+        Options are the codec prep's: flat keywords for a dataset with one media column
+        (``ds.materialize(path, max_side=256)``), or one dict per column (``ds.materialize(path, image={...})`` or
+        ``spec={"image": {...}}``). ``path=None`` picks a directory next to this dataset's cache. An existing store
+        at ``path`` is reused when its source and options match, and raises ``ValueError`` when they do not unless
+        ``overwrite=True``. The result is a dataset like any other, and can be materialized again (a warning says when
+        that would upscale or re-encode lossily). See :mod:`stable_datasets.materialize`.
+        """
+        from .materialize import materialize_dataset
+
+        if spec is not None and opts:
+            raise TypeError("pass the options as spec= or as keywords, not both")
+        return materialize_dataset(
+            self, path, spec if spec is not None else opts, overwrite=overwrite, workers=workers
+        )
+
     # -- Column mutations -----------------------------------------------------
 
     def _logical_rows(self):
@@ -641,6 +669,7 @@ class StableDataset:
             features=self._features,
             info=self._info,
             backend=self._backend,
+            storage=self._storage,
             _indices=np.asarray(indices, dtype=np.int64),
             _format_type=self._format_type,
             _decode_images=self._decode_images,
@@ -1054,6 +1083,15 @@ def _layout_video_frames(frames: np.ndarray, layout: str) -> np.ndarray:
 
 class StableDatasetDict(dict):
     """Dict of ``split_name -> StableDataset``."""
+
+    def materialize(self, path: Path | str | None = None, spec: Mapping | None = None, **kwargs) -> StableDatasetDict:
+        """Each split materialized (see :meth:`StableDataset.materialize`), at ``path/<split>`` when ``path`` is given."""
+        return StableDatasetDict(
+            {
+                name: ds.materialize(None if path is None else Path(path) / name, spec, **kwargs)
+                for name, ds in self.items()
+            }
+        )
 
     def set_video_decode(
         self,

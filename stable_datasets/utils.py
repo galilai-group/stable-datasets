@@ -32,6 +32,7 @@ from .cache import (
     write_split_manifest,
 )
 from .dataset import StableDataset, StableDatasetDict
+from .materialize import materialize_builder
 from .schema import BuilderConfig, DatasetSource, DownloadInfo, Version
 from .splits import Split, SplitGenerator
 from .storage.base import Storage, storage_of
@@ -316,6 +317,10 @@ class BaseDatasetBuilder:
         storage_options=None,
         decode_video=None,
         storage=None,
+        materialize=None,
+        path=None,
+        overwrite=False,
+        workers=None,
         **kwargs,
     ):
         """
@@ -335,6 +340,14 @@ class BaseDatasetBuilder:
             storage: How to store the dataset (a stable_datasets.storage.Storage such as VideoStorage, or an alias
                 such as "mp4", "jpeg" or "frames"; default: the builder's STORAGE, else what the features declare).
                 Part of the cache fingerprint.
+            materialize: Load a lossy, task-specific copy instead of the canonical dataset: the codec prep options
+                (``{"max_side": 128}`` for a dataset with one media column, else ``{"image": {...}}``). The copy
+                is made once from the canonical cache (or streamed from the download when there is none) and reused;
+                see :mod:`stable_datasets.materialize`. None (default): the canonical, lossless dataset.
+            path: Where the materialized copy is stored (a directory per split when ``split`` is None). Default: next
+                to the canonical cache.
+            overwrite: Replace a materialized store at ``path`` that holds different options instead of raising.
+            workers: Converter threads for ``materialize`` (default: up to 8, by CPUs).
             decode_video: Optional read-time video decode config or mapping.
                 This is applied after cache open/build and is not part of the
                 cache fingerprint.
@@ -368,6 +381,12 @@ class BaseDatasetBuilder:
 
         features = instance._dataset_info.features
         requested = storage if storage is not None else cls.STORAGE
+        if isinstance(requested, Storage) and requested.layout == "resized-images":
+            if materialize is not None:
+                raise TypeError("storage=ResizedImageStorage(...) is a materialize: pass one or the other")
+            materialize, requested = requested.spec(features), None
+        if materialize is None and (path is not None or overwrite or workers is not None):
+            raise TypeError("path, overwrite and workers are materialize options: pass materialize=")
         if requested is None:
             layout = storage_of(features)
         else:  # the features declare the storage's settings, so they are part of the cache key
@@ -415,15 +434,35 @@ class BaseDatasetBuilder:
                 f"If the builder has new splits, delete {manifest_path}."
             )
         wanted = split_names if split is None or split_names is None else [split]
-        if wanted is not None and all(_is_built(name) for name in wanted):
+
+        def _generators() -> list:
+            generated = instance._split_generators()
+            names = [sg.name for sg in generated]
+            write_split_manifest(manifest_path, names, storage_options)
+            if split is not None and split not in names:
+                raise ValueError(f"Split '{split}' not found. Available: {names}")
+            return generated
+
+        if materialize is not None:
+            splits_data = materialize_builder(
+                instance=instance,
+                features=features,
+                split=split,
+                split_names=split_names,
+                opts=materialize,
+                path=path,
+                overwrite=overwrite,
+                workers=workers,
+                shard_dir=_shard_dir,
+                is_built=_is_built,
+                open_split=_open_split,
+                generators=_generators,
+            )
+        elif wanted is not None and all(_is_built(name) for name in wanted):
             splits_data = {name: _open_split(name) for name in wanted}
         else:
             # 5) Cache miss: download raw files and build the wanted splits.
-            split_generators = instance._split_generators()
-            split_names = [sg.name for sg in split_generators]
-            write_split_manifest(manifest_path, split_names, storage_options)
-            if split is not None and split not in split_names:
-                raise ValueError(f"Split '{split}' not found. Available: {split_names}")
+            split_generators = _generators()
 
             splits_data = {}
             for sg in split_generators:

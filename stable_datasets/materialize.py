@@ -1,0 +1,396 @@
+"""Materialize: a task's lossy or task-specific copy of a dataset, made once and reused.
+
+    ds = CIFAR10(split="train")                                      # canonical, lossless; downloads once
+    fast = CIFAR10(split="train", materialize={"max_side": 128})     # a materialized copy (a path is picked)
+    fast = ds.materialize("/scratch/c10-128", max_side=128)          # the same, from a loaded dataset
+    fast = ds.materialize(None, image={"max_side": 128})             # one dict per media column (several columns)
+
+Options are the fields of the codec's prep (``stable_datasets.codecs``): ``max_side`` / ``quality`` for images,
+``sample_rate`` / ``mono`` for audio, ``window`` / ``lowpass`` for 1D series, ``tokenizer`` for text, ``short_edge`` /
+``keyint`` for video. Plain ``load_dataset`` (no ``materialize``) is never changed by any of this.
+
+Three-step lookup, nothing is converted twice and nothing is downloaded when it can be avoided:
+
+1. the target exists with a matching ``materialize.json``: it is opened (a different source or options raise
+   ``ValueError`` unless ``overwrite=True``);
+2. the canonical cache is on disk: it is converted from there;
+3. otherwise download, convert and save are one streaming pass (``examples -> converter threads -> Lance writer``);
+   no canonical cache is written and no intermediate files are kept.
+
+A store is written to ``<target>.tmp`` and renamed when complete, so an interrupted run leaves no half store, and
+its ``materialize.json`` (source, options, earlier options when chained) is what chained ``materialize`` calls warn
+from: asking for more pixels than a reduced copy has, or re-encoding a JPEG twice.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import warnings
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+from loguru import logger as logging
+
+from . import _uri
+from .cache import _writer_lock, open_cache
+from .codecs.prepare import Prep, prep_class
+from .schema import Features, Video
+
+
+MATERIALIZE_FILE = "materialize.json"
+_FORMAT = 1
+_ROWS_PER_READ = 1024
+
+
+class MaterializeWarning(UserWarning):
+    """A materialize that is allowed but probably not what was meant (upscaling, a second lossy encode)."""
+
+
+# -- options -----------------------------------------------------------------------------------------------------
+
+
+def resolve_spec(features: Features, opts: Mapping) -> dict[str, Prep]:
+    """The prep of each column the options name: a ``{column: options}`` dict, or flat options when the dataset has
+    one media column."""
+    media = [name for name, f in features.items() if prep_class(f) is not None]
+    if not opts:
+        raise ValueError(f"materialize needs options, e.g. {{'max_side': 256}}; media columns: {media}")
+    if all(isinstance(v, Mapping) for v in opts.values()):
+        per_column = {name: dict(v) for name, v in opts.items()}
+    elif len(media) == 1:
+        per_column = {media[0]: dict(opts)}
+    else:
+        raise ValueError(
+            f"{len(media)} media columns {media}: say which one gets which options, "
+            f"materialize={{{media[0]!r}: {{...}}, ...}}"
+        )
+    spec = {}
+    for name, column_opts in per_column.items():
+        if name not in features:
+            raise ValueError(f"materialize names column {name!r}; the dataset has {list(features)}")
+        cls = prep_class(features[name])
+        if cls is None:
+            raise ValueError(
+                f"column {name!r} ({features[name]!r}) has nothing to materialize; media columns: {media}"
+            )
+        spec[name] = cls.build(**column_opts)
+    return spec
+
+
+def _spec_json(spec: Mapping[str, Prep]) -> dict:
+    return json.loads(json.dumps({name: prep.describe() for name, prep in sorted(spec.items())}))
+
+
+def _digest(*parts) -> str:
+    return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+# -- converting ---------------------------------------------------------------------------------------------------
+
+
+def convert(
+    examples: Iterable, features: Features, plan: Mapping[str, Prep], *, workers: int | None = None
+) -> Iterator:
+    """``(key, example)`` pairs with every column of ``plan`` prepared, in order, by ``workers`` threads (decoding,
+    resizing and encoding release the GIL). At most ``4 * workers`` examples are in flight, so memory stays flat."""
+    if workers is None:
+        from ._native import usable_cpus
+
+        workers = min(8, usable_cpus())
+
+    def one(item):
+        key, example = item
+        out = dict(example)
+        for name, prep in plan.items():
+            value = example.get(name)
+            if value is not None:
+                stored = features[name].encode(value)
+                out[name] = prep(features[name].format(stored, format_type=prep.stored_format))
+        return key, out
+
+    if workers <= 1:
+        yield from map(one, examples)
+        return
+    pool = ThreadPoolExecutor(workers)
+    pending: deque = deque()
+    try:
+        for item in examples:
+            pending.append(pool.submit(one, item))
+            if len(pending) >= 4 * workers:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _stored_rows(ds) -> Iterator:
+    """``(row, stored example)`` of every row of a dataset (its view's rows, in order), as the cache keeps them."""
+    for start in range(0, len(ds), _ROWS_PER_READ):
+        positions = np.arange(start, min(start + _ROWS_PER_READ, len(ds)), dtype=np.int64)
+        physical = ds._indices[positions] if ds._indices is not None else positions
+        yield from zip(positions.tolist(), ds._backend.take(physical).rows())
+
+
+# -- layouts ------------------------------------------------------------------------------------------------------
+
+
+def _layout(features: Features, spec: Mapping[str, Prep]):
+    """``(storage, plan, output features)``: the layout that writes the store, the preps it leaves to the caller
+    (``convert``), and the features of the result. Images go through ``ResizedImageStorage`` (restart-coded JPEG,
+    loadable with the planner's FAST decode); a video column is a ``VideoStorage``; the rest is plain rows."""
+    from .codecs.image import ImagePrep
+    from .codecs.video import VideoPrep
+    from .storage.resized import ResizedImageStorage
+    from .storage.rows import RowStorage
+
+    out = Features({name: spec[name].output_feature(f) if name in spec else f for name, f in features.items()})
+    videos = [name for name, prep in spec.items() if isinstance(prep, VideoPrep)]
+    if videos:
+        if len(spec) > 1:
+            raise ValueError("a video column is materialized on its own: it becomes a VideoStorage store")
+        storage = spec[videos[0]].storage()
+        return storage, {}, storage.apply(out)
+    images = {name: prep for name, prep in spec.items() if isinstance(prep, ImagePrep)}
+    first = next(iter(images.values()), None)
+    if first is not None and all(p.describe() == first.describe() for p in images.values()):
+        prep = first
+        storage = ResizedImageStorage(
+            max_side=prep.max_side,
+            max_size=prep.max_size,
+            quality=prep.quality,
+            restart_interval=prep.restart_interval,
+            columns=tuple(images),
+        )
+        return storage, {n: p for n, p in spec.items() if n not in images}, out
+    return RowStorage(), dict(spec), out
+
+
+# -- the store on disk ---------------------------------------------------------------------------------------------
+
+
+def read_provenance(path: str | os.PathLike) -> dict | None:
+    """The ``materialize.json`` of a materialized store, or None."""
+    file = Path(path) / MATERIALIZE_FILE
+    return json.loads(file.read_text()) if file.exists() else None
+
+
+def _check_target(path: Path, source: dict, spec: dict, overwrite: bool) -> bool:
+    """True when ``path`` holds the store these options ask for; False when there is nothing to reuse; raises when
+    something else is there and ``overwrite`` is not set."""
+    if not path.exists() or (path.is_dir() and not any(path.iterdir())):
+        return False
+    doc = read_provenance(path)
+    if doc is not None and doc.get("source") == source and doc.get("spec") == spec:
+        return True
+    if overwrite:
+        return False
+    if doc is None:
+        raise ValueError(f"{path} exists and is not a materialized store: choose another path or pass overwrite=True")
+    raise ValueError(
+        f"{path} holds a different materialized store (source {doc.get('source')}, options {doc.get('spec')}) than "
+        f"the one asked for (source {source}, options {spec}): choose another path or pass overwrite=True"
+    )
+
+
+def _publish(tmp: Path, path: Path) -> None:
+    """Rename a finished store into place (an old one at ``path`` is replaced; it is gone or intact, never half)."""
+    if path.exists():
+        old = path.with_name(path.name + ".old")
+        shutil.rmtree(old, ignore_errors=True)
+        os.rename(path, old)
+        os.rename(tmp, path)
+        shutil.rmtree(old, ignore_errors=True)
+    else:
+        os.rename(tmp, path)
+
+
+def materialize_split(
+    *,
+    features: Features,
+    info,
+    source_id: str,
+    rows: str | None,
+    opts: Mapping,
+    target: Path | None,
+    overwrite: bool,
+    workers: int | None,
+    previous: dict | None,
+    canonical: Callable[[], object | None],
+    stream: Callable[[], Iterable] | None,
+    default_dir: Path,
+):
+    """One split's materialized dataset by the three-step lookup (see the module docstring).
+
+    ``source_id`` names the source (a canonical cache directory, or a materialized store's id); ``rows`` is a hash of
+    a view's rows. ``canonical()`` is the dataset when it is cached locally, else None; ``stream()`` is the builder's
+    download-and-yield for the case where it is not. ``previous`` is the source's own ``materialize.json``.
+    """
+    from .dataset import StableDataset
+
+    spec = resolve_spec(features, opts)
+    spec_json = _spec_json(spec)
+    source = {"id": source_id, "rows": rows}
+    storage, plan, out_features = _layout(features, spec)
+    if target is None:
+        target = default_dir.with_name(f"{default_dir.name}.m-{_digest(source, spec_json)[:10]}")
+    target = Path(target)
+
+    def opened():
+        result = open_cache(target, out_features)
+        return StableDataset(
+            features=out_features,
+            info=replace(info, features=out_features),
+            backend=result.backend,
+            num_rows=result.num_rows,
+            storage=result.storage,
+        )
+
+    if _check_target(target, source, spec_json, overwrite):
+        return opened()
+    if previous is not None:
+        _warn_chain(previous, spec)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with _writer_lock(target):
+        if _check_target(target, source, spec_json, overwrite):
+            return opened()
+        local = canonical()
+        if local is not None:
+            _reject_stores(local.features)
+            examples: Iterable = _stored_rows(local)
+        elif stream is not None:
+            examples = stream()
+        else:
+            raise ValueError("nothing to materialize from: no canonical cache and no builder to download from")
+        tmp = target.with_name(target.name + ".tmp")
+        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            examples = convert(examples, features, plan, workers=workers) if plan else examples
+            meta = storage.write(examples, out_features, str(tmp), lineage={"materialize": spec_json})
+            doc = {
+                "format": _FORMAT,
+                "id": _digest(source, spec_json),
+                "source": source,
+                "spec": spec_json,
+                "chain": [*(previous or {}).get("chain", []), *([previous["spec"]] if previous else [])],
+                "num_rows": meta.num_rows,
+                "layout": storage.layout,
+            }
+            (tmp / MATERIALIZE_FILE).write_text(json.dumps(doc, indent=2))
+            _publish(tmp, target)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        finally:
+            Path(f"{tmp}.lock").unlink(missing_ok=True)
+    logging.info(f"Materialized {meta.num_rows} rows to {target}")
+    return opened()
+
+
+def _reject_stores(features: Features) -> None:
+    for name, f in features.items():
+        if isinstance(f, Video) and f.storage in (*Video.STORES, "frames"):
+            raise NotImplementedError(
+                f"column {name!r} is already a video store; materialize from the canonical dataset instead"
+            )
+
+
+def _warn_chain(previous: dict, spec: Mapping[str, Prep]) -> None:
+    for name, prep in spec.items():
+        before = previous.get("spec", {}).get(name)
+        if before is not None:
+            for message in prep.check_chain(before):
+                warnings.warn(f"materialize of column {name!r}: {message}", MaterializeWarning, stacklevel=4)
+
+
+def materialize_dataset(ds, path, opts: Mapping, *, overwrite: bool = False, workers: int | None = None):
+    """``ds.materialize``: the dataset (or its selected rows) materialized at ``path`` (None: next to its cache)."""
+    cache = ds._cache_dir
+    if cache is None:
+        raise ValueError("materialize needs a dataset read from a cache; an in-memory dataset has no source to record")
+    previous = read_provenance(cache)
+    source_id = previous["id"] if previous is not None else Path(cache).name
+    rows = None if ds._indices is None else hashlib.sha1(np.ascontiguousarray(ds._indices).tobytes()).hexdigest()[:16]
+    return materialize_split(
+        features=ds.features,
+        info=ds.info,
+        source_id=source_id,
+        rows=rows,
+        opts=opts,
+        target=None if path is None else Path(path),
+        overwrite=overwrite,
+        workers=workers,
+        previous=previous,
+        canonical=lambda: ds,
+        stream=None,
+        default_dir=Path(cache),
+    )
+
+
+def materialize_builder(
+    *,
+    instance,
+    features: Features,
+    split: str | None,
+    split_names: list[str] | None,
+    opts: Mapping,
+    path,
+    overwrite: bool,
+    workers: int | None,
+    shard_dir: Callable[[str], str],
+    is_built: Callable[[str], bool],
+    open_split: Callable[[str], object],
+    generators: Callable[[], list],
+) -> dict:
+    """``{split name: dataset}`` for ``load_dataset(..., materialize=opts)``. ``path`` is the store of ``split``, or
+    the directory of ``<split>`` stores when every split is wanted; None picks a directory next to the canonical
+    cache. ``generators()`` downloads and lists the builder's splits; it is called only when a split has neither a
+    matching target nor a canonical cache."""
+    _reject_stores(features)
+    listed: list | None = None
+
+    def listing() -> list:
+        nonlocal listed
+        if listed is None:
+            listed = generators()
+        return listed
+
+    names = [split] if split is not None else split_names
+    if names is None:
+        names = [sg.name for sg in listing()]
+    out = {}
+    for name in names:
+        canonical_dir = shard_dir(name)
+        local = _uri.local_path(canonical_dir)
+        if local is None and path is None:
+            raise ValueError("materialize of a remote processed_cache_dir needs a local path=")
+        target = None if path is None else Path(path) if split is not None else Path(path) / name
+
+        def stream(name=name):
+            generator = next((sg for sg in listing() if sg.name == name), None)
+            if generator is None:
+                raise ValueError(f"Split '{name}' not found. Available: {[sg.name for sg in listing()]}")
+            return instance._iter_examples(**generator.gen_kwargs)
+
+        out[name] = materialize_split(
+            features=features,
+            info=instance._dataset_info,
+            source_id=canonical_dir.rstrip("/").rsplit("/", 1)[-1],
+            rows=None,
+            opts=opts,
+            target=target,
+            overwrite=overwrite,
+            workers=workers,
+            previous=None,
+            canonical=lambda name=name: open_split(name) if is_built(name) else None,
+            stream=stream,
+            default_dir=local or target,
+        )
+    return out

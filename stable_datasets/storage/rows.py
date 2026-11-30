@@ -84,6 +84,8 @@ def write_lance_cache(
     max_bytes_per_file: int = DEFAULT_SHARD_SIZE_BYTES,
     lineage: dict | None = None,
     storage_options: dict | None = None,
+    layout: str = "lance-rows",
+    layout_meta: dict | None = None,
 ) -> LanceCacheMeta:
     """Consume a generator and write directly to a Lance dataset.
 
@@ -118,6 +120,9 @@ def write_lance_cache(
         Optional metadata blob written into ``_metadata.json``.
     storage_options : dict, optional
         Object store options for Lance and for the metadata file.
+    layout, layout_meta : optional
+        The layout name written to ``_metadata.json`` (a layout that is rows underneath names itself) and the
+        settings it keeps there.
     """
     cache_dir = os.fspath(cache_dir)
     schema = features.to_arrow_schema()
@@ -151,6 +156,8 @@ def write_lance_cache(
         max_bytes_per_file=max_bytes_per_file,
         lineage=lineage,
         storage_options=storage_options,
+        layout=layout,
+        layout_meta=layout_meta,
     )
 
 
@@ -184,6 +191,8 @@ def _write_lance_batches(
     max_bytes_per_file: int = DEFAULT_SHARD_SIZE_BYTES,
     lineage: dict | None = None,
     storage_options: dict | None = None,
+    layout: str = "lance-rows",
+    layout_meta: dict | None = None,
 ) -> LanceCacheMeta:
     """Write record batches as the Lance dataset at ``cache_dir``, then its ``_metadata.json``."""
     import lance
@@ -210,7 +219,7 @@ def _write_lance_batches(
         meta = {
             "cache_format_version": _CACHE_FORMAT_VERSION,
             "format": "lance",
-            "layout": "lance-rows",
+            "layout": layout,
             "schema_fingerprint": _features_fingerprint(features),
             "num_rows": rows,
             "shard_row_counts": [fragment.count_rows() for fragment in dataset.get_fragments()],
@@ -218,6 +227,8 @@ def _write_lance_batches(
         }
         if lineage:
             meta["lineage"] = lineage
+        if layout_meta:
+            meta[layout] = layout_meta
         _uri.write_text(_uri.join(cache_dir, _METADATA_FILE), json.dumps(meta, indent=2), storage_options)
 
     logging.info(f"Cached {rows} examples in Lance format to {cache_dir}")

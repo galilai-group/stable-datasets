@@ -1,7 +1,10 @@
 __version__ = "0.0.0a1"
 
 from . import features, images, timeseries, video
+from .codecs import AudioPrep, ImagePrep, SeriesPrep, TextPrep, VideoPrep
 from .dataset import StableDataset, StableDatasetDict
+from .load import load_dataset
+from .materialize import MaterializeWarning
 from .schema import (
     Array3D,
     Audio,
@@ -26,6 +29,7 @@ from .schema import (
     VideoRef,
     VideoStorage,
 )
+from .storage import ResizedImageStorage
 from .utils import BaseDatasetBuilder
 
 
@@ -36,6 +40,7 @@ __all__ = [
     "video",
     "Array3D",
     "Audio",
+    "AudioPrep",
     "BaseDatasetBuilder",
     "BuilderConfig",
     "ClassLabel",
@@ -44,12 +49,17 @@ __all__ = [
     "DownloadInfo",
     "Features",
     "Image",
+    "ImagePrep",
+    "MaterializeWarning",
     "Mask",
+    "ResizedImageStorage",
     "Sequence",
     "Series",
+    "SeriesPrep",
     "StableDataset",
     "StableDatasetDict",
     "Text",
+    "TextPrep",
     "Tokens",
     "Value",
     "Version",
@@ -57,6 +67,8 @@ __all__ = [
     "VideoDecodeConfig",
     "VideoDecodeFn",
     "VideoDecodeFnBatched",
+    "VideoPrep",
     "VideoRef",
     "VideoStorage",
+    "load_dataset",
 ]

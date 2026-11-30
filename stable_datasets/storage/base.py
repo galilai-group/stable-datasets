@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 _BUILTIN = {
     "lance-rows": "stable_datasets.storage.rows:RowStorage",
+    "resized-images": "stable_datasets.storage.resized:ResizedImageStorage",
     "lance-video-frames": "stable_datasets.storage.video_frames:VideoFramesStorage",
     "video-store": "stable_datasets.storage.video:VideoStorage",
 }

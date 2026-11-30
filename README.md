@@ -45,6 +45,22 @@ ds = CIFAR10(
 
 The small JSON metadata files use `pyarrow.fs`: S3 and Azure options map to it, and other stores such as `gs://` use the credentials of the environment.
 
+### Canonical and materialized datasets
+
+`load_dataset(CIFAR10, split="train")` is always the canonical, lossless dataset. A task that wants a smaller or
+filtered copy asks for it; the copy is made once (from the canonical cache when there is one, else streamed from the
+download), stored on its own and reused:
+
+```python
+from stable_datasets import ResizedImageStorage, load_dataset
+
+fast = load_dataset(CIFAR10, split="train", materialize={"max_side": 128})
+fast = ds.materialize("/scratch/cifar-128", max_side=128)        # the same, from a loaded dataset
+fast = CIFAR10(split="train", storage=ResizedImageStorage(max_side=128))
+```
+
+See `docs/source/introduction/materialize.rst` and `examples/materialize.py`.
+
 ## Examples
 
 The `examples/` directory contains small, runnable examples:
@@ -52,6 +68,7 @@ The `examples/` directory contains small, runnable examples:
 - [examples/images.py](./examples/images.py): image classification with `CIFAR10`
 - [examples/timeseries.py](./examples/timeseries.py): audio/time-series loading with `AudioMNIST`
 - [examples/video.py](./examples/video.py): video loading with `SSv2`, `VideoRef`, and `set_video_decode`
+- [examples/materialize.py](./examples/materialize.py): `materialize` and `ResizedImageStorage` on `CIFAR10`
 
 ### Image example
 
