@@ -1,6 +1,6 @@
 """The torch IterableDatasets behind PlanLoader (in a dedicated module so spawned workers import them cleanly).
 
-Both read ``(epoch, start, stop)`` from a small control tensor each time they are iterated. That tensor lives in shared
+Both read ``(epoch, start, stop, cursor)`` from a small control tensor each time they are iterated. That tensor lives in shared
 memory when workers are used, so a persistent worker pool sees the epoch / window the main process sets for the next
 ``iter()`` without being restarted.
 """
@@ -24,19 +24,22 @@ from .plan import prepare_decode
 from .stages import StagedBatch, check_worker_stage_cpu, pack_staged
 
 
-def make_control(epoch: int, start: int, stop: int | None, *, shared: bool) -> torch.Tensor:
-    """The ``[epoch, start, stop]`` control tensor (``stop = -1`` for an endless loader)."""
-    ctrl = torch.tensor([epoch, start, -1 if stop is None else stop], dtype=torch.int64)
+def make_control(epoch: int, start: int, stop: int | None, *, shared: bool, cursor: int = 0) -> torch.Tensor:
+    """The ``[epoch, start, stop, cursor]`` control tensor (``stop = -1`` for an endless loader).
+
+    ``cursor`` is the global count of epoch-permutation samples already consumed (``EpochSampler`` resume); ``start`` and
+    ``stop`` are batch indices counted from it."""
+    ctrl = torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64)
     return ctrl.share_memory_() if shared else ctrl
 
 
-def write_control(ctrl: torch.Tensor, epoch: int, start: int, stop: int | None) -> None:
-    ctrl.copy_(torch.tensor([epoch, start, -1 if stop is None else stop], dtype=torch.int64))
+def write_control(ctrl: torch.Tensor, epoch: int, start: int, stop: int | None, cursor: int = 0) -> None:
+    ctrl.copy_(torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64))
 
 
-def _read_control(ctrl: torch.Tensor) -> tuple[int, int, int | None]:
-    epoch, start, stop = (int(v) for v in ctrl.tolist())
-    return epoch, start, None if stop < 0 else stop
+def _read_control(ctrl: torch.Tensor) -> tuple[int, int, int | None, int]:
+    epoch, start, stop, cursor = (int(v) for v in ctrl.tolist())
+    return epoch, start, None if stop < 0 else stop, cursor
 
 
 def _exit_without_native_teardown() -> None:
@@ -108,7 +111,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
     def __iter__(self):
         from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
 
-        epoch, start, stop = _read_control(self.ctrl)
+        epoch, start, stop, cursor = _read_control(self.ctrl)
         decode_fast = view_fast = view_plan = None
         if self.stage not in ("bytes", "hybrid"):
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
@@ -139,6 +142,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         b,
                         self.key,
                         epoch=epoch,
+                        cursor=cursor,
                         drop_last=self.drop_last,
                         pad_value=self.pad_value,
                         decode_fast=hybrid_decode,
@@ -152,6 +156,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     self.seed,
                     b,
                     epoch=epoch,
+                    cursor=cursor,
                     reference=self.reference,
                     drop_last=self.drop_last,
                 )
@@ -185,6 +190,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     b,
                     self.key,
                     epoch=epoch,
+                    cursor=cursor,
                     reference=self.reference,
                     drop_last=self.drop_last,
                     pad_value=self.pad_value,
@@ -219,8 +225,11 @@ class DatasetPlanBatches(torch.utils.data.IterableDataset):
     def __iter__(self):
         from dataclasses import replace
 
-        epoch, start, stop = _read_control(self.ctrl)
-        spec = self.spec if self.spec.epoch == epoch else replace(self.spec, epoch=epoch)
+        epoch, start, stop, cursor = _read_control(self.ctrl)
+        if self.spec.epoch != epoch or self.spec.cursor != cursor:
+            spec = replace(self.spec, epoch=epoch, cursor=cursor)
+        else:
+            spec = self.spec
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
         b = start + wid

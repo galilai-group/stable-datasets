@@ -21,13 +21,14 @@ from ..sources.ranges import Coalesced, coalesce
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice, Regions
 from ..transforms.compiler import CompiledPipeline
 from ..transforms.node import Combinator
+from ._rng import draw_params
 from .sampling import Sampler, SamplingIndex, Uniform
 
 
-def _chain_draw(chain: Any, rng: np.random.Generator, shapes: np.ndarray) -> Any:
+def _chain_draw(chain: Any, rng: Any, shapes: np.ndarray) -> Any:
     if chain is None or (isinstance(chain, Compose) and len(chain) == 0):
         return []
-    params = chain.draw(rng, shapes)
+    params = draw_params(rng, chain.draw, shapes)
     if isinstance(params, dict) and "_in" not in params:
         params["_in"] = shapes
     return params
@@ -284,12 +285,18 @@ class Planner:
         self.sampler = sampler or Uniform()
         self.gap = int(gap)
 
-    def plan(self, rng: np.random.Generator, n: int, rows=None, *, full_decode: bool = False) -> Plan:
+    def plan(
+        self, rng: np.random.Generator | None, n: int, rows=None, *, full_decode: bool = False, draw_rngs: Any = None
+    ) -> Plan:
         """A plan for ``n`` samples drawn by the sampler (or for the given sampling-index rows).
 
         When ``full_decode=True`` (used by ``reference=True``, or always for a planner built with
         ``full_decode=True``), skips selective region pushdown and plans full-base unit reads while still drawing
         identical transform parameters from ``rng``.
+
+        ``draw_rngs`` (a :class:`~stable_datasets.loading._rng.SampleRngs`) replaces ``rng`` for the chain's parameter
+        draws: each sample then draws from its own generator keyed on ``(seed, epoch, sample_pos)``, independent of
+        batch composition. ``rng`` is still what the sampler uses to pick ``rows`` when none are given.
         """
         full_decode = full_decode or self.full_decode
         rec, codec = self.records, self.codec
@@ -300,7 +307,7 @@ class Planner:
         base = self.index.boxes(rows, full)
         base = np.concatenate([np.clip(base[:, :nd], 0, full), np.clip(base[:, nd:], 0, full)], 1)
         base_shapes = base[:, nd:] - base[:, :nd]
-        params = _chain_draw(self.chain, rng, base_shapes)
+        params = _chain_draw(self.chain, rng if draw_rngs is None else draw_rngs, base_shapes)
         if full_decode:
             local_regions = Regions.full(base_shapes)
         else:

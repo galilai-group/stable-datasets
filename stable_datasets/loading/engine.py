@@ -38,6 +38,7 @@ from ..transforms.explain import explain as explain_transform
 from ..transforms.node import first_ops_by_key, node_of, walk
 from ..transforms.random import fold_random_apply
 from ..transforms.sources import resolve_sources
+from ._rng import SampleRngs, draw_params
 from .collate import _is_audio_mapping, collate_samples, collate_values
 from .optimize import OptimizeMode, resolve_optimization
 from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch, rescale_params_for_dct
@@ -54,6 +55,7 @@ from .stages import (
 )
 
 
+_STATE_VERSION = 1
 _V2_TRANSFORM_TYPES = (Op, Compose, MultiView, RandomApply, RandomChoice, CompiledPipeline)
 
 
@@ -261,18 +263,26 @@ def _plan_for_batch(
     epoch: int = 0,
     reference: bool = False,
     drop_last: bool = False,
+    cursor: int = 0,
 ) -> tuple[Plan, int]:
-    """Compute the ``Plan`` for batch ``b`` (respecting ``EpochSampler`` and ``reference``)."""
+    """Compute the ``Plan`` for batch ``b`` (respecting ``EpochSampler`` and ``reference``).
+
+    Transform parameters are drawn per sample from a generator keyed on ``(seed, epoch, sample_pos)``; ``cursor`` is the
+    number of epoch-permutation samples already consumed (``EpochSampler`` only), so batch ``b`` counts from there."""
     sampler = planner.sampler
     if isinstance(sampler, EpochSampler):
         if sampler.epoch != epoch:
             sampler.set_epoch(epoch)
-        rows = sampler.batch_rows(len(planner.index), batch_size, b, drop_last=drop_last)
-        rng = _batch_rng(seed, epoch, b, use_epoch_in_seed=True)
-        plan = planner.plan(rng, len(rows), rows=rows, full_decode=reference)
+        n = len(planner.index)
+        rows = sampler.batch_rows(n, batch_size, b, drop_last=drop_last, cursor=cursor)
+        positions = sampler.batch_positions(n, batch_size, b, drop_last=drop_last, cursor=cursor)
+        plan = planner.plan(
+            None, len(rows), rows=rows, full_decode=reference, draw_rngs=SampleRngs(seed, epoch, positions)
+        )
         return plan, len(rows)
     rng = _batch_rng(seed, epoch, b, use_epoch_in_seed=False)
-    plan = planner.plan(rng, batch_size, full_decode=reference)
+    positions = b * batch_size + np.arange(batch_size, dtype=np.int64)
+    plan = planner.plan(rng, batch_size, full_decode=reference, draw_rngs=SampleRngs(seed, epoch, positions))
     return plan, len(plan)
 
 
@@ -393,9 +403,12 @@ def fetch_batch_bytes(
     epoch: int = 0,
     reference: bool = False,
     drop_last: bool = False,
+    cursor: int = 0,
 ) -> tuple[Plan, np.ndarray, np.ndarray]:
     """CPU stage of codec-plan mode: plan batch ``b`` and read its compressed bytes (no decode)."""
-    plan, _ = _plan_for_batch(planner, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last)
+    plan, _ = _plan_for_batch(
+        planner, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
+    )
     buf, piece_start = fetch(plan, source)
     return plan, buf, piece_start
 
@@ -512,10 +525,11 @@ def build_batch(
     backend: Literal["torch", "jax"] = "torch",
     layout: Literal["NCHW", "NHWC"] | None = None,
     fused_views: bool = True,
+    cursor: int = 0,
 ) -> dict:
     """Build batch ``b`` from a codec ``Planner`` and ``ByteSource``."""
     plan, buf, piece_start = fetch_batch_bytes(
-        planner, source, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last
+        planner, source, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
     )
     return decode_batch_bytes(
         planner,
@@ -548,14 +562,14 @@ def _shapes_for_samples(transform: Any, samples: Sequence[Mapping[str, Any]]) ->
 
 def _draw_v2_params(transform: Any, rng: np.random.Generator, shapes: dict[str, np.ndarray]) -> Any:
     if isinstance(transform, CompiledPipeline):
-        return transform.draw(rng, shapes)
+        return draw_params(rng, transform.draw, shapes)
     if isinstance(transform, Op):
         arr = shapes[transform.sources[0]] if transform.sources[0] in shapes else next(iter(shapes.values()))
-        p = transform.draw(rng, arr)
+        p = draw_params(rng, transform.draw, arr)
         if isinstance(p, dict) and "_in" not in p:
             p["_in"] = arr
         return p
-    return transform.draw(rng, shapes)
+    return draw_params(rng, transform.draw, shapes)
 
 
 def _apply_dataset_transform(
@@ -571,7 +585,7 @@ def _apply_dataset_transform(
     if isinstance(transform, _V2_TRANSFORM_TYPES):
         shapes = _shapes_for_samples(transform, samples)
         if not reference and compiled is not None:
-            params = compiled.draw(rng, shapes)
+            params = draw_params(rng, compiled.draw, shapes)
             return [compiled.execute_sample(samples[i], params, i) for i in range(len(samples))]
         raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
         params = _draw_v2_params(raw, rng, shapes)
@@ -659,6 +673,7 @@ class _DatasetBatchSpec:
     layout: str = "NCHW"
     modality: str | None = None
     cuda: _CudaStage | None = None
+    cursor: int = 0
 
 
 def _as_tensor(value: Any) -> Any:
@@ -734,7 +749,7 @@ def _prepare_site2(
         stacked_src[src] = torch.stack(vals, dim=0)
 
     shapes = _shapes_for_samples(transform, samples)
-    params = compiled.draw(rng, shapes) if compiled is not None else _draw_v2_params(raw, rng, shapes)
+    params = draw_params(rng, compiled.draw, shapes) if compiled is not None else _draw_v2_params(raw, rng, shapes)
 
     from ..transforms._paths import set_path
 
@@ -850,18 +865,29 @@ def _apply_dataset_transform_with_params(
         return [raw.apply(samples[i], params, i) for i in range(len(samples))]
 
 
-def _read_dataset_samples(spec: _DatasetBatchSpec, b: int) -> tuple[list[dict[str, Any]], np.random.Generator]:
-    """Draw batch ``b``'s rows, read them through ``Storage`` and format them into per-sample dicts."""
-    ds = spec.dataset
+def _dataset_rows_and_rngs(spec: _DatasetBatchSpec, b: int) -> tuple[np.ndarray, SampleRngs]:
+    """Sampling-index rows of batch ``b`` and the per-sample generators keyed on ``(seed, epoch, sample_pos)``.
+
+    ``sample_pos`` is the sample's position in the epoch permutation (``EpochSampler``; independent of ``batch_size``,
+    ``world_size``, ``num_workers`` and resume point), or ``b * batch_size + i`` for samplers that draw with
+    replacement per batch."""
     sampler = spec.sampler
     if isinstance(sampler, EpochSampler):
         if sampler.epoch != spec.epoch:
             sampler.set_epoch(spec.epoch)
-        rows = sampler.batch_rows(len(spec.index), spec.batch_size, b, drop_last=spec.drop_last)
-        rng = _batch_rng(spec.seed, spec.epoch, b, use_epoch_in_seed=True)
+        n = len(spec.index)
+        rows = sampler.batch_rows(n, spec.batch_size, b, drop_last=spec.drop_last, cursor=spec.cursor)
+        positions = sampler.batch_positions(n, spec.batch_size, b, drop_last=spec.drop_last, cursor=spec.cursor)
     else:
-        rng = _batch_rng(spec.seed, spec.epoch, b, use_epoch_in_seed=True)
-        rows = sampler.draw(rng, spec.index, spec.batch_size)
+        rows = sampler.draw(_batch_rng(spec.seed, spec.epoch, b, use_epoch_in_seed=True), spec.index, spec.batch_size)
+        positions = b * spec.batch_size + np.arange(len(rows), dtype=np.int64)
+    return rows, SampleRngs(spec.seed, spec.epoch, positions)
+
+
+def _read_dataset_samples(spec: _DatasetBatchSpec, b: int) -> tuple[list[dict[str, Any]], SampleRngs]:
+    """Draw batch ``b``'s rows, read them through ``Storage`` and format them into per-sample dicts."""
+    ds = spec.dataset
+    rows, rng = _dataset_rows_and_rngs(spec, b)
 
     records = np.asarray(spec.index.record, dtype=np.int64)[rows]
     logical_indices = records.tolist()
@@ -1172,6 +1198,7 @@ def stage_codec_hybrid(
     drop_last: bool = False,
     pad_value: float | int = 0,
     decode_fast: FastSelection | None = None,
+    cursor: int = 0,
 ) -> StagedBatch:
     """CPU stage of hybrid codec mode: fetch, CPU-decode, run the CPU prefix per sample, pack a canvas for the stream.
 
@@ -1179,7 +1206,7 @@ def stage_codec_hybrid(
     the CPU instead and a ``"ready"`` batch is returned.
     """
     plan, buf, piece_start = fetch_batch_bytes(
-        planner, source, batch_size, seed, b, epoch=epoch, reference=False, drop_last=drop_last
+        planner, source, batch_size, seed, b, epoch=epoch, reference=False, drop_last=drop_last, cursor=cursor
     )
     canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
         plan, planner, buf, piece_start, decode_fast=decode_fast, device="cpu"
@@ -1277,6 +1304,12 @@ class PlanLoader:
 
     ``persistent_workers`` defaults to ``workers > 0`` and ``pin_memory`` to ``device`` being CUDA. Call
     :meth:`close` (or use the loader as a context manager) to stop persistent workers deterministically.
+
+    **Preemption resume.** :meth:`state_dict` / :meth:`load_state_dict` resume an epoch exactly where the consumer
+    stopped (yielded batches only, never the prefetched ones), bit-for-bit, across changes of ``workers``, ``batch_size``
+    and ``world_size``: an ``EpochSampler`` jumps to the consumed position of its ``(seed, epoch)`` permutation without
+    reading the skipped samples, and every sample's transform parameters come from a generator keyed on
+    ``(seed, epoch, sample_pos)`` rather than on its batch. See ``docs/source/introduction/resume.rst``.
     """
 
     def __init__(
@@ -1345,6 +1378,12 @@ class PlanLoader:
         self._data_loader: Any = None
         self._ctrl: Any = None
         self._cuda_streams: dict[str, Any] = {}
+        # Resume state: ``_cursor`` is the global epoch-permutation position every ``iter()`` starts from (0 unless a
+        # state was loaded), ``_consumed`` the live yielded progress, ``_complete`` whether the epoch ran to its end.
+        self._cursor = 0
+        self._consumed = 0
+        self._complete = False
+        self._auto_advance = False
 
         tf_for_view = (
             _dataset_spec.transform if _dataset_spec is not None else (None if planner is None else planner.chain)
@@ -1576,7 +1615,17 @@ class PlanLoader:
         """Set the epoch for deterministic ``(seed, epoch)`` shuffling without retaining past epochs.
 
         Takes effect on the next ``iter()`` even with persistent workers (the epoch reaches them through shared memory).
+
+        Idempotent for the current epoch: after :meth:`load_state_dict` restored a mid-epoch state for epoch ``e``,
+        ``set_epoch(e)`` keeps its ``samples_consumed``. Switching to a different epoch starts it from the beginning.
         """
+        epoch = int(epoch)
+        if epoch != self.epoch:
+            self._cursor = self._consumed = 0
+            self._complete = self._auto_advance = False
+        self._apply_epoch(epoch)
+
+    def _apply_epoch(self, epoch: int) -> None:
         self.epoch = int(epoch)
         if self._dataset_spec is not None:
             if isinstance(self._dataset_spec.sampler, EpochSampler):
@@ -1585,18 +1634,144 @@ class PlanLoader:
         elif self.planner is not None and isinstance(self.planner.sampler, EpochSampler):
             self.planner.sampler.set_epoch(self.epoch)
 
+    @property
+    def _num_samples(self) -> int:
+        return len(self._dataset_spec.index) if self._dataset_spec is not None else len(self.planner.index)  # type: ignore[union-attr]
+
+    @property
+    def _epoch_sampler(self) -> EpochSampler | None:
+        sampler = self.sampler
+        return sampler if isinstance(sampler, EpochSampler) else None
+
+    def state_dict(self) -> dict[str, Any]:
+        """A plain, JSON / pickle-safe snapshot to resume this loader exactly where its consumer stopped.
+
+        ``samples_consumed`` counts samples **yielded to the caller** in the current epoch: batches prefetched by workers
+        or by the CUDA stream and not yet returned by the iterator are never counted. For an ``EpochSampler`` it is the
+        global position in the epoch permutation (all ranks together), valid for any ``world_size``, ``batch_size`` and
+        ``workers`` on resume; ranks advance in lockstep, so every rank reports the same value. For samplers that draw
+        with replacement it is ``batches yielded * batch_size``. Compatible with Lightning's
+        ``DataModule.state_dict()``.
+        """
+        sampler = self._epoch_sampler
+        return {
+            "version": _STATE_VERSION,
+            "epoch": int(self.epoch),
+            "samples_consumed": int(self._consumed),
+            "seed": int(self.seed),
+            "world_size": 1 if sampler is None else int(sampler.world_size),
+            "rank": 0 if sampler is None else int(sampler.rank),
+            "batch_size": int(self.batch_size),
+            "num_samples": int(self._num_samples),
+            "shuffle": None if sampler is None else bool(sampler.shuffle),
+            "sampler_seed": None if sampler is None else int(sampler.seed),
+            "drop_last": bool(self.drop_last),
+            "workers": int(self.workers),
+        }
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Resume from :meth:`state_dict`: the next ``iter()`` continues the epoch at ``samples_consumed``.
+
+        ``world_size``, ``rank``, ``batch_size`` and ``workers`` may differ from the run that saved the state; the
+        remaining samples of the epoch permutation are dealt to the current ranks, so together they cover each exactly
+        once, and every sample sees the augmentation draw it would have had uninterrupted. ``seed``, the sampler's seed, ``num_samples``
+        and ``shuffle`` must match. Once the resumed epoch has run to its end the next ``iter()`` starts epoch ``epoch + 1``
+        from zero; ``set_epoch`` with the restored epoch is a no-op, any other epoch starts from the beginning.
+        """
+        if not isinstance(state, Mapping):
+            raise TypeError(f"state must be a mapping from state_dict(), got {type(state).__name__}")
+        version = state.get("version")
+        if version != _STATE_VERSION:
+            raise ValueError(f"unsupported PlanLoader state version {version!r}; this loader reads {_STATE_VERSION}")
+        for key in ("epoch", "samples_consumed"):
+            if key not in state:
+                raise ValueError(f"PlanLoader state is missing {key!r}")
+        epoch, consumed = int(state["epoch"]), int(state["samples_consumed"])
+        if epoch < 0 or consumed < 0:
+            raise ValueError(f"epoch and samples_consumed must be >= 0, got {epoch} and {consumed}")
+        if "seed" in state and int(state["seed"]) != self.seed:
+            raise ValueError(f"state was saved with seed={state['seed']}, this loader has seed={self.seed}")
+        n = self._num_samples
+        if state.get("num_samples") is not None and int(state["num_samples"]) != n:
+            raise ValueError(f"state was saved over {state['num_samples']} samples, this loader has {n}")
+        sampler = self._epoch_sampler
+        if sampler is not None and state.get("shuffle") is not None and bool(state["shuffle"]) != sampler.shuffle:
+            raise ValueError(f"state was saved with shuffle={state['shuffle']}, this loader has {sampler.shuffle}")
+        if (
+            sampler is not None
+            and state.get("sampler_seed") is not None
+            and int(state["sampler_seed"]) != sampler.seed
+        ):
+            raise ValueError(
+                f"state was saved with sampler seed={state['sampler_seed']}, this loader's sampler has {sampler.seed}"
+            )
+        complete = False
+        if sampler is not None:
+            complete = consumed >= n
+        elif consumed % self.batch_size:
+            raise ValueError(
+                f"samples_consumed={consumed} is not a multiple of batch_size={self.batch_size}; a sampler that "
+                "draws per batch can only resume at a batch boundary"
+            )
+        self._apply_epoch(epoch)
+        self._complete = complete
+        self._cursor = 0 if complete else consumed
+        self._consumed = n if complete else consumed
+        self._auto_advance = True
+
+    def _begin_iteration(self) -> None:
+        """Move to the epoch an ``iter()`` is about to play: the next one after a resumed epoch ended, else the same."""
+        if self._complete:
+            if self._auto_advance:
+                self._cursor = 0
+                self._apply_epoch(self.epoch + 1)
+            self._complete = False
+        self._consumed = self._progress(self.start)
+
+    def _progress(self, batches: int) -> int:
+        """Global ``samples_consumed`` once ``batches`` batches (counted from ``_cursor``) reached the caller."""
+        cursor = self._cursor
+        sampler = self._epoch_sampler
+        if sampler is None:
+            return cursor + batches * self.batch_size
+        if batches == 0:
+            return cursor
+        n = self._num_samples
+        shard = sampler.shard_size(n, cursor)
+        local = min(batches * self.batch_size, shard)
+        if local >= shard and not sampler.drop_last:
+            return n
+        return min(cursor + local * sampler.world_size, n)
+
+    def _window(self) -> tuple[int, int | None, int]:
+        """``(start, stop, cursor)`` batch window and sample cursor for the next ``iter()``."""
+        sampler = self._epoch_sampler
+        if sampler is None:
+            start = self.start + self._cursor // self.batch_size
+            return start, (None if self.batches is None else self.start + self.batches), 0
+        n_batches = self._effective_batches()
+        return self.start, (None if n_batches is None else self.start + n_batches), self._cursor
+
+    def _epoch_batches_left(self) -> int | None:
+        """Batches left in the epoch from ``_cursor`` after ``start`` (``None`` without an ``EpochSampler``)."""
+        sampler = self._epoch_sampler
+        if sampler is None:
+            return None
+        cursor = 0 if self._complete and self._auto_advance else self._cursor
+        total = sampler.num_batches(self._num_samples, self.batch_size, drop_last=self.drop_last, cursor=cursor)
+        return max(0, total - self.start)
+
     def _effective_batches(self) -> int | None:
         """How many batches one ``iter()`` yields: ``batches`` (if set) capped at what is left of the epoch.
 
         An epoch sampler has a fixed number of batches; asking for more used to make the workers plan past its end,
         which yields empty batches, so the cap ends the iteration at the epoch boundary instead."""
-        sampler = self.sampler
-        if isinstance(sampler, EpochSampler):
-            n = len(self._dataset_spec.index) if self._dataset_spec is not None else len(self.planner.index)  # type: ignore[union-attr]
-            total = sampler.num_batches(n, self.batch_size, drop_last=self.drop_last)
-            left = max(0, total - self.start)
+        left = self._epoch_batches_left()
+        if left is not None:
             return left if self.batches is None else min(self.batches, left)
-        return self.batches
+        if self.batches is None:
+            return None
+        return max(0, self.batches - self._cursor // self.batch_size)
 
     def __len__(self) -> int:
         n = self._effective_batches()
@@ -1614,7 +1789,7 @@ class PlanLoader:
 
         from ._batches import DatasetPlanBatches, PlanBatches, make_control, worker_init
 
-        self._ctrl = make_control(self.epoch, self.start, None, shared=self.workers > 0)
+        self._ctrl = make_control(self.epoch, self.start, None, shared=self.workers > 0, cursor=self._cursor)
         stage = self._worker_stage()
         if self._dataset_spec is not None:
             data = DatasetPlanBatches(self._dataset_spec, self._ctrl, stage)
@@ -1679,17 +1854,28 @@ class PlanLoader:
         return to_device(staged.batch, device)
 
     def __iter__(self):
+        self._begin_iteration()
+        yielded = 0
+        for batch in self._iter_batches():
+            yielded += 1
+            self._consumed = self._progress(self.start + yielded)
+            yield batch
+        left = self._epoch_batches_left()
+        if left is not None and yielded >= left:
+            self._complete = True
+            self._consumed = self._num_samples
+
+    def _iter_batches(self):
         import torch
 
         from ._batches import write_control
 
         if self.cuda and not cuda_available():
             raise RuntimeError(f"device={self.device!r} was requested but CUDA is not available")
-        n_batches = self._effective_batches()
-        stop = None if n_batches is None else self.start + n_batches
+        start, stop, cursor = self._window()
         if self._data_loader is None:
             self._data_loader = self._build_data_loader()
-        write_control(self._ctrl, self.epoch, self.start, stop)
+        write_control(self._ctrl, self.epoch, start, stop, cursor)
         loader = self._data_loader
 
         if not self.cuda:
@@ -1914,20 +2100,12 @@ class PlanLoader:
 
         t_all0 = time.perf_counter()
         if self._dataset_spec is not None:
-            spec = self._dataset_spec
+            spec = replace(self._dataset_spec, cursor=self._cursor)
             ds = spec.dataset
             for step in range(num_batches):
                 b = self.start + step
                 t0 = time.perf_counter()
-                sampler = spec.sampler
-                if isinstance(sampler, EpochSampler):
-                    if sampler.epoch != spec.epoch:
-                        sampler.set_epoch(spec.epoch)
-                    rows = sampler.batch_rows(len(spec.index), spec.batch_size, b, drop_last=spec.drop_last)
-                    rng = _batch_rng(spec.seed, spec.epoch, b, use_epoch_in_seed=True)
-                else:
-                    rng = _batch_rng(spec.seed, spec.epoch, b, use_epoch_in_seed=True)
-                    rows = sampler.draw(rng, spec.index, spec.batch_size)
+                rows, rng = _dataset_rows_and_rngs(spec, b)
                 records = np.asarray(spec.index.record, dtype=np.int64)[rows]
                 logical_indices = records.tolist()
                 physical = ds._indices[records] if ds._indices is not None else records
@@ -2006,6 +2184,7 @@ class PlanLoader:
                     epoch=self.epoch,
                     reference=self.reference,
                     drop_last=self.drop_last,
+                    cursor=self._cursor,
                 )
                 t1 = time.perf_counter()
 

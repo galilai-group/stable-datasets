@@ -186,32 +186,50 @@ class EpochSampler(Sampler):
             self._cache_key = None
             self._cache_rows = None
 
-    def shard_size(self, n: int) -> int:
-        """Number of samples assigned to this rank for a dataset/index of length ``n``."""
-        if n <= 0:
+    def shard_size(self, n: int, cursor: int = 0) -> int:
+        """Number of samples assigned to this rank for an index of length ``n`` once the first ``cursor`` samples of
+        the epoch permutation have been consumed (``cursor=0``: the whole epoch)."""
+        remaining = n - self._check_cursor(cursor)
+        if remaining <= 0:
             return 0
         if self.drop_last:
-            return n // self.world_size
-        return (n - self.rank + self.world_size - 1) // self.world_size if self.rank < n else 0
+            return remaining // self.world_size
+        return (remaining - self.rank + self.world_size - 1) // self.world_size if self.rank < remaining else 0
 
-    def num_batches(self, n: int, batch_size: int, *, drop_last: bool | None = None) -> int:
-        """Number of batches this rank yields for an index of length ``n``."""
+    def num_batches(self, n: int, batch_size: int, *, drop_last: bool | None = None, cursor: int = 0) -> int:
+        """Number of batches this rank yields for an index of length ``n`` after ``cursor`` consumed samples."""
         if batch_size <= 0:
             raise ValueError(f"batch_size must be positive, got {batch_size}")
         dl = self.drop_last if drop_last is None else bool(drop_last)
         # When drop_last=True, align shard length across ranks to a multiple of batch_size so DDP stays in lockstep.
         if dl:
-            per_rank = n // self.world_size
+            per_rank = max(n - self._check_cursor(cursor), 0) // self.world_size
             return per_rank // batch_size
-        s = self.shard_size(n)
+        s = self.shard_size(n, cursor)
         return math.ceil(s / batch_size) if s > 0 else 0
 
-    def epoch_rows(self, n: int) -> np.ndarray:
-        """This rank's exact row order for the current ``(seed, epoch)``."""
-        key = (int(n), self.epoch)
+    @staticmethod
+    def _check_cursor(cursor: int) -> int:
+        cursor = int(cursor)
+        if cursor < 0:
+            raise ValueError(f"cursor must be >= 0, got {cursor}")
+        return cursor
+
+    def epoch_rows(self, n: int, cursor: int = 0) -> np.ndarray:
+        """This rank's exact row order for the current ``(seed, epoch)``, skipping the first ``cursor`` samples.
+
+        ``cursor`` is a **global** count of consumed positions in the epoch permutation (across every rank), so it
+        stays valid when ``world_size`` or ``batch_size`` change between runs: the remaining permutation
+        ``perm[cursor:]`` is dealt round-robin to the current ranks, so the ranks together cover exactly the samples
+        that were not consumed (with ``drop_last=True``, minus the tail that does not fill every rank). Skipped
+        samples are never read, iterated or decoded; the permutation itself is one vectorized draw per ``(n, epoch)``.
+        """
+        cursor = self._check_cursor(cursor)
+        key = (int(n), self.epoch, cursor)
         if self._cache_key == key and self._cache_rows is not None:
             return self._cache_rows
-        if n <= 0:
+        remaining = n - cursor
+        if n <= 0 or remaining <= 0:
             rows = np.empty(0, dtype=np.int64)
         else:
             if self.shuffle:
@@ -219,23 +237,44 @@ class EpochSampler(Sampler):
                 perm = rng.permutation(n).astype(np.int64, copy=False)
             else:
                 perm = np.arange(n, dtype=np.int64)
+            stop = n
             if self.drop_last:
-                usable = (n // self.world_size) * self.world_size
-                perm = perm[:usable]
-            rows = np.ascontiguousarray(perm[self.rank :: self.world_size], dtype=np.int64)
+                stop = cursor + (remaining // self.world_size) * self.world_size
+            rows = np.ascontiguousarray(perm[cursor + self.rank : stop : self.world_size], dtype=np.int64)
         self._cache_key = key
         self._cache_rows = rows
         return rows
 
-    def batch_rows(self, n: int, batch_size: int, batch_index: int, *, drop_last: bool | None = None) -> np.ndarray:
-        """Exact row indices for batch ``batch_index`` on this rank."""
-        rows = self.epoch_rows(n)
+    def epoch_positions(self, n: int, cursor: int = 0) -> np.ndarray:
+        """Epoch-permutation positions of :meth:`epoch_rows` (the sample position keying transform randomness)."""
+        return self._positions(cursor, 0, self.shard_size(n, cursor))
+
+    def _positions(self, cursor: int, lo: int, hi: int) -> np.ndarray:
+        return int(cursor) + self.rank + self.world_size * np.arange(lo, hi, dtype=np.int64)
+
+    def batch_rows(
+        self, n: int, batch_size: int, batch_index: int, *, drop_last: bool | None = None, cursor: int = 0
+    ) -> np.ndarray:
+        """Exact row indices for batch ``batch_index`` on this rank, counted from ``cursor`` consumed samples."""
+        rows = self.epoch_rows(n, cursor)
         start = batch_index * batch_size
         stop = min(start + batch_size, len(rows))
         dl = self.drop_last if drop_last is None else bool(drop_last)
         if dl and (stop - start) < batch_size:
             return np.empty(0, dtype=np.int64)
         return rows[start:stop]
+
+    def batch_positions(
+        self, n: int, batch_size: int, batch_index: int, *, drop_last: bool | None = None, cursor: int = 0
+    ) -> np.ndarray:
+        """Epoch-permutation positions of :meth:`batch_rows`, in O(batch) without touching the permutation."""
+        shard = self.shard_size(n, cursor)
+        start = batch_index * batch_size
+        stop = min(start + batch_size, shard)
+        dl = self.drop_last if drop_last is None else bool(drop_last)
+        if (dl and (stop - start) < batch_size) or stop <= start:
+            return np.empty(0, dtype=np.int64)
+        return self._positions(cursor, start, stop)
 
     def __len__(self) -> int:
         if self._num_samples is None:

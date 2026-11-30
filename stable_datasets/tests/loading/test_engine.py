@@ -7,6 +7,7 @@ pytest.importorskip("numba")
 
 from stable_datasets.codecs import RestartJpeg  # noqa: E402
 from stable_datasets.loading import PlanLoader, Planner, SamplingIndex, build_batch  # noqa: E402
+from stable_datasets.loading._rng import SampleRngs  # noqa: E402
 from stable_datasets.sources import LocalSource  # noqa: E402
 from stable_datasets.tests.loading.test_plan import jpeg_store  # noqa: E402, F401
 from stable_datasets.transforms import Compose, Flip, Normalize, RandomResizedCrop  # noqa: E402
@@ -26,7 +27,8 @@ def test_batches_carry_labels_and_follow_their_plan(jpeg_store):  # noqa: F811
     for b in batches:
         assert b["image"].shape == (8, 3, 32, 32) and b["image"].dtype == torch.float32
         assert torch.equal(b["label"], b["record"] * 10)
-    plan = planner.plan(np.random.default_rng([3, 1]), 8)
+    rngs = SampleRngs(3, 0, 8 + np.arange(8))  # a sampler that draws per batch keys sample i of batch b on b * 8 + i
+    plan = planner.plan(np.random.default_rng([3, 1]), 8, draw_rngs=rngs)
     want = torch.stack([planner.chain.apply(full[r], plan.params, i) for i, r in enumerate(plan.record)])
     assert torch.allclose(batches[1]["image"], want, rtol=0, atol=5e-4)  # roi_align from a region: float rounding
 

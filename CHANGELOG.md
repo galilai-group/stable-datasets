@@ -1,5 +1,24 @@
 # Unreleased
 
+- Elastic exact-step preemption resume on `PlanLoader` (`docs/source/introduction/resume.rst`)
+  - `PlanLoader.state_dict()` / `load_state_dict(state)`: a plain JSON / pickle-safe dict (`version`, `epoch`,
+    `samples_consumed`, `seed`, `world_size`, `rank`, `batch_size`, ...) that fits Lightning's
+    `DataModule.state_dict()` / `load_state_dict()`. `samples_consumed` counts samples **yielded to the caller**, never the
+    batches prefetched by workers or the CUDA stream. A resumed run yields the remaining batches bit-for-bit, on the dataset
+    path and the planner / `FAST` path, with `workers=0` or spawned workers, CPU or `device="cuda"`, whatever
+    `num_workers`, `batch_size` or `world_size` it restarts with
+  - `set_epoch(e)` is idempotent on a restored mid-epoch state (`e` equal to the restored epoch keeps
+    `samples_consumed`; another epoch starts from 0); once the resumed epoch finishes, the next `iter()` starts
+    `epoch + 1` from 0
+  - `EpochSampler` cursor: `epoch_rows` / `batch_rows` / `shard_size` / `num_batches` take a global `cursor` (consumed
+    positions in the `(seed, epoch)` permutation); the rest of the permutation is dealt to the current ranks, so ranks
+    cover it exactly once after a `world_size` or `batch_size` change; new `epoch_positions` / `batch_positions`
+  - transform randomness is stateless per sample, drawn from a generator keyed on `(seed, epoch, sample_pos)` with
+    `sample_pos` the sample's position in the epoch permutation, instead of one generator per batch: independent of
+    `num_workers`, `batch_size`, `world_size` and the resume point. **This changes the augmentation stream of a given
+    `seed`**, and costs about 60 microseconds per sample for a four-op pipeline (`Planner.plan(..., draw_rngs=)`,
+    `stable_datasets.loading._rng.SampleRngs`)
+
 - Stage 2/3 stability, usability and throughput (Hydra `qed` findings)
   - `optimize="exact" | "approx" | "off"` and `disable={"dct_downscale", "sparse_c2_pivot", "sparse_decode",
     "fused_views"}` on `ds.loader(...)` / `PlanLoader` (`stable_datasets.loading.optimize`). `exact` (default) is
