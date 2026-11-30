@@ -21,6 +21,7 @@ The store is synthetic: ``--distinct`` natural-looking restart-coded JPEGs of ab
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import pickle
 import statistics
@@ -101,6 +102,140 @@ def rrc() -> Compose:
     return Compose(RandomResizedCrop(224, scale=(0.08, 1.0)), Flip(p=0.5), Normalize())
 
 
+class _CountingKernel:
+    """Stands in for a ``triton.jit`` kernel: ``kernel[grid](...)`` records one launch and does nothing."""
+
+    def __init__(self, counts: dict[str, int]):
+        self.counts = counts
+
+    def __getitem__(self, grid):
+        def launch(*args, **kwargs):
+            self.counts["kernel_launches"] += 1
+
+        return launch
+
+
+@contextlib.contextmanager
+def fake_cuda_site2(counts: dict[str, int]):
+    """Run the CUDA Site-2 launch path (``_launch_canvas_triton``) on CPU tensors with no-op kernels.
+
+    Measures the main-process host work of Site-2 (parameter extraction, packing, tensor creation, launches) without
+    a GPU. ``counts`` receives ``kernel_launches``, ``host_tensors`` (each ``as_tensor`` / ``tensor`` / ``from_numpy``
+    of host data, one H2D copy each on a real device) and ``device_allocs``. Trailing ops (blur) are device work and are
+    skipped.
+    """
+    import torch
+
+    from stable_datasets.fast.views import execute, kernels, runners
+
+    for k in ("kernel_launches", "host_tensors", "device_allocs"):
+        counts.setdefault(k, 0)
+    patched = []
+
+    def wrap(owner, name, key):
+        orig = getattr(owner, name)
+
+        def counted(*a, **kw):
+            counts[key] += 1
+            return orig(*a, **kw)
+
+        patched.append((owner, name, orig))
+        setattr(owner, name, counted)
+
+    for name in ("as_tensor", "tensor", "from_numpy"):
+        wrap(torch, name, "host_tensors")
+    for name in ("empty", "zeros", "arange"):
+        wrap(torch, name, "device_allocs")
+    for name in ("_canvas_view_kernel", "_canvas_jitter_kernel"):
+        patched.append((kernels, name, getattr(kernels, name, None)))
+        setattr(kernels, name, _CountingKernel(counts))
+    for owner, name, value in (
+        (runners, "_can_use_triton_canvas", lambda src, channels_ok: channels_ok),
+        (execute, "_on_cuda", lambda pixels: True),
+        (runners, "run_trailing_ops", lambda ops, params, x, reference=False: x),
+    ):
+        patched.append((owner, name, getattr(owner, name, None)))
+        setattr(owner, name, value)
+    try:
+        yield
+    finally:
+        for owner, name, orig in reversed(patched):
+            if orig is None:
+                delattr(owner, name)
+            else:
+                setattr(owner, name, orig)
+
+
+def site2_host(planner, plan, buf, piece_start, reps: int) -> dict[str, dict[str, float]]:
+    """Main-process host time and launch / tensor counts of the CUDA Site-2 stage, via :func:`fake_cuda_site2`.
+
+    ``site2_host`` extracts and packs every view's launch arrays in the main process (the stage as a loader without
+    worker-side packing runs it). ``site2_prepare`` is that extraction and packing done in a CPU worker instead, and
+    ``site2_host_prepacked`` what the main process then pays. Counts per batch: ``kernel_launches``, ``host_tensors``
+    (one pageable host-to-device copy each on a real GPU) and ``device_allocs``.
+    """
+    import dataclasses
+
+    import torch
+
+    from stable_datasets.fast import views
+    from stable_datasets.loading.engine import _select_site1_decode, _select_site2_view
+    from stable_datasets.loading.plan import decode_plan_canvas
+
+    sel = _select_site1_decode(planner, "cpu", False)
+    canvas, _, eff_params, _, _ = decode_plan_canvas(plan, planner, buf, piece_start, decode_fast=sel, device="cpu")
+    canvas = dataclasses.replace(canvas, canvas=torch.from_numpy(canvas.canvas))
+    _, _, view_plan = _select_site2_view(planner.chain, "cpu", False, modality="img2d")
+
+    def measure(launches):
+        counts: dict[str, int] = {}
+        with fake_cuda_site2(counts):
+
+            def run():
+                kw = {} if launches is None else {"launches": launches}
+                return views.execute_view_fast_canvas(
+                    canvas, view_plan, eff_params, base_boxes=plan.base, device="cpu", **kw
+                )
+
+            run()
+            counts.update(kernel_launches=0, host_tensors=0, device_allocs=0)
+            run()
+            per_batch = dict(counts)
+            res = _time(run, reps)
+        res.update({k: float(v) for k, v in per_batch.items()})
+        return res
+
+    def trailing():
+        from stable_datasets.fast.trailing import run_trailing_ops
+
+        x = torch.rand(len(plan), 3, 32, 32)
+        branch_params = [eff_params] if view_plan.kind == "single" else eff_params["branches"]
+        for bp, params in zip(view_plan.branches, branch_params):
+            p_list = [params] if bp.is_single_op else params
+            run_trailing_ops(
+                tuple(bp.ops[i] for i in bp.trailing_indices), [p_list[i] for i in bp.trailing_indices], x
+            )
+
+    counts: dict[str, int] = {}
+    with fake_cuda_site2(counts):
+        trailing()
+        counts.update(kernel_launches=0, host_tensors=0, device_allocs=0)
+        trailing()
+    out = {"site2_host": measure(None)}
+    if hasattr(views, "prepare_view_launches"):
+
+        def prepare():
+            return views.prepare_view_launches(canvas, view_plan, eff_params, base_boxes=plan.base)
+
+        packed = prepare()
+        out["site2_prepare"] = _time(prepare, reps)
+        out["site2_host_prepacked"] = measure(packed)
+    for k in ("site2_host", "site2_host_prepacked"):
+        if k in out:
+            out[k]["trailing_host_tensors"] = float(counts["host_tensors"])
+    return out
+
+
 def _time(fn, reps: int) -> dict[str, float]:
     fn()
     xs = []
@@ -150,11 +285,18 @@ def main() -> None:
             res["main_after"] = res["main_unpickle_slim"]
             res["pickle_kb"] = {"median_ms": len(full) / 1024, "min_ms": len(slim) / 1024}
             res["units_per_batch"] = {"median_ms": float(len(p.units.ids))}
+            res.update(site2_host(planner, p, buf, piece_start, args.reps))
             out[name] = res
             print(f"\n{name}  (B={args.batch}, units/batch={len(p.units.ids)}, pieces={len(p.size)})")
             print(f"  plan pickle: full {len(full) / 1024:.0f} KiB, slim {len(slim) / 1024:.1f} KiB")
             for k, v in res.items():
-                if k not in ("units_per_batch", "pickle_kb"):
+                if "kernel_launches" in v and "trailing_host_tensors" in v:
+                    print(
+                        f"  {k:15s} median {v['median_ms']:8.2f} ms   min {v['min_ms']:8.2f}   p95 {v['p95_ms']:8.2f}"
+                        f"   ({v['kernel_launches']:.0f} launches, {v['host_tensors']:.0f} host tensors"
+                        f" + {v['trailing_host_tensors']:.0f} in trailing ops, {v['device_allocs']:.0f} device allocs)"
+                    )
+                elif k not in ("units_per_batch", "pickle_kb"):
                     print(
                         f"  {k:15s} median {v['median_ms']:8.2f} ms   min {v['min_ms']:8.2f}   p95 {v['p95_ms']:8.2f}"
                     )

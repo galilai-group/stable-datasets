@@ -16,6 +16,7 @@ from .engine import (
     build_dataset_batch,
     build_dataset_batch_staged,
     fetch_batch_bytes,
+    prepare_site2,
     stage_codec_hybrid,
     torch_default_convert,
 )
@@ -115,6 +116,10 @@ class PlanBatches(torch.utils.data.IterableDataset):
         b = start + wid
         hybrid_decode = _select_site1_decode(self.planner, "cpu", False) if self.stage == "hybrid" else None
         bytes_decode = _select_site1_decode(self.planner, "cpu", self.reference) if self.stage == "bytes" else None
+        bytes_views = None
+        if self.stage == "bytes" and self.fused_views and not self.reference:
+            mod = _infer_loader_modality(self.planner, None, self.planner.chain)
+            bytes_views = _select_site2_view(self.planner.chain, "cpu", False, modality=mod)[2]
         while stop is None or b < stop:
             if self.stage == "hybrid":
                 yield stage_codec_hybrid(
@@ -158,6 +163,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         buf=torch.from_numpy(buf),
                         piece_start=torch.zeros(0, dtype=torch.int64),
                         canvas=prepared.to_tensors() if hasattr(prepared, "to_tensors") else prepared,
+                        views=prepare_site2(plan, self.planner, prepared, bytes_views),
                     )
                 check_worker_stage_cpu(staged, stage="fetch")
                 yield staged

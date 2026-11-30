@@ -15,8 +15,14 @@ Registered Site-2 ``FAST`` entries (looked up statically by ``(stage="view", cod
 
 from __future__ import annotations
 
-from .execute import execute_view_fast_canvas, execute_view_fast_dict, register_view_fast_paths
+from .execute import (
+    execute_view_fast_canvas,
+    execute_view_fast_dict,
+    prepare_view_launches,
+    register_view_fast_paths,
+)
 from .kernels import MEAN, PATCH, STD, Views, view_frames, view_patches
+from .launch import PackedViews, ViewLaunch
 from .plan import (
     WHOLE_BATCH_SIGNATURES,
     BranchViewPlan,
@@ -41,7 +47,9 @@ __all__ = [
     "STD",
     "WHOLE_BATCH_SIGNATURES",
     "BranchViewPlan",
+    "PackedViews",
     "PipelineViewPlan",
+    "ViewLaunch",
     "Views",
     "execute_view_fast_canvas",
     "execute_view_fast_dict",
@@ -51,6 +59,7 @@ __all__ = [
     "fast_video_dense_clips",
     "fast_video_sparse_patches",
     "match_view_plan",
+    "prepare_view_launches",
     "register_view_fast_paths",
     "select_view_fast",
     "view_frames",

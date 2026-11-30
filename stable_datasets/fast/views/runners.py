@@ -11,6 +11,7 @@ import torch
 from ..trailing import run_trailing_ops
 from . import kernels
 from .kernels import PATCH, Views, view_frames, view_patches
+from .launch import ViewLaunch, launch_arrays, launch_meta, pack_launches
 from .plan import BranchViewPlan
 
 
@@ -154,6 +155,7 @@ def _apply_photometry_torch(
     Supports dense ``(B, [T,] 3, H, W)`` and sparse ``(B, [T,] S, 3, ph, pw)`` tensors.
     """
     from ...transforms.ops import _adjust_hue_torch
+    from ...transforms.ops.photometric import _channel_constants
 
     b = info["B"]
     jit = info["jitter"]
@@ -209,25 +211,50 @@ def _apply_photometry_torch(
         x = torch.where(sm & (x >= info["sol_thresh"]), 1.0 - x, x)
 
     if info["apply_norm"]:
-        m = torch.tensor(info["mean"], device=dev, dtype=dtype).view(3, 1, 1)
-        s = torch.tensor(info["std"], device=dev, dtype=dtype).view(3, 1, 1)
-        x = (x - m) / s
+        m, s = _channel_constants(tuple(info["mean"]), tuple(info["std"]), dtype, dev)
+        x = (x - m.view(3, 1, 1)) / s.view(3, 1, 1)
 
     return x
 
 
-def _unpack_source_for_canvas(source: Any, base_boxes: np.ndarray | None = None):
+def canvas_geometry(canvas: Any, base_boxes: np.ndarray | None):
+    """``(ly0, lx0, vh, vw, origins)`` of a ``DecodedCanvas``: each view's offset inside its canvas slot, its size, and
+    its origin relative to ``base_boxes``. Reads only the geometry fields, so it also works before pixels exist."""
+    ly0 = (canvas.boxes[:, 0] - canvas.origins[:, 0]).astype(np.int32)
+    lx0 = (canvas.boxes[:, 1] - canvas.origins[:, 1]).astype(np.int32)
+    vh = (canvas.boxes[:, 2] - canvas.boxes[:, 0]).astype(np.int32)
+    vw = (canvas.boxes[:, 3] - canvas.boxes[:, 1]).astype(np.int32)
+    origins = canvas.scaled_origin_in_base(base_boxes) if base_boxes is not None else None
+    return ly0, lx0, vh, vw, origins
+
+
+def canvas_branch_supported(channels: np.ndarray, plan: BranchViewPlan) -> bool:
+    """Whether a fused view of ``plan`` can read a canvas whose samples have ``channels`` channels."""
+    ch_set = set(channels.tolist())
+    if len(ch_set) != 1:
+        return False
+    ch = next(iter(ch_set))
+    if ch != 3 and (plan.cj_idx is not None or plan.gray_idx is not None):
+        return False
+    return not (ch != 3 and plan.norm_idx is not None and len(plan.ops[plan.norm_idx].mean) != 1)
+
+
+def make_view_launch_parts(plan: BranchViewPlan, branch_params: Any, geometry: Any, base_boxes: np.ndarray | None):
+    """``(meta, arrays)`` of one branch's fused launch (see :mod:`.launch`) from its drawn params and canvas geometry."""
+    ly0, lx0, vh, vw, origins = canvas_geometry(geometry, base_boxes)
+    info = extract_branch_arrays(plan, branch_params, origins)
+    meta = launch_meta(info, vh, vw)
+    return meta, launch_arrays(info, meta, ly0, lx0, vh, vw)
+
+
+def _unpack_source_for_canvas(source: Any, base_boxes: np.ndarray | None = None, *, geometry: bool = True):
     """Normalize ``DecodedCanvas`` or 4D/5D tensor into ``(tensor, ly0, lx0, vh, vw, T, is_video, origins)``."""
     from ..gpu_jpeg import DecodedCanvas
 
     if isinstance(source, DecodedCanvas):
         raw = source.canvas
         t = torch.from_numpy(raw) if isinstance(raw, np.ndarray) else raw
-        ly0 = (source.boxes[:, 0] - source.origins[:, 0]).astype(np.int32)
-        lx0 = (source.boxes[:, 1] - source.origins[:, 1]).astype(np.int32)
-        vh = (source.boxes[:, 2] - source.boxes[:, 0]).astype(np.int32)
-        vw = (source.boxes[:, 3] - source.boxes[:, 1]).astype(np.int32)
-        origins = source.scaled_origin_in_base(base_boxes) if base_boxes is not None else None
+        ly0, lx0, vh, vw, origins = canvas_geometry(source, base_boxes) if geometry else (None,) * 5
         return t, ly0, lx0, vh, vw, 1, False, origins, True
 
     t = source if isinstance(source, torch.Tensor) else torch.as_tensor(source)
@@ -264,21 +291,22 @@ def _unpack_source_for_canvas(source: Any, base_boxes: np.ndarray | None = None)
 
 def _launch_canvas_triton(
     src_t: torch.Tensor,
-    ly0: np.ndarray,
-    lx0: np.ndarray,
-    vh: np.ndarray,
-    vw: np.ndarray,
     frames_t: int,
     ch_last: bool,
-    info: dict[str, Any],
+    launch: ViewLaunch,
     *,
     sparse: bool,
 ) -> torch.Tensor:
-    """Launch fused Triton ``_canvas_view_kernel`` (+ pass 2 when contrast jitter is active) on CUDA."""
+    """Launch fused Triton ``_canvas_view_kernel`` (+ pass 2 when contrast jitter is active) on CUDA.
+
+    ``launch`` carries the branch's host scalars (``meta``) and its per-sample arrays as device views of one packed
+    buffer (``fields``), so this function issues no host-to-device copy of its own.
+    """
     dev = src_t.device
-    b = info["B"]
-    out_h, out_w = info["out_h"], info["out_w"]
-    ph, pw = info["patch_hw"]
+    m, f = launch.meta, launch.fields
+    b = m["B"]
+    out_h, out_w = m["out_h"], m["out_w"]
+    ph, pw = m["patch_hw"]
     gh, gw = out_h // ph, out_w // pw
 
     if src_t.ndim == 5:
@@ -293,28 +321,22 @@ def _launch_canvas_triton(
         else:
             sb, sc, sy, sx = src_t.stride(0), src_t.stride(1), src_t.stride(2), src_t.stride(3)
 
-    sample_idx_t = torch.arange(b, dtype=torch.int32, device=dev)
-    ly0_t = torch.as_tensor(ly0, dtype=torch.int32, device=dev)
-    lx0_t = torch.as_tensor(lx0, dtype=torch.int32, device=dev)
-    vh_t = torch.as_tensor(vh, dtype=torch.int32, device=dev)
-    vw_t = torch.as_tensor(vw, dtype=torch.int32, device=dev)
-    box_t = torch.as_tensor(info["boxes"], dtype=torch.float32, device=dev).contiguous()
-    flip_t = torch.as_tensor(info["flip"].astype(np.uint8), dtype=torch.uint8, device=dev)
-    sr_t = torch.as_tensor(info["sr"], dtype=torch.int32, device=dev)
+    sample_idx_t, ly0_t, lx0_t, vh_t, vw_t = f["sample_idx"], f["ly0"], f["lx0"], f["vh"], f["vw"]
+    box_t, flip_t, sr_t = f["boxes"], f["flip"], f["sr"]
 
-    has_jitter = info["jitter"] is not None
-    need_pass2 = bool(info["has_contrast"])
-    jit_t = torch.as_tensor(info["jitter"], dtype=torch.float32, device=dev).contiguous() if has_jitter else box_t
-    has_hue = info["hue"] is not None and bool(np.any(info["hue"] != 0.0))
-    hue_t = torch.as_tensor(info["hue"], dtype=torch.float32, device=dev) if has_hue else box_t
-    has_sol = info["solarize"] is not None and bool(np.any(info["solarize"]))
-    sol_t = torch.as_tensor(info["solarize"].astype(np.uint8), dtype=torch.uint8, device=dev) if has_sol else flip_t
+    has_jitter = m["has_jitter"]
+    need_pass2 = bool(m["has_contrast"])
+    jit_t = f["jitter"] if has_jitter else box_t
+    has_hue = m["has_hue"]
+    hue_t = f["hue"] if has_hue else box_t
+    has_sol = m["has_sol"]
+    sol_t = f["solarize"] if has_sol else flip_t
 
     is_uint8 = src_t.dtype == torch.uint8
-    apply_norm = bool(info["apply_norm"])
-    pivot_frame = info["contrast_pivot"] != "view"
-    mean = info["mean"]
-    std = info["std"]
+    apply_norm = bool(m["apply_norm"])
+    pivot_frame = m["contrast_pivot"] != "view"
+    mean = m["mean"]
+    std = m["std"]
 
     # Fast dispatch to tensor-core video _view_kernel when uniform clip meets all tensor-core preconditions.
     if (
@@ -329,13 +351,11 @@ def _launch_canvas_triton(
         and not has_hue
         and not has_sol
         and apply_norm
-        and len(set(info["sr"].tolist())) == 1
+        and m["uniform_sr"]
         and (not sparse or not need_pass2 or not pivot_frame)
     ):
-        h_in, w_in = int(vh[0]), int(vw[0])
-        max_side = float(
-            max(np.max(info["boxes"][:, 2] - info["boxes"][:, 0]), np.max(info["boxes"][:, 3] - info["boxes"][:, 1]))
-        )
+        h_in, w_in = m["vh0"], m["vw0"]
+        max_side = m["max_side"]
         if 16 * max_side / out_h + 4 <= 64 and 64 <= min(h_in, w_in):
             box_xyxy = box_t[:, [1, 0, 3, 2]].contiguous()
             views_p = Views(
@@ -343,26 +363,26 @@ def _launch_canvas_triton(
                 flip=flip_t.bool(),
                 jitter=jit_t if has_jitter else None,
                 size=out_h,
-                sampling_ratio=int(info["sr"][0]),
+                sampling_ratio=m["sr0"],
                 B=b,
                 max_side=max_side,
             )
             if not sparse:
                 return view_frames(src_t, views_p, mean=mean, std=std)
-            sp_idx = torch.as_tensor(info["patch_idx"], dtype=torch.int64, device=dev)  # (B, S_sp)
+            sp_idx = f["patch_idx"].to(torch.int64)  # (B, S_sp)
             t_off = torch.arange(frames_t, dtype=torch.int64, device=dev) * (gh * gw)
             st_idx = (t_off[None, :, None] + sp_idx[:, None, :]).reshape(b, frames_t * sp_idx.shape[1])
             piv = "view" if not pivot_frame else "frame"
             toks = view_patches(src_t, views_p, st_idx, pivot=piv, mean=mean, std=std)
             s_sp = sp_idx.shape[1]
-            if info["patch_flatten"]:
+            if m["patch_flatten"]:
                 return toks.view(b, frames_t, s_sp, 3 * PATCH * PATCH)
             return toks.view(b, frames_t, s_sp, 3, PATCH, PATCH)
 
     # General Triton _canvas_view_kernel path (handles DecodedCanvas, heterogeneous bounds, hue, solarize, any size/patch)
     if sparse:
-        sp_idx = torch.as_tensor(info["patch_idx"], dtype=torch.int32, device=dev)  # (B, S_sp)
-        s_sp = sp_idx.shape[1]
+        sp_idx = f["patch_idx"]  # (B, S_sp) int32
+        s_sp = m["s_sp"]
         if frames_t > 1:
             t_off = torch.arange(frames_t, dtype=torch.int32, device=dev) * (gh * gw)
             idx_t = (t_off[None, :, None] + sp_idx[:, None, :]).reshape(b, frames_t * s_sp).contiguous()
@@ -427,7 +447,7 @@ def _launch_canvas_triton(
         gw,
         ntx,
         nty,
-        float(info["sol_thresh"]),
+        float(m["sol_thresh"]),
         float(mean[0]),
         float(mean[1]),
         float(mean[2]),
@@ -475,7 +495,7 @@ def _launch_canvas_triton(
             gw,
             ntx,
             nty,
-            float(info["sol_thresh"]),
+            float(m["sol_thresh"]),
             float(mean[0]),
             float(mean[1]),
             float(mean[2]),
@@ -496,12 +516,12 @@ def _launch_canvas_triton(
         out_t = buf1
 
     if sparse:
-        s_sp = info["patch_idx"].shape[1]
+        s_sp = m["s_sp"]
         if frames_t > 1:
-            if info["patch_flatten"]:
+            if m["patch_flatten"]:
                 return out_t.reshape(b, frames_t, s_sp, 3 * ph * pw)
             return out_t.reshape(b, frames_t, s_sp, 3, ph, pw)
-        if info["patch_flatten"]:
+        if m["patch_flatten"]:
             return out_t.reshape(b, s_sp, 3 * ph * pw)
         return out_t.reshape(b, s_sp, 3, ph, pw)
 
@@ -739,23 +759,21 @@ def _execute_single_stream_branch(
     base_boxes: np.ndarray | None = None,
     sparse: bool = False,
     reference: bool = False,
+    launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
     """Execute one matched single-stream Site-2 branch on a ``DecodedCanvas`` or batched tensor.
 
     Returns ``None`` if the runtime tensor has incompatible channels (e.g. mixed 1-ch and 3-ch images in
-    one batch) so the caller falls back cleanly to per-sample execution.
+    one batch) so the caller falls back cleanly to per-sample execution. ``launch`` is the branch's packed CUDA
+    launch inputs when a worker already built them (:func:`prepare_view_launches`); without it the launch inputs
+    are extracted and packed here, in one host-to-device copy.
     """
     from ..gpu_jpeg import DecodedCanvas
 
     if isinstance(source, DecodedCanvas):
-        ch_set = set(source.channels.tolist())
-        if len(ch_set) != 1:
+        if launch is None and not canvas_branch_supported(source.channels, plan):
             return None
-        ch = next(iter(ch_set))
-        if ch != 3 and (plan.cj_idx is not None or plan.gray_idx is not None):
-            return None
-        if ch != 3 and plan.norm_idx is not None and len(plan.ops[plan.norm_idx].mean) != 1:
-            return None
+        ch = int(source.channels[0]) if len(source.channels) else 3
     else:
         t_chk = source if isinstance(source, torch.Tensor) else torch.as_tensor(source)
         ch = (
@@ -764,10 +782,10 @@ def _execute_single_stream_branch(
             else t_chk.shape[-3]
         )
 
+    prepacked = launch is not None and isinstance(source, DecodedCanvas)
     src_t, ly0, lx0, vh, vw, frames_t, is_video, origins, ch_last = _unpack_source_for_canvas(
-        source, base_boxes=base_boxes
+        source, base_boxes=base_boxes, geometry=not prepacked
     )
-    info = extract_branch_arrays(plan, branch_params, origins)
     tubelet_mask = plan.ops[plan.patch_mask_idx] if plan.patch_mask_idx is not None else None
     if tubelet_mask is not None and not tubelet_mask.is_tubelet:
         tubelet_mask = None
@@ -775,20 +793,29 @@ def _execute_single_stream_branch(
         sparse = False
 
     if _can_use_triton_canvas(src_t, channels_ok=(ch == 3)):
-        out = _launch_canvas_triton(src_t, ly0, lx0, vh, vw, frames_t, ch_last, info, sparse=sparse)
-    elif sparse:
-        out = _run_sparse_cpu_or_torch(src_t, ly0, lx0, vh, vw, frames_t, is_video, ch_last, info)
+        if launch is None:
+            info = extract_branch_arrays(plan, branch_params, origins)
+            meta = launch_meta(info, vh, vw)
+            packed = pack_launches([(meta, launch_arrays(info, meta, ly0, lx0, vh, vw))])
+            launch = packed.to(src_t.device).launch(0)
+        out = _launch_canvas_triton(src_t, frames_t, ch_last, launch, sparse=sparse)
     else:
-        out = _run_dense_cpu_or_torch(src_t, ly0, lx0, vh, vw, frames_t, is_video, ch_last, info)
+        info = extract_branch_arrays(plan, branch_params, origins)
+        if sparse:
+            out = _run_sparse_cpu_or_torch(src_t, ly0, lx0, vh, vw, frames_t, is_video, ch_last, info)
+        else:
+            out = _run_dense_cpu_or_torch(src_t, ly0, lx0, vh, vw, frames_t, is_video, ch_last, info)
 
     if tubelet_mask is not None:
         p_list = [branch_params] if plan.is_single_op else branch_params
         out = tubelet_mask.apply_batch_tensor(out, p_list[plan.patch_mask_idx])
 
-    if info["trailing_ops"]:
+    trailing_ops = tuple(plan.ops[ti] for ti in plan.trailing_indices)
+    if trailing_ops:
+        p_list = [branch_params] if plan.is_single_op else branch_params
         out = run_trailing_ops(
-            info["trailing_ops"],
-            info["trailing_params"],
+            trailing_ops,
+            [p_list[ti] for ti in plan.trailing_indices],
             out,
             reference=reference,
         )
@@ -880,6 +907,7 @@ def fast_img2d_dense_ssl(
     *,
     base_boxes: np.ndarray | None = None,
     reference: bool = False,
+    launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
     """Site-2 ``FAST`` entry for ``img2d.dense_ssl``."""
     return _execute_single_stream_branch(
@@ -889,6 +917,7 @@ def fast_img2d_dense_ssl(
         base_boxes=base_boxes,
         sparse=False,
         reference=reference,
+        launch=launch,
     )
 
 
@@ -899,6 +928,7 @@ def fast_img2d_sparse_patches(
     *,
     base_boxes: np.ndarray | None = None,
     reference: bool = False,
+    launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
     """Site-2 ``FAST`` entry for ``img2d.sparse_patches`` (exact ``image`` and C2 ``view`` contrast pivots)."""
     return _execute_single_stream_branch(
@@ -908,6 +938,7 @@ def fast_img2d_sparse_patches(
         base_boxes=base_boxes,
         sparse=True,
         reference=reference,
+        launch=launch,
     )
 
 
@@ -918,6 +949,7 @@ def fast_video_dense_clips(
     *,
     base_boxes: np.ndarray | None = None,
     reference: bool = False,
+    launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
     """Site-2 ``FAST`` entry for ``video.dense_clips`` (fused ``view_frames`` Triton kernel + CPU path)."""
     return _execute_single_stream_branch(
@@ -927,6 +959,7 @@ def fast_video_dense_clips(
         base_boxes=base_boxes,
         sparse=False,
         reference=reference,
+        launch=launch,
     )
 
 
@@ -937,6 +970,7 @@ def fast_video_sparse_patches(
     *,
     base_boxes: np.ndarray | None = None,
     reference: bool = False,
+    launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
     """Site-2 ``FAST`` entry for ``video.sparse_patches`` (fused ``view_patches`` with exact or C2 pivot)."""
     return _execute_single_stream_branch(
@@ -946,6 +980,7 @@ def fast_video_sparse_patches(
         base_boxes=base_boxes,
         sparse=True,
         reference=reference,
+        launch=launch,
     )
 
 

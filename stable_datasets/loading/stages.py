@@ -121,7 +121,7 @@ def check_worker_stage_cpu(staged: StagedBatch, *, stage: str) -> None:
         return
     if torch.cuda.is_initialized() or any(
         _has_cuda_tensor(x)
-        for x in (staged.batch, staged.src, staged.extras, staged.buf, staged.piece_start, staged.canvas)
+        for x in (staged.batch, staged.src, staged.extras, staged.buf, staged.piece_start, staged.canvas, staged.views)
     ):
         raise RuntimeError(WORKER_CUDA_MESSAGE.format(stage=stage))
 
@@ -137,7 +137,10 @@ class StagedBatch:
       * ``"codec"``: codec-planned; ``plan`` plus the fetched compressed ``buf`` / ``piece_start`` (contiguous uint8 /
         int64 tensors). The CUDA stage runs Site-1 GPU decode and Site-2. When the Site-1 entry has a CPU ``prepare``
         half, the worker ran it: ``canvas`` holds its result (offsets as tensors), ``plan`` is ``Plan.slim()`` and
-        ``piece_start`` is empty, so the main process unpickles a few KB instead of every unit's arrays.
+        ``piece_start`` is empty, so the main process unpickles a few KB instead of every unit's arrays. ``views`` is the
+        Site-2 half of the same idea: every view's launch arrays packed into one buffer
+        (:func:`stable_datasets.fast.views.prepare_view_launches`), so the main process makes one host-to-device copy
+        and no per-view parameter extraction.
       * ``"hybrid"``: codec-planned and decoded on the CPU; ``src["canvas"]`` is the padded pixel canvas after the CPU
         prefix, ``params`` its geometry and the drawn Site-2 parameters. The CUDA stage runs the fused Site-2 view.
     """
@@ -152,6 +155,7 @@ class StagedBatch:
     buf: Any = None
     piece_start: Any = None
     canvas: Any = None
+    views: Any = None
 
     def pin_memory(self) -> StagedBatch:
         """Hook called by the ``DataLoader`` pin-memory thread."""
@@ -159,7 +163,7 @@ class StagedBatch:
         def _pin(t: Any) -> Any:
             return t if t.is_cuda or t.is_pinned() else t.pin_memory()
 
-        for name in ("batch", "src", "extras", "buf", "piece_start", "canvas"):
+        for name in ("batch", "src", "extras", "buf", "piece_start", "canvas", "views"):
             setattr(self, name, map_tensors(getattr(self, name), _pin))
         return self
 

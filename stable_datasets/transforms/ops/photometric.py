@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Literal
 
 import numpy as np
@@ -12,6 +13,22 @@ from .base import Op, _broadcast_batch_param, _is_torch_tensor, _sizes
 
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+
+
+@lru_cache(maxsize=64)
+def _channel_constants(mean: tuple[float, ...], std: tuple[float, ...], dtype: Any, device: Any):
+    """``mean`` / ``std`` as 1D tensors on ``device``, built once: each fresh ``torch.tensor`` is a host-to-device copy."""
+    import torch
+
+    return torch.tensor(mean, dtype=dtype, device=device), torch.tensor(std, dtype=dtype, device=device)
+
+
+@lru_cache(maxsize=64)
+def _kernel_taps(size: int, dtype: Any, device: Any):
+    """``arange(size)`` on ``device``, built once (a fill kernel launch per blur otherwise)."""
+    import torch
+
+    return torch.arange(size, dtype=dtype, device=device)
 
 
 def _adjust_hue_torch(x, hue_factor: float | Any):
@@ -385,12 +402,12 @@ class GaussianBlur(Op):
             sig_t = sig_t.repeat_interleave(frames_per_sample)
         n_f = len(sig_t)
 
-        cy = torch.arange(kh, dtype=t.dtype, device=xs.device).unsqueeze(0) - (kh - 1) / 2.0
+        cy = _kernel_taps(kh, t.dtype, xs.device).unsqueeze(0) - (kh - 1) / 2.0
         gy = torch.exp(-0.5 * (cy / sig_t.unsqueeze(1)) ** 2)
         gy = gy / gy.sum(dim=1, keepdim=True)
         ky = gy.unsqueeze(1).expand(n_f, c, kh).reshape(n_f * c, 1, kh, 1)
 
-        cx = torch.arange(kw, dtype=t.dtype, device=xs.device).unsqueeze(0) - (kw - 1) / 2.0
+        cx = _kernel_taps(kw, t.dtype, xs.device).unsqueeze(0) - (kw - 1) / 2.0
         gx = torch.exp(-0.5 * (cx / sig_t.unsqueeze(1)) ** 2)
         gx = gx / gx.sum(dim=1, keepdim=True)
         kx = gx.unsqueeze(1).expand(n_f, c, kw).reshape(n_f * c, 1, 1, kw)
@@ -435,7 +452,6 @@ class Normalize(Op):
         object.__setattr__(self, "std", s)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        import torch
 
         t = x if x.is_floating_point() else x.float()
         if len(self.mean) == 1:
@@ -443,9 +459,8 @@ class Normalize(Op):
         shape = [1] * t.ndim
         ax = self.channel_axis % t.ndim
         shape[ax] = len(self.mean)
-        m = torch.tensor(self.mean, dtype=t.dtype, device=t.device).view(*shape)
-        s = torch.tensor(self.std, dtype=t.dtype, device=t.device).view(*shape)
-        return (t - m) / s
+        m, s = _channel_constants(self.mean, self.std, t.dtype, t.device)
+        return (t - m.view(*shape)) / s.view(*shape)
 
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if _is_torch_tensor(xs):

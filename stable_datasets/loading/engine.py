@@ -40,7 +40,7 @@ from ..transforms.random import fold_random_apply
 from ..transforms.sources import resolve_sources
 from .collate import _is_audio_mapping, collate_samples, collate_values
 from .optimize import OptimizeMode, resolve_optimization
-from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch
+from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch, rescale_params_for_dct
 from .sampling import EpochSampler, Sampler, SamplingIndex, coerce_sampler
 from .stages import (
     StagedBatch,
@@ -399,6 +399,28 @@ def fetch_batch_bytes(
     return plan, buf, piece_start
 
 
+def prepare_site2(plan: Plan, planner: Planner, prepared: Any, view_plan: Any) -> Any:
+    """The CPU half of the CUDA Site-2 views of a batch whose Site-1 CPU half is ``prepared`` (``None`` if not packable).
+
+    Safe in a CPU worker: it needs the canvas geometry (not pixels) and the drawn parameters rescaled for the batch's
+    DCT scales, exactly what :func:`decode_batch_bytes` derives from the decoded canvas."""
+    from ..fast.gpu_jpeg import CanvasPlan, DecodedCanvas
+    from ..fast.views import prepare_view_launches
+
+    if view_plan is None or not isinstance(prepared, CanvasPlan):
+        return None
+    geometry = DecodedCanvas(
+        canvas=None,
+        origins=prepared.origins,
+        boxes=prepared.boxes,
+        channels=prepared.channels,
+        dct_scales=prepared.scales,
+        full_shapes=prepared.full_shapes,
+    )
+    params = rescale_params_for_dct(planner.chain, plan.params, prepared.scales, prepared.full_shapes, plan.base)
+    return prepare_view_launches(geometry, view_plan, params, base_boxes=plan.base)
+
+
 def decode_batch_bytes(
     planner: Planner,
     plan: Plan,
@@ -416,11 +438,13 @@ def decode_batch_bytes(
     backend: Literal["torch", "jax"] = "torch",
     layout: Literal["NCHW", "NHWC"] | None = None,
     prepared: Any = None,
+    views: Any = None,
     fused_views: bool = True,
 ) -> dict:
     """Decode a fetched batch (Site-1), run its views / chain (Site-2), and collate it.
 
-    ``prepared`` is the CPU half of the Site-1 decode when a worker already ran it (see ``prepare_decode``)."""
+    ``prepared`` is the CPU half of the Site-1 decode and ``views`` the packed launch arrays of the Site-2 views, when
+    a worker already built them (see ``prepare_decode`` and ``prepare_site2``)."""
     eff_backend, eff_layout = resolve_backend_layout(backend, layout)
     if eff_backend == "jax":
         from ..fast.jax import require_jax
@@ -447,6 +471,7 @@ def decode_batch_bytes(
             device=view_dev,
             layout=eff_layout,
             reference=reference,
+            launches=views,
         )
         if fast_res is not None:
             wrapped = _wrap_codec_fast_output(fast_res, plan, b, key, backend=eff_backend)
@@ -1560,14 +1585,17 @@ class PlanLoader:
             self.planner.sampler.set_epoch(self.epoch)
 
     def _effective_batches(self) -> int | None:
-        if self.batches is not None:
-            return self.batches
+        """How many batches one ``iter()`` yields: ``batches`` (if set) capped at what is left of the epoch.
+
+        An epoch sampler has a fixed number of batches; asking for more used to make the workers plan past its end,
+        which yields empty batches, so the cap ends the iteration at the epoch boundary instead."""
         sampler = self.sampler
         if isinstance(sampler, EpochSampler):
             n = len(self._dataset_spec.index) if self._dataset_spec is not None else len(self.planner.index)  # type: ignore[union-attr]
             total = sampler.num_batches(n, self.batch_size, drop_last=self.drop_last)
-            return max(0, total - self.start)
-        return None
+            left = max(0, total - self.start)
+            return left if self.batches is None else min(self.batches, left)
+        return self.batches
 
     def __len__(self) -> int:
         n = self._effective_batches()
@@ -1637,6 +1665,7 @@ class PlanLoader:
                 backend=self.array_backend,
                 layout=self.layout,
                 prepared=staged.canvas,
+                views=staged.views,
                 fused_views=self.fused_views,
             )
             return to_device(batch, device)

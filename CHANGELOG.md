@@ -15,6 +15,12 @@
     coalescing); a CUDA `bytes` stage builds the Site-1 decode's CPU half (`FastEntry.prepare`) in the worker and
     ships `Plan.slim()` plus offset tensors, taking the plan unpickle and canvas prepare off the main process
     (`profiling/planner_microbench.py`); `RandomResizedCrop.sampling_ratios` is vectorized
+  - Site-2 main-process host work: the launch arrays of every fused view (crop boxes, canvas offsets, jitter, flips,
+    patch indices) are packed into one buffer (`prepare_view_launches`, `PackedViews`) by the CPU worker, so the
+    main process makes one host-to-device copy per batch instead of about 9 per view and no per-view numpy extraction
+    (`StagedBatch.views`); `Normalize` and `GaussianBlur` keep their device constants instead of copying them on every
+    call
+  - `PlanLoader(batches=N)` with `N` past the end of an epoch stops at the epoch end instead of yielding empty batches
   - `Audio` columns run the fused Site-2 views (CPU and CUDA stream) like `Series` waveforms, with
     `<col>_sample_rate` kept when the chain stays a waveform; `FreqMask` binds to `Series` waveform columns
     without `source="wave"`

@@ -6,16 +6,20 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
+import torch
 
 from ..registry import normalize_device
 from ..trailing import run_trailing_whole_batch
+from .launch import PackedViews, pack_launches
 from .plan import BranchViewPlan, PipelineViewPlan
 from .runners import (
+    canvas_branch_supported,
     fast_img2d_dense_ssl,
     fast_img2d_paired_spatial,
     fast_img2d_sparse_patches,
     fast_video_dense_clips,
     fast_video_sparse_patches,
+    make_view_launch_parts,
 )
 
 
@@ -34,6 +38,10 @@ def _select_branch(bp: BranchViewPlan, device: Any, reference: bool):
     return sel.entry if sel.matched else None
 
 
+def _on_cuda(pixels: Any) -> bool:
+    return bool(getattr(pixels, "is_cuda", False))
+
+
 def execute_view_fast_canvas(
     canvas: Any,
     view_plan: PipelineViewPlan,
@@ -43,15 +51,26 @@ def execute_view_fast_canvas(
     device: Any = "cpu",
     layout: str | None = None,
     reference: bool = False,
+    launches: PackedViews | None = None,
 ) -> Any | None:
     """Execute matched Site-2 ``FAST`` entries directly on a Site-1 ``DecodedCanvas`` (raw-tensor / codec-plan mode).
 
     Runs on ``device`` (``"cpu"``, ``"cuda"``, or ``"jax"`` with an output ``layout``). Returns ``None`` if any branch
-    cannot run via Site-2 (caller falls back cleanly to per-sample apply).
+    cannot run via Site-2 (caller falls back cleanly to per-sample apply). ``launches`` are the CUDA launch inputs of
+    every branch when a CPU worker already packed them (:func:`prepare_view_launches`); they are copied to the canvas's
+    device in one transfer and replace the per-branch parameter extraction.
     """
     if reference or not view_plan.matched_all:
         return None
     kw = _entry_kwargs(device, layout, reference)
+    pixels = getattr(canvas, "canvas", None)
+    if normalize_device(device) == "jax" or not isinstance(pixels, torch.Tensor):
+        launches = None
+    else:
+        if launches is None and _on_cuda(pixels):
+            launches = prepare_view_launches(canvas, view_plan, params, base_boxes=base_boxes)
+        if launches is not None:
+            launches = launches.to(pixels.device)
 
     entries = []
     for bp in view_plan.branches:
@@ -62,15 +81,45 @@ def execute_view_fast_canvas(
         entries.append(entry)
 
     if view_plan.kind == "single":
-        return entries[0].fn(canvas, view_plan.branches[0], params, base_boxes=base_boxes, **kw)
+        extra = {} if launches is None else {"launch": launches.launch(0)}
+        return entries[0].fn(canvas, view_plan.branches[0], params, base_boxes=base_boxes, **kw, **extra)
 
     results: list[Any] = []
-    for entry, bp, b_param in zip(entries, view_plan.branches, params["branches"]):
-        res = entry.fn(canvas, bp, b_param, base_boxes=base_boxes, **kw)
+    for i, (entry, bp, b_param) in enumerate(zip(entries, view_plan.branches, params["branches"])):
+        extra = {} if launches is None else {"launch": launches.launch(i)}
+        res = entry.fn(canvas, bp, b_param, base_boxes=base_boxes, **kw, **extra)
         if res is None:
             return None
         results.append(res)
     return dict(zip(view_plan.branch_names, results)) if view_plan.is_named_multiview else results
+
+
+def prepare_view_launches(
+    geometry: Any,
+    view_plan: PipelineViewPlan,
+    params: Any,
+    *,
+    base_boxes: np.ndarray | None = None,
+) -> PackedViews | None:
+    """The CUDA Site-2 launch inputs of every branch, packed on the CPU (``None`` when a branch cannot be packed).
+
+    ``geometry`` is a ``DecodedCanvas`` (pixels may be absent) or anything with its ``boxes`` / ``origins`` /
+    ``channels`` fields, ``params`` the drawn parameters after DCT-scale rescaling. A CPU ``DataLoader`` worker calls
+    this so the main process only copies one buffer and launches kernels; pass the result to
+    :func:`execute_view_fast_canvas` as ``launches``.
+    """
+    if not view_plan.matched_all:
+        return None
+    if view_plan.kind == "single":
+        branch_params = [params]
+    else:
+        branch_params = list(params["branches"])
+    parts = []
+    for bp, b_param in zip(view_plan.branches, branch_params):
+        if bp is None or bp.whole_batch or not canvas_branch_supported(geometry.channels, bp):
+            return None
+        parts.append(make_view_launch_parts(bp, b_param, geometry, base_boxes))
+    return pack_launches(parts)
 
 
 def execute_view_fast_dict(
