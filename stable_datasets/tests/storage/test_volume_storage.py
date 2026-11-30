@@ -454,6 +454,36 @@ def test_foreground_picks_each_class_and_reads_only_recorded_coordinates(ds, mon
     assert set(labels.tolist()) == {1, 2} and not seen, "no whole volume was decoded"
 
 
+@pytest.mark.parametrize("workers", [0, 2])
+def test_preemption_resume_is_bit_exact_for_foreground_and_epoch_samplers(ds, workers):
+    from stable_datasets.loading import EpochSampler
+
+    tf = T.Compose(T.RandomCrop((6, 6, 6), source=["image", "mask"]), T.Flip(p=0.5, axis=-1, source=["image", "mask"]))
+    makers = {
+        "foreground": lambda: ds.loader(
+            2, transforms=tf, sampler=Foreground(classes=[1, 2], p=0.5), seed=7, batches=5, workers=workers
+        ),
+        "epoch": lambda: ds.loader(
+            3, transforms=tf, sampler=EpochSampler(shuffle=True, seed=3), seed=7, workers=workers
+        ),
+    }
+    for make in makers.values():
+        ref = list(make())
+        first = make()
+        it = iter(first)
+        head = [next(it), next(it)]
+        state = first.state_dict()
+        first.close()
+        resumed = make()
+        resumed.load_state_dict(state)
+        got = head + list(resumed)
+        resumed.close()
+        assert len(got) == len(ref)
+        for a, b in zip(got, ref):
+            assert torch.equal(a["image"], b["image"]) and torch.equal(a["mask"], b["mask"])
+            assert torch.equal(a["record"], b["record"])
+
+
 def test_foreground_size_comes_from_the_crop_or_the_argument(ds):
     only_flip = T.Compose(T.Flip(p=0.5, axis=-1, source=["image", "mask"]))
     with pytest.raises(ValueError, match="crop size"):

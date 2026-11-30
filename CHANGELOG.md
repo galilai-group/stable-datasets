@@ -1,5 +1,12 @@
 # Unreleased
 
+- End-to-end scenario tests (`stable_datasets/tests/scenarios/`): real `PlanLoader`, real Lance / `ResizedImageStorage`
+  stores on `tmp_path`, spawned workers, no network, about 50 s on CPU. Multi-epoch training loops with DINO
+  `MultiView` and JEPA `PatchMask`; Slurm-style preemption and restart (identical topology, elastic `world_size` /
+  `batch_size` / `num_workers`, crash rollback, Lightning resume order, independent validation loader);
+  `materialize(...)` workflows (cache reuse, provenance warnings, atomic writes); image, audio / 1D and text-token
+  loaders across `optimize` modes, external callables and the JAX backend; `@pytest.mark.gpu` CUDA scenarios
+
 - Elastic exact-step preemption resume on `PlanLoader` (`docs/source/introduction/resume.rst`)
   - `PlanLoader.state_dict()` / `load_state_dict(state)`: a plain JSON / pickle-safe dict (`version`, `epoch`,
     `samples_consumed`, `seed`, `world_size`, `rank`, `batch_size`, ...) that fits Lightning's

@@ -464,6 +464,34 @@ def test_only_the_tiles_sampled_are_read(tiff_slide, tmp_path):
     assert plan.reads.size.sum() < 0.35 * sum(len(stored[r]) for r in plan.record)
 
 
+@pytest.mark.parametrize("workers", [0, 2])
+def test_preemption_resume_is_bit_exact_for_tissue_and_epoch_samplers(tiff_slide, tmp_path, workers):
+    from stable_datasets.loading import EpochSampler
+
+    ds = lossless_store(tiff_slide, tmp_path)
+    tf = T.Compose(T.RandomResizedCrop(24, scale=(0.3, 0.9)), T.Flip(p=0.5), T.Normalize())
+    makers = [
+        lambda: ds.loader(3, transforms=tf, level=0, sampler=Tissue(0.3), batches=5, seed=7, workers=workers),
+        lambda: ds.loader(
+            4, transforms=tf, level=0, sampler=EpochSampler(shuffle=True, seed=2), seed=7, workers=workers
+        ),
+    ]
+    for make in makers:
+        ref = list(make())
+        first = make()
+        it = iter(first)
+        head = [next(it), next(it)]
+        state = first.state_dict()
+        first.close()
+        resumed = make()
+        resumed.load_state_dict(state)
+        got = head + list(resumed)
+        resumed.close()
+        assert len(got) == len(ref)
+        for a, b in zip(got, ref):
+            assert torch.equal(a["image"], b["image"]) and torch.equal(a["record"], b["record"])
+
+
 def test_loader_is_seed_deterministic_and_worker_invariant(tiff_slide, tmp_path):
     ds = lossless_store(tiff_slide, tmp_path)
     tf = T.Compose(T.RandomResizedCrop(24, scale=(0.3, 0.9)), T.Flip(p=0.5), T.Normalize())
