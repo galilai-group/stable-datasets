@@ -15,6 +15,7 @@ from .caltech101_silhouettes import Caltech101Silhouettes
 from .caltech256 import Caltech256
 from .cars3d import Cars3D
 from .cars196 import Cars196
+from .cassava import Cassava
 from .cct20 import CCT20
 from .cifar10 import CIFAR10
 from .cifar10_1 import CIFAR10_1
@@ -25,7 +26,6 @@ from .cifar100 import CIFAR100
 from .cifar100_c import CIFAR100C
 from .cifar100_n import CIFAR100N
 from .cinic10 import CINIC10
-from .clevrer import CLEVRER
 from .cmu_faces import CMUFaces
 from .coil20 import COIL20
 from .coil100 import COIL100
@@ -132,6 +132,7 @@ __all__ = [
     "Caltech256",
     "Cars196",
     "Cars3D",
+    "Cassava",
     "CCT20",
     "CIFAR10",
     "CIFAR10_1",
@@ -142,7 +143,6 @@ __all__ = [
     "CIFAR100C",
     "CIFAR100N",
     "CINIC10",
-    "CLEVRER",
     "CMUFaces",
     "COIL20",
     "COIL100",

@@ -24,7 +24,7 @@ def _idx_pair(tmp_path, count=3, prefix="tiny"):
 
 
 def _rows(images_path, labels_path, split="train"):
-    return object.__new__(QMNIST)._generate_examples(images_path, labels_path, split)
+    return object.__new__(QMNIST)._iter_examples(images_path, labels_path, split)
 
 
 def test_extended_labels_and_pixels_are_preserved(tmp_path):

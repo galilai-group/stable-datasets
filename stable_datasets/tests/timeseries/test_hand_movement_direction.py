@@ -15,7 +15,7 @@ def test_hand_movement_direction_dataset(tmp_path):
     # Test 2: Check the sample fields, types and class names.
     first = test[0]
     assert set(first) == {"series", "label"}
-    assert test.table.schema.field("series").type == pa.list_(pa.list_(pa.float32()))
+    assert test.features.to_arrow_schema().field("series").type == pa.list_(pa.list_(pa.float32()))
     assert isinstance(first["series"], list)
     assert isinstance(first["label"], int)
     assert test.features["label"].names == ["backward", "forward", "left", "right"]
@@ -23,12 +23,12 @@ def test_hand_movement_direction_dataset(tmp_path):
     # Test 3: Check the shapes and class balance: every series is 400 steps of 10 channels.
     shape = (HandMovementDirection.SEQUENCE_LENGTH, HandMovementDirection.NUM_CHANNELS)
     assert shape == (400, 10)
-    series = {name: np.asarray(split.table.column("series").to_pylist(), np.float64) for name, split in ds.items()}
+    series = {name: np.asarray(split.column("series"), np.float64) for name, split in ds.items()}
     assert series["train"].shape == (160, *shape)
     assert series["test"].shape == (74, *shape)
     assert all(np.isfinite(x).all() for x in series.values())
-    assert np.bincount(train.table.column("label").to_numpy()).tolist() == [40, 40, 40, 40]
-    assert np.bincount(test.table.column("label").to_numpy()).tolist() == [15, 30, 15, 14]
+    assert np.bincount(train.column("label")).tolist() == [40, 40, 40, 40]
+    assert np.bincount(test.column("label")).tolist() == [15, 30, 15, 14]
 
     # Test 4: Check the values and labels parse correctly from the .ts file (first six channels).
     np.testing.assert_allclose(

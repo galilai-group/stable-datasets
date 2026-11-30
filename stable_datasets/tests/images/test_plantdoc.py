@@ -92,8 +92,8 @@ def test_plantdoc_dataset():
     assert isinstance(sample["label"], int), f"Label should be int, got {type(sample['label'])}."
     assert 0 <= sample["label"] < 28, f"Label should be in [0, 27], got {sample['label']}."
 
-    train_labels = train.table.column("label").to_pylist()
-    test_labels = test.table.column("label").to_pylist()
+    train_labels = train.column("label")
+    test_labels = test.column("label")
     assert len(set(train_labels)) == 28, f"Expected all 28 classes in train, got {len(set(train_labels))}."
 
     # "Tomato two spotted spider mites leaf" only has 2 train images and none in test.

@@ -90,7 +90,7 @@ def fake_build(tmp_path_factory):
 
 
 def test_labels_are_folder_indices(fake_build):
-    assert sorted(fake_build["ds"].table.column("label").to_pylist()) == [0, 1, 999]
+    assert sorted(fake_build["ds"].column("label")) == [0, 1, 999]
 
 
 def test_rgb_jpeg_is_stored_unchanged(fake_build):
@@ -136,7 +136,7 @@ def test_unexpected_class_folder_raises(tmp_path, folder):
 
     builder = _metadata_only_builder()
     with pytest.raises(ValueError, match="class folder"):
-        list(builder._generate_examples(data_path=archive_path, split="test"))
+        list(builder._iter_examples(data_path=archive_path, split="test"))
 
 
 @pytest.mark.parametrize(
@@ -173,5 +173,5 @@ def test_features_match_imagenet_1k():
 @pytest.mark.parametrize("config_name", ["matched-frequency", "threshold-0.7", "top-images"])
 def test_imagenet_v2_real_dataset(config_name):
     ds = ImageNetV2(split="test", config_name=config_name)
-    assert Counter(ds.table.column("label").to_pylist()) == dict.fromkeys(range(1000), 10)
+    assert Counter(ds.column("label")) == dict.fromkeys(range(1000), 10)
     assert all(sample["image"].mode == "RGB" for sample in ds)

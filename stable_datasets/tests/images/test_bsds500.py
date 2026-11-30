@@ -4,14 +4,14 @@ import numpy as np
 from PIL import Image
 
 from stable_datasets.images import BSDS500
-from stable_datasets.images.bsds500 import decode_mask, encode_mask
+from stable_datasets.schema import Mask
 
 
 def test_bsds500_mask_roundtrip():
-    # Offline: encoding then decoding a mask must give back exactly the same values,
-    # including region labels above 255 (stored as 16-bit PNG).
+    # Offline: encoding then decoding a 16-bit mask via Mask must preserve exact values > 255.
+    feat = Mask(dtype="uint16")
     mask = np.random.default_rng(0).integers(0, 1000, size=(321, 481)).astype(np.uint16)
-    decoded = decode_mask(encode_mask(mask))
+    decoded = feat.format(feat.encode(mask), format_type="default")
     assert decoded.dtype == np.uint16
     assert np.array_equal(decoded, mask)
 
@@ -49,12 +49,12 @@ def test_bsds500_dataset():
                 f"Image {sample['image_id']}: {len(segmentations)} segmentations but {len(boundaries)} boundaries."
             )
             for seg, bdry in zip(segmentations, boundaries):
-                assert decode_mask(seg).shape == (height, width), f"Segmentation size mismatch: {sample['image_id']}."
-                assert decode_mask(bdry).shape == (height, width), f"Boundary size mismatch: {sample['image_id']}."
+                assert seg.shape == (height, width), f"Segmentation size mismatch: {sample['image_id']}."
+                assert bdry.shape == (height, width), f"Boundary size mismatch: {sample['image_id']}."
 
     # Test 4: Values make sense: region labels start at 1, boundaries are 0/1
-    seg = decode_mask(ds["train"][0]["segmentations"][0])
-    bdry = decode_mask(ds["train"][0]["boundaries"][0])
+    seg = ds["train"][0]["segmentations"][0]
+    bdry = ds["train"][0]["boundaries"][0]
     assert seg.min() >= 1, f"Region labels should start at 1, got minimum {seg.min()}."
     assert set(np.unique(bdry)) <= {0, 1}, f"Boundaries should be 0/1, got {np.unique(bdry)}."
 

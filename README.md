@@ -23,6 +23,8 @@ pip install -e .
 pip install -e ".[dev,docs]"
 ```
 
+Processed caches are [Lance](https://lancedb.github.io/lance/) datasets. Optional extras: `torch` (DataLoader integration and torch outputs), `video` (video decoding and frame caches), `framestore` (JPEG frame stores with partial decoding), or `all`.
+
 By default, downloads and processed caches live under `~/.stable_datasets/`. You can override the root with:
 
 ```bash
@@ -30,6 +32,18 @@ export STABLE_DATASETS_CACHE_DIR=/data/stable_datasets
 ```
 
 or pass `download_dir=` / `processed_cache_dir=` per dataset.
+
+Caches can live on object storage. Pass a URI and the object store options:
+
+```python
+ds = CIFAR10(
+    split="train",
+    processed_cache_dir="s3://bucket/stable_datasets",
+    storage_options={"aws_region": "us-east-1"},
+)
+```
+
+The small JSON metadata files use `pyarrow.fs`: S3 and Azure options map to it, and other stores such as `gs://` use the credentials of the environment.
 
 ## Examples
 
@@ -78,7 +92,7 @@ print(np_sample["series"].shape)
 from stable_datasets import VideoDecodeConfig
 from stable_datasets.video import SSv2
 
-ds = SSv2(split="train", storage_format="lance")
+ds = SSv2(split="train")
 sample = ds[0]
 
 video_ref = sample["video"]
@@ -235,6 +249,8 @@ start = sample["start_frame"]
 indices = sample["frame_indices"]
 ```
 
+`set_video_decode(...)` also works on `frames` datasets. `num_frames` sets the window length and `frame_stride` sets the step between frames in a window. The output fields (`resize`, `crop`, `dtype`, `scale`, `layout`, `output`) apply to each window.
+
 This layout is aimed at workloads like video SSL or action recognition where repeated short-window random access is more important than preserving the original compressed video as the primary read unit. However, `Video(storage="frames")` has a larger upfront preparation cost than path or bytes, because the cache writer decodes each source video, optionally resizes frames, and re-encodes them as WebP. The payoff is much faster random access to short temporal windows at training time.
 
 
@@ -246,10 +262,10 @@ To add a new dataset:
 2. subclass `BaseDatasetBuilder`
 3. define `VERSION` and `SOURCE`
 4. implement `_info()`
-5. implement `_generate_examples(...)`
+5. implement `_iter_examples(...)`
 6. add tests that cover metadata and at least one smoke path
 
-The main contract is that `_info()` and `_generate_examples(...)` must agree exactly on field names and types.
+The main contract is that `_info()` and `_iter_examples(...)` must agree exactly on field names and types.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for what a dataset pull request should include and what CI checks.
 

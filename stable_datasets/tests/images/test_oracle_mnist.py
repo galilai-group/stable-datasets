@@ -44,7 +44,7 @@ def test_oracle_mnist_dataset(split, expected_num_samples, expected_counts):
     assert oracle_mnist.info.features["label"].names == expected_names
 
     # Test 6: Read the Arrow label column without decoding images
-    labels = oracle_mnist.table.column("label").to_numpy()
+    labels = oracle_mnist.column("label")
     assert np.all((labels >= 0) & (labels < 10)), "All labels should be between 0 and 9."
     counts = np.bincount(labels, minlength=10).tolist()
     assert counts == expected_counts, f"Expected {split} class counts {expected_counts}, got {counts}."

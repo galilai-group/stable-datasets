@@ -1,3 +1,63 @@
+# Unreleased
+
+- caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are
+  removed (passing `storage_format=` raises a `TypeError`); `pylance` is a core dependency; in-memory datasets use
+  `TableBackend`; `map` and `flatten_indices` write Lance caches. Existing Lance caches keep their paths; Arrow caches
+  are rebuilt as Lance on first load
+- frame stores (`stable_datasets.framestore`, extra `framestore`): lance datasets of JPEG frames converted, losslessly
+  and in place, so any subset of a frame's MCUs can be read and decoded on its own
+  - `python -m stable_datasets.framestore.convert` / `convert_store`: census, re-coding with a restart marker after
+    every MCU (verified frame by frame), resumable in-place commits, a resource budget (`--cpu`, `--memory`,
+    `--gpu-memory`; 80% of a node by default)
+  - `FrameStore`: zero-copy reads (`mmap`, `pread`, `spans`, `ranges`) and a per-node shared index
+  - `SharedClipLoader`: decoded clips on the GPU from nvJPEG server processes and CPU decoders at once
+  - the store format is versioned in the schema metadata
+- platform wheels (Linux x86_64/aarch64, macOS arm64/x86_64) with framestore's C helpers prebuilt and libjpeg-turbo
+  linked in; other platforms build them from the sdist, compile them on first use, or fall back to numba
+- video storage (`storage=` on every builder, `VideoStorage`, `Video(storage="mp4" | "jpeg")`): the video
+  column built as a framestore store whose samples are clip windows (`set_video_decode`), with `ds.loader()` for the
+  GPU fast path. MP4 (default): one H.264 file per video re-encoded for clip reads (a keyframe every 4 frames, one
+  coded size, the GPU-decodable subset) and decoded on the GPU by `framestore.gpu_h264`; JPEG: restart-coded frames
+- `framestore.gpu_h264`: H.264 (the stores' subset) decoded by Triton kernels, bit-exact with ffmpeg;
+  `framestore.h264`, the reference decoder; MP4 stores in `SharedClipLoader` (`decoders="triton:2,cpu"`)
+- storage layouts (`stable_datasets.storage`): a `Storage` class per cache layout (`RowStorage`,
+  `VideoFramesStorage`, `VideoStorage`) writes a split, opens it by the layout its metadata records, and gives the
+  dataset's `loader()`. `storage=` on every builder (a `Storage` or an alias: `"mp4"`, `"jpeg"`, `"frames"`) and
+  the `STORAGE` class attribute pick it; `register_layout` adds a layout. The cache writers moved from
+  `stable_datasets.cache` to their layout modules (`storage.rows.write_lance_cache`, ...). Cache keys are unchanged
+- byte sources (`stable_datasets.sources`): `ByteSource` reads byte ranges `(file id, offset, size)` of a list of
+  files into one buffer; `LocalSource` does it with batched preads from C threads, opens its files per process (fork
+  and pickle safe), and merges ranges of one file within `gap` bytes into one read (`coalesce`). `FrameStore`'s
+  pread, ranges and spans reads go through it; a failed or short pread raises `OSError`
+- codecs (`stable_datasets.codecs`): a `Codec` names the units of a record that decode alone and which units a
+  region needs (`cover`, CSR `Units`). `RestartJpeg`: MCUs of restart-coded JPEGs, their byte ranges
+  (`unit_ranges`) and a reference decode of only the MCUs under a box (`decode_region`). `Chunks`: N-D arrays as a
+  grid of zstd, zlib or uncompressed chunks (`encode`, `decode_region`; extra `chunks` for zstd)
+- record indexes (`storage.record_index.RecordIndex`): per-node indexes of a store's records (columns per record plus
+  one ragged column), built once by the first process and memory-mapped by the rest, in /dev/shm when they fit
+  (`$SDS_INDEX_DIR` overrides; `$FRAMESTORE_INDEX_DIR` still works). `FrameIndex` is one; indexes of the old format
+  are rebuilt. `storage.lance_files` is the one module that knows where Lance keeps a blob column's bytes, with a
+  test that fails if a Lance release moves them
+- transforms (`stable_datasets.transforms`): ops draw their random parameters for a batch before any data is read
+  (`Chain.draw`), so `Chain.region` gives the input box each sample needs and `Chain.apply` gives the same output
+  from that box alone. Ops: `RandomResizedCrop` (LeVJEPA's ViewBuilder draw and roi_align, the parameters
+  `framestore.views` fuses), `RandomCrop` (N-D), `Resize`, `Flip`, `ColorJitter`, `Normalize`
+- plans (`stable_datasets.loading`): `Planner` turns a batch into arrays before any byte is read: sampling-index
+  rows (`SamplingIndex`: record, box, label, weight; samplers `Uniform`, `Weighted`, `ClassBalanced`;
+  `clip_windows`), the chain's drawn parameters and regions, the codec's units and byte ranges, and coalesced reads
+  (`Plan`). `fetch_and_decode` is the reference execution: from a ByteSource, decoding only the fetched units. Codecs
+  gain `shapes`, `header_size`, `unit_ranges` and `decode_units`
+- `loading.PlanLoader`: batches (`image`, `label`, `record`) from a Planner and a ByteSource, built ahead by spawned
+  worker processes; batch b is planned from a generator seeded by (seed, b), so batches do not depend on the number
+  of workers and a run resumes from any batch (`start=`)
+- docs: Frame stores guide; Video storage guide
+- Arrow stays inside the backends: `StorageBackend.take`, `slice` and `iter_batches` return `Columns` (a dict of
+  column name to the rows' Python values, with `num_rows`) instead of Arrow tables and record batches;
+  `column_names`, `column` and `materialize` replace `schema` and `table` on the protocol. `StableDataset.column(name)`
+  gives one column's stored values (numpy for numbers) and `StableDataset.from_dict` builds an in-memory dataset;
+  `StableDataset.table` and `StableDataset(table=...)` are deprecated. Ruff's TID251 rejects `pyarrow` imports
+  outside the storage layer (backends, storage, the feature types, `schema`, `_uri`, framestore's Lance writers)
+
 # V0.0.0
 
 - file locking for concurrent downloads

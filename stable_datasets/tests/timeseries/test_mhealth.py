@@ -15,8 +15,8 @@ def test_mhealth_official_archive(tmp_path):
     assert set(data) == {"train"}
     recordings = data["train"]
     assert len(recordings) == 10
-    assert recordings.table.schema.field("series").type == pa.list_(pa.list_(pa.float32()))
-    assert recordings.table.schema.field("subject_id").type == pa.int32()
+    assert recordings.features.to_arrow_schema().field("series").type == pa.list_(pa.list_(pa.float32()))
+    assert recordings.features.to_arrow_schema().field("subject_id").type == pa.int32()
     paths = list(downloads.glob("MHEALTH.*.zip"))
     assert len(paths) == 1
     path = paths[0]
@@ -102,4 +102,4 @@ def test_mhealth_rejects_invalid_data(tmp_path, problem):
         rows[0, 23] = 1.5
     archive = _archive(tmp_path, rows)
     with pytest.raises(ValueError, match="columns|finite|labels"):
-        list(_builder()._generate_examples(archive, "train"))
+        list(_builder()._iter_examples(archive, "train"))

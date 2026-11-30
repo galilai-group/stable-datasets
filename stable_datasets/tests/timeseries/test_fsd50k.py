@@ -207,7 +207,7 @@ def test_real_split_archive_holds_every_listed_clip(split, real_metadata, remote
     ]
     builder = object.__new__(FSD50K)
     FSD50K.__init__(builder)
-    examples = builder._generate_examples(parts, real_metadata["ground_truth"], real_metadata["metadata"], split)
+    examples = builder._iter_examples(parts, real_metadata["ground_truth"], real_metadata["metadata"], split)
     # The generator first checks every ground-truth clip against the split archive's listing.
     _, example = next(examples)
     series = np.asarray(example["series"])

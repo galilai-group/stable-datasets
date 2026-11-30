@@ -82,7 +82,7 @@ class Forex(BaseDatasetBuilder):
             Split.TEST,
         ]
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         df = pd.read_parquet(data_path)
 
         df.columns = df.columns.str.lower()

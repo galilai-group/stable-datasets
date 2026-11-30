@@ -102,10 +102,10 @@ def test_patch_camelyon_dataset():
     expected = {"train": (262144, 131072), "validation": (32768, 16369), "test": (32768, 16377)}
     slides = {}
     for split, (num_rows, num_positive) in expected.items():
-        table = PatchCamelyon(split=split).table
-        assert table.num_rows == num_rows, f"{split}: expected {num_rows} rows, got {table.num_rows}"
-        assert int(table.column("label").to_numpy().sum()) == num_positive, split
-        slides[split] = set(table.column("wsi").to_pylist())
+        ds = PatchCamelyon(split=split)
+        assert ds.num_rows == num_rows, f"{split}: expected {num_rows} rows, got {ds.num_rows}"
+        assert int(ds.column("label").sum()) == num_positive, split
+        slides[split] = set(ds.column("wsi"))
 
     # The official splits come from disjoint sets of slides.
     assert {split: len(names) for split, names in slides.items()} == {"train": 216, "validation": 54, "test": 129}

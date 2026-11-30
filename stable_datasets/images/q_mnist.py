@@ -110,7 +110,7 @@ class QMNIST(BaseDatasetBuilder):
             )
         return splits
 
-    def _generate_examples(self, images_path, labels_path, split):
+    def _iter_examples(self, images_path, labels_path, split):
         if split not in self._candidate_splits():
             raise ValueError(f"Unknown QMNIST split: {split!r}")
         with gzip.open(images_path, "rb") as handle:

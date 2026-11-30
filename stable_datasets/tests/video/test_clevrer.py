@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from stable_datasets.images import CLEVRER
 from stable_datasets.schema import VideoRef
+from stable_datasets.video import CLEVRER
 
 
 pytestmark = pytest.mark.large

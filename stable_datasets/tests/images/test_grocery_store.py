@@ -92,8 +92,8 @@ def test_grocery_store_dataset():
     assert 0 <= sample["label"] < 81, f"Label should be in [0, 80], got {sample['label']}."
     assert 0 <= sample["coarse_label"] < 43, f"Coarse label should be in [0, 42], got {sample['coarse_label']}."
 
-    fine = train.table.column("label").to_pylist()
-    coarse = train.table.column("coarse_label").to_pylist()
+    fine = train.column("label")
+    coarse = train.column("coarse_label")
     assert len(set(fine)) == 81, f"Expected all 81 fine-grained classes in train, got {len(set(fine))}."
     assert len(set(coarse)) == 43, f"Expected all 43 coarse-grained classes in train, got {len(set(coarse))}."
 
@@ -115,5 +115,5 @@ def test_grocery_store_dataset():
     assert coarse_names == [coarse_from_csv[i] for i in range(43)]
 
     # The validation split only has images for 60 of the 81 classes.
-    assert len(set(val.table.column("label").to_pylist())) == 60
-    assert len(set(test.table.column("label").to_pylist())) == 81
+    assert len(set(val.column("label"))) == 60
+    assert len(set(test.column("label"))) == 81

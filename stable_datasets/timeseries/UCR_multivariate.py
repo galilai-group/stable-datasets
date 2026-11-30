@@ -1,125 +1,94 @@
-"""UEA/UCR multivariate time-series archive loader."""
+"""UEA/UCR multivariate time-series classification archive."""
 
-import os
-import pathlib
-from multiprocessing import Pool
+import io
+import zipfile
+from pathlib import PurePosixPath
 
 import numpy as np
 from scipy.io import arff
-from tqdm import tqdm
 
-from ..utils import download_dataset
+from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Series, Value, Version
+from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.utils import BaseDatasetBuilder, download
 
 
-def load(path=None, num_workers=16):
-    """See http://www.timeseriesclassification.com/dataset.php
-    Parameters
-    ----------
-        path: str (optional)
-            default ($DATASET_PATH), the path to look for the data and
-            where the data will be downloaded if not present
+def _decode_label(raw) -> str:
+    return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
 
-    Returns
-    -------
 
-        train_images: array
+def _arff_rows(data_bytes: bytes):
+    text = io.StringIO(data_bytes.decode("utf-8", errors="replace"))
+    records, meta = arff.loadarff(text)
+    field_names = list(meta.names())
+    for row in records:
+        label = _decode_label(row[field_names[-1]])
+        if len(field_names) == 2 and hasattr(row[field_names[0]], "dtype") and row[field_names[0]].dtype.names:
+            rel = row[field_names[0]]
+            channels = [np.asarray(rel[col], dtype=np.float32) for col in rel.dtype.names]
+            series = np.stack(channels, axis=1)
+        else:
+            vals = np.asarray([row[name] for name in field_names[:-1]], dtype=np.float32)
+            series = vals[:, None] if vals.ndim == 1 else vals
+        yield series, label
 
-        train_labels: array
 
-        valid_images: array
+class UCRMultivariate(BaseDatasetBuilder):
+    """UEA/UCR 2018 multivariate time-series classification archive."""
 
-        valid_labels: array
-
-        test_images: array
-
-        test_labels: array
-
-    """
-
-    if path is None:
-        path = os.environ["DATASET_PATH"]
-
-    path = pathlib.Path(path) / "UCR_multivariate"
-    download_dataset(
-        path,
-        {
-            "Multivariate2018_arff.zip": "http://www.timeseriesclassification.com/Downloads/Archives/Multivariate2018_arff.zip"
+    VERSION = Version("1.0.0")
+    SOURCE = DatasetSource(
+        homepage="http://www.timeseriesclassification.com/dataset.php",
+        assets={
+            "archive": DownloadInfo(
+                url="http://www.timeseriesclassification.com/Downloads/Archives/Multivariate2018_arff.zip",
+                filename="Multivariate2018_arff.zip",
+            ),
         },
-        extract=True,
+        citation="""@article{bagnall2018uea,
+  title={The UEA multivariate time series classification archive, 2018},
+  author={Bagnall, Anthony and Dau, Hoang Anh and Lines, Jason and Flynn, Michael and Large, James and Bostrom, Aaron and Southam, Paul and Keogh, Eamonn},
+  journal={arXiv preprint arXiv:1811.00075},
+  year={2018}
+}""",
     )
 
-    path = path / "extracted_Multivariate2018_arff/Multivariate_arff"
-
-    datasets = list(path.glob("*"))
-    all_data = {}
-
-    todo = []
-    for name in datasets:
-        name = pathlib.Path(name)
-        if name.is_file():
-            continue
-        todo.append(name)
-
-    # create and configure the process pool
-    with Pool(num_workers) as pool:
-        # issues tasks to process pool
-        results = tqdm(
-            pool.imap(_loader, todo),
-            desc="Loading UCR multivariate...",
-            total=len(datasets),
+    def _info(self):
+        return DatasetInfo(
+            description="UEA/UCR 2018 multivariate time-series classification archive.",
+            features=Features(
+                {
+                    "series": Series(dtype="float32"),
+                    "label": Value("string"),
+                    "dataset": Value("string"),
+                }
+            ),
+            supervised_keys=("series", "label"),
+            homepage=self.SOURCE["homepage"],
+            citation=self.SOURCE["citation"],
         )
-        # iterate results
-        for result in tuple(results):
-            if result[0] is not None:
-                all_data[result[0]] = result[1]
-    return all_data
 
+    def _split_generators(self):
+        archive_path = download(
+            self._source()["assets"]["archive"],
+            dest_folder=self._raw_download_dir,
+        )
+        return [
+            SplitGenerator(name=Split.TRAIN, gen_kwargs={"data_path": archive_path, "split": "TRAIN"}),
+            SplitGenerator(name=Split.TEST, gen_kwargs={"data_path": archive_path, "split": "TEST"}),
+        ]
 
-def _loader(name):
-    files = list(name.glob("*TRAIN*"))
-    data = name.name
-    print(name)
-    try:
-        X_train, y_train = [], []
-        X_test, y_test = [], []
-        for subfile in files:
-            ext = subfile.suffix
-            assert ext == ".arff"
-
-            data_train = arff.loadarff(subfile)
-            data_train = np.asarray(data_train[0].tolist())
-            data_test = arff.loadarff(str(subfile).replace("TRAIN", "TEST"))
-            data_test = np.asarray(data_test[0].tolist())
-            X_train.append(data_train[:, :-1])
-            X_test.append(data_test[:, :-1])
-            y_train.append(data_train[:, -1])
-            y_test.append(data_test[:, -1])
-
-            # data_train = arff.loadarff(subfile)[0]
-            # data_test = arff.loadarff(str(subfile).replace("TRAIN", "TEST"))[0]
-
-            # for n in range(len(data_train)):
-            #     y_train.append(data_train[n][1])
-            #     x = np.stack(
-            #         [data_train[n][0][name] for name in data_train[n][0].names()], 1
-            #     )
-            #     X_train.append(x)
-            # for n in range(len(data_test)):
-            #     y_test.append(data_test[n][1])
-            #     x = np.stack(
-            #         [data_test[n][0][name] for name in data_test[n][0].names()], 1
-            #     )
-            #     X_test.append(x)
-
-    except Exception as e:
-        # raise (e)
-        print(e, "for dataset:", data, "... SKIPPING")
-        return (None, None)
-    if len(X_train) == 0:
-        print("Nothing for dataset:", data, "... SKIPPING")
-        return (None, None)
-    # X_train = np.concatenate(X_train)
-    # X_test = np.concatenate(X_test)
-    y_train = np.concatenate(y_train)
-    y_test = np.concatenate(y_test)
-    return (data, ((X_train, y_train), (X_test, y_test)))
+    def _iter_examples(self, data_path, split):
+        suffix = f"_{split}.arff"
+        idx = 0
+        with zipfile.ZipFile(data_path) as archive:
+            for member in sorted(archive.namelist()):
+                path = PurePosixPath(member)
+                if not path.name.endswith(suffix) or "__MACOSX" in path.parts:
+                    continue
+                dataset_name = path.parent.name
+                try:
+                    for series, label in _arff_rows(archive.read(member)):
+                        yield (idx, {"series": series, "label": label, "dataset": dataset_name})
+                        idx += 1
+                except Exception:
+                    continue

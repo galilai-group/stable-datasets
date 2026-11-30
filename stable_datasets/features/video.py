@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pyarrow as pa
 
+from ..storage.video import VideoStorage
 from .base import FeatureType
 
 
@@ -79,17 +81,31 @@ class VideoRef:
 
 
 class Video(FeatureType):
-    """Video feature with validated path, bytes, or specialized frame storage."""
+    """Video feature with validated path, bytes, or specialized frame storage.
+
+    storage: "path" or "bytes" (the source files), "frames" (WebP frames in Lance), or a video store: "mp4" or
+    "jpeg" (settings: a VideoStorage; see it for which to choose). A builder's ``storage=`` argument turns its
+    video column into a store.
+    """
 
     _DEFAULT_EXTENSIONS = (".mp4", ".avi", ".mov", ".webm", ".mkv")
+    STORES = ("mp4", "jpeg")
 
     def __init__(
         self,
         storage: str = "path",
         allowed_extensions: tuple[str, ...] = _DEFAULT_EXTENSIONS,
+        settings: VideoStorage | None = None,
     ):
-        if storage not in ("path", "bytes", "frames"):
-            raise ValueError("Video.storage must be one of 'path', 'bytes', or 'frames'.")
+        if storage not in ("path", "bytes", "frames", *self.STORES):
+            raise ValueError("Video.storage must be one of 'path', 'bytes', 'frames', 'mp4' or 'jpeg'.")
+        if storage in self.STORES:
+            settings = settings or VideoStorage(format=storage)
+            if settings.format != storage:
+                raise ValueError(f"Video(storage={storage!r}) with settings for {settings.format!r}")
+        elif settings is not None:
+            raise ValueError("Video(settings=...) is for storage 'mp4' or 'jpeg'.")
+        self.settings = settings
         self.storage = storage
         self.allowed_extensions = tuple(
             ext.lower() if ext.startswith(".") else f".{ext.lower()}" for ext in allowed_extensions
@@ -119,6 +135,8 @@ class Video(FeatureType):
             return None
         if self.storage == "frames":
             raise NotImplementedError("Video(storage='frames') uses the specialized Lance video-frames layout.")
+        if self.storage in self.STORES:
+            raise NotImplementedError(f"Video(storage={self.storage!r}) is written by VideoStorage.")
         if self.storage == "path":
             path, checksum = self._coerce_path_value(value)
             return self._encode_path(path, checksum=checksum, cache_dir=cache_dir)
@@ -134,16 +152,24 @@ class Video(FeatureType):
     ):
         if value is None:
             return None
-        if self.storage == "frames":
-            if not hasattr(value, "shape") and isinstance(value, list):
-                import numpy as np
-
-                value = np.asarray(value, dtype=np.uint8)
-            if format_type == "torch" and hasattr(value, "shape"):
+        if self.storage in self.STORES:  # a clip window of a store: decoded whole at the stored size
+            if format_type == "raw":
+                return value
+            frames = decode_store_window(value)
+            if format_type == "torch":
                 import torch
 
-                return value if isinstance(value, torch.Tensor) else torch.from_numpy(value)
-            return value
+                return torch.from_numpy(frames)
+            return frames
+        if self.storage == "frames":
+            if format_type == "raw":
+                return value
+            frames = decode_frame_blobs(value)
+            if format_type == "torch":
+                import torch
+
+                return torch.from_numpy(frames)
+            return frames
         if format_type == "raw":
             return value
         return VideoRef(value, cache_dir=cache_dir)
@@ -238,9 +264,58 @@ class Video(FeatureType):
         return repr(self)
 
     def __repr__(self) -> str:
+        if self.storage in self.STORES:
+            return f"Video(storage={self.storage!r}, settings={self.settings!r})"
         if self.storage == "path" and self.allowed_extensions == self._DEFAULT_EXTENSIONS:
             return "Video(storage='path')"
         return f"Video(storage={self.storage!r}, allowed_extensions={self.allowed_extensions!r})"
+
+
+_STORES: dict = {}
+
+
+def _open_store(uri: str, fmt: str):
+    """The process's open store at uri (opened once per process; a forked DataLoader worker opens its own)."""
+    key = (os.getpid(), uri)
+    if key not in _STORES:
+        if fmt == "mp4":
+            from ..storage._mp4_store import Mp4Store
+
+            _STORES[key] = Mp4Store(uri)
+        else:
+            from ..storage._frame_store import FrameStore
+
+            _STORES[key] = FrameStore(uri, index=True)
+    return _STORES[key]
+
+
+def decode_store_window(ref) -> np.ndarray:
+    """A store window ({"store", "format", "video", "start", "frames", "stride"}) -> (T, H, W, 3) RGB uint8 at the
+    stored size, decoded on the CPU (MP4: torchcodec from the window's keyframe; JPEG: libjpeg-turbo)."""
+    store = _open_store(ref["store"], ref["format"])
+    video, start, n, stride = (int(ref[k]) for k in ("video", "start", "frames", "stride"))
+    if ref["format"] == "mp4":
+        return store.decode(video, start, n)
+    from ..codecs.decoders import decode_resized
+
+    rows = int(store.ep_start[video]) + start + stride * np.arange(n)
+    fid, pos, size, h, w = store.descriptors(rows)
+    return np.stack(
+        [decode_resized(store.frame(f, p, s), int(hh), int(ww)) for f, p, s, hh, ww in zip(fid, pos, size, h, w)]
+    )
+
+
+def decode_frame_blobs(blobs) -> np.ndarray:
+    """Decode encoded frame blobs to a ``(T, H, W, 3)`` RGB ``uint8`` array."""
+    import cv2
+
+    frames = []
+    for idx, blob in enumerate(blobs):
+        bgr = cv2.imdecode(np.frombuffer(blob, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if bgr is None:
+            raise ValueError(f"Failed to decode video frame blob at position {idx}")
+        frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+    return np.stack(frames)
 
 
 def _sha256_file(path: Path) -> str:

@@ -4,6 +4,7 @@ from . import features, images, timeseries, video
 from .dataset import StableDataset, StableDatasetDict
 from .schema import (
     Array3D,
+    Audio,
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -11,7 +12,9 @@ from .schema import (
     DownloadInfo,
     Features,
     Image,
+    Mask,
     Sequence,
+    Series,
     Value,
     Version,
     Video,
@@ -19,6 +22,7 @@ from .schema import (
     VideoDecodeFn,
     VideoDecodeFnBatched,
     VideoRef,
+    VideoStorage,
 )
 from .utils import BaseDatasetBuilder
 
@@ -29,6 +33,7 @@ __all__ = [
     "timeseries",
     "video",
     "Array3D",
+    "Audio",
     "BaseDatasetBuilder",
     "BuilderConfig",
     "ClassLabel",
@@ -37,7 +42,9 @@ __all__ = [
     "DownloadInfo",
     "Features",
     "Image",
+    "Mask",
     "Sequence",
+    "Series",
     "StableDataset",
     "StableDatasetDict",
     "Value",
@@ -47,4 +54,5 @@ __all__ = [
     "VideoDecodeFn",
     "VideoDecodeFnBatched",
     "VideoRef",
+    "VideoStorage",
 ]

@@ -256,3 +256,7 @@ profiling/slurm
 profiling/writeup
 profiling-old/
 intraclass_variation/
+
+# C helpers built in place (pip install -e)
+stable_datasets/codecs/_*.so
+stable_datasets/sources/_*.so

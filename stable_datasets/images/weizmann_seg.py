@@ -5,25 +5,23 @@ from pathlib import PurePosixPath
 import numpy as np
 from PIL import Image as PILImage
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Sequence, Value, Version
+from stable_datasets.schema import (
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Image,
+    Mask,
+    Sequence,
+    Value,
+    Version,
+)
 from stable_datasets.utils import BaseDatasetBuilder
 
 
 _BASE_URL = "https://www.wisdom.weizmann.ac.il/~vision/Seg_Evaluation_DB"
 _DOWNLOAD_URL = f"{_BASE_URL}/download"
 _COLOR_MARGIN = 100  # how much the marking color must exceed the other channels to count as marked
-
-
-def encode_mask(mask: np.ndarray) -> bytes:
-    """Encode a 2-D label map (0 = background, 1/2 = objects) as lossless PNG bytes."""
-    buf = io.BytesIO()
-    PILImage.fromarray(np.asarray(mask, dtype=np.uint8)).save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def decode_mask(data: bytes) -> np.ndarray:
-    """Decode PNG bytes produced by `encode_mask` back to a 2-D uint8 label map."""
-    return np.array(PILImage.open(io.BytesIO(data)), dtype=np.uint8)
 
 
 def _marks_to_mask(marked: np.ndarray) -> np.ndarray:
@@ -43,8 +41,8 @@ class WeizmannSegmentation(BaseDatasetBuilder):
     and 100 showing two (split ``two_objects``). Each image has 1-3 human
     segmentations (always 3 for ``one_object``). There is no training split and no class labels.
 
-    Segmentations are stored as a list of PNG bytes (one per annotator); use
-    `decode_mask` to get a 2-D map with 0 = background, 1 = red object, 2 = blue object.
+    Segmentations are stored as ``Sequence(Mask(dtype="uint8"))`` and decode directly
+    to 2-D uint8 maps with 0 = background, 1 = red object, 2 = blue object.
     In ``two_objects``, labels 1 and 2 are not matched across annotators (the same
     object can be 1 in one annotation and 2 in another), so match objects by overlap
     before combining annotators.
@@ -76,7 +74,7 @@ class WeizmannSegmentation(BaseDatasetBuilder):
                     "image": Image(),
                     "image_bw": Image(),
                     "image_id": Value("string"),
-                    "segmentations": Sequence(Value("binary")),  # PNG bytes, one per annotator
+                    "segmentations": Sequence(Mask(dtype="uint8")),
                 }
             ),
             supervised_keys=None,
@@ -85,7 +83,7 @@ class WeizmannSegmentation(BaseDatasetBuilder):
             citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Yield one example per image folder, with all of its human segmentations."""
         # Archive layout: <image_id>/{src_color,src_bw,human_seg}/*.png (plus a few unrelated files).
         files = {}  # image_id -> {"src_color": {stem: bytes}, "src_bw": {...}, "human_seg": {...}}
@@ -104,7 +102,7 @@ class WeizmannSegmentation(BaseDatasetBuilder):
             # Pick the file named after the folder: one folder also contains an unrelated stray image.
             image_bw = PILImage.open(io.BytesIO(entry["src_bw"][image_id])).convert("L")
             segmentations = [
-                encode_mask(_marks_to_mask(np.array(PILImage.open(io.BytesIO(data)).convert("RGB"))))
+                _marks_to_mask(np.array(PILImage.open(io.BytesIO(data)).convert("RGB")))
                 for _, data in sorted(entry["human_seg"].items())
             ]
             yield (

@@ -1,15 +1,35 @@
-"""ESC-10/ESC-50 environmental sound classification loader."""
+"""ESC-50 / ESC-10 environmental sound classification dataset."""
 
+import csv
 import io
-import os
 import zipfile
+from pathlib import PurePosixPath
 
-import numpy as np
-from scipy.io.wavfile import read as wav_read
-from tqdm import tqdm
+from stable_datasets.schema import (
+    Audio,
+    ClassLabel,
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Value,
+    Version,
+)
+from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.utils import BaseDatasetBuilder, download
+
+from ._audio_utils import wav_bytes_to_audio
 
 
-fine_to_coarse = {
+ESC50_COARSE_CLASSES = [
+    "animals",
+    "natural_soundscapes_and_water",
+    "human_non_speech",
+    "interior_domestic",
+    "exterior_urban",
+]
+
+FINE_TO_COARSE = {
     "dog": 0,
     "rooster": 0,
     "pig": 0,
@@ -62,117 +82,80 @@ fine_to_coarse = {
     "hand_saw": 4,
 }
 
-_urls = {
-    "https://github.com/karoldvl/ESC-50/archive/master.zip": "master.zip",
-}
 
+class ESC50(BaseDatasetBuilder):
+    """ESC-50 / ESC-10 environmental sound classification dataset.
 
-def load(path=None):
-    """ESC-10/50: Environmental Sound Classification
-
-    https://github.com/karolpiczak/ESC-50#download
-
-    The ESC-50 dataset is a labeled collection of 2000 environmental audio
-    recordings suitable for benchmarking methods of environmental sound
-    classification.
-
-    The dataset consists of 5-second-long recordings organized into 50
-    semantical classes (with 40 examples per class) loosely arranged into 5
-    major categories:
-        Animals
-        Natural soundscapes & water sounds
-        Human, non-speech sounds
-        Interior/domestic sounds
-        Exterior/urban noises
-
-    Clips in this dataset have been manually extracted from public field
-    recordings gathered by the Freesound.org project. The dataset has been
-    prearranged into 5 folds for comparable cross-validation, making sure
-    that fragments from the same original source file are contained in a
-    single fold.
-
-    ESC 50.
-
-    https://github.com/karolpiczak/ESC-50#download
-
-
-    Parameters
-    ----------
-
-    path: str (optional)
-            default $DATASET_path), the path to look for the data and
-            where the data will be downloaded if not present
-
-    Returns
-    -------
-
-    wavs: array
-        the wavs as a numpy array (matrix) with first dimension the data
-        and second dimension time
-
-    fine_labels: array
-        the labels of the final classes (50 different ones) as a integer
-        vector
-
-    coarse_labels: array
-        the labels of the classes big category (5 of them)
-
-    folds: array
-        the fold as an integer from 1 to 5 specifying how to split the data
-        one should not split a fold into train and set as it would
-        make the same recording (but different subparts) be present in train
-        and test, biasing optimistically the results.
-
-    esc10: array
-        the boolean vector specifying if the corresponding datum (wav, label,
-        ...) is in the ESC-10 dataset or not. That is, to load the ESC-10
-        dataset simply load ESC-50 and use this boolean vector to extract
-        only the ESC-10 data.
+    Contains 2,000 5-second environmental audio recordings across 50 classes
+    (5 major categories) prearranged into 5 cross-validation folds, with an
+    ``esc10`` flag identifying the 400-clip ESC-10 subset.
     """
 
-    if path is None:
-        path = os.environ["DATASET_PATH"]
-
-    # download_dataset(path, _dataset, _urls, _baseurl)
-
-    f = zipfile.ZipFile(path + "esc50/master.zip")
-
-    meta = np.loadtxt(
-        io.BytesIO(f.read("ESC-50-master/meta/esc50.csv")),
-        delimiter=",",
-        skiprows=1,
-        dtype="str",
+    VERSION = Version("1.0.0")
+    SOURCE = DatasetSource(
+        homepage="https://github.com/karolpiczak/ESC-50",
+        assets={
+            "train": DownloadInfo(
+                url="https://github.com/karoldvl/ESC-50/archive/master.zip",
+                filename="ESC-50-master.zip",
+            ),
+        },
+        citation="""@inproceedings{piczak2015esc,
+  title={ESC: Dataset for Environmental Sound Classification},
+  author={Piczak, Karol J.},
+  booktitle={Proceedings of the 23rd ACM International Conference on Multimedia},
+  pages={1015--1018},
+  year={2015}
+}""",
+        license="CC BY-NC 3.0",
     )
-    filenames = list(meta[:, 0])
-    folds = meta[:, 1].astype("int32")
-    fine_labels = meta[:, 2].astype("int32")
-    categories = meta[:, 3]
-    esc10 = meta[:, 4] == "True"
-    esc = None
-    coarse_labels = np.array([esc.fine_to_coarse[c] for c in categories])
-    coarse_labels = coarse_labels.astype("int32")
 
-    wavs = []
-    order = []
-    N = 0
-    for filename in tqdm(f.namelist(), ascii=True):
-        if ".wav" not in filename:
-            continue
-        wavfile = f.read(filename)
-        byt = io.BytesIO(wavfile)
-        wavs.append(wav_read(byt)[1].astype("float32"))
-        order.append(filenames.index(filename.split("/")[-1]))
-        N = max(N, len(wavs[-1]))
+    def _info(self):
+        return DatasetInfo(
+            description="ESC-50: 2,000 5-second environmental audio recordings across 50 classes and 5 folds.",
+            features=Features(
+                {
+                    "audio": Audio(),
+                    "label": ClassLabel(num_classes=50),
+                    "category": Value("string"),
+                    "coarse_label": ClassLabel(names=ESC50_COARSE_CLASSES),
+                    "fold": Value("int32"),
+                    "esc10": Value("bool"),
+                    "filename": Value("string"),
+                }
+            ),
+            supervised_keys=("audio", "label"),
+            homepage=self.SOURCE["homepage"],
+            citation=self.SOURCE["citation"],
+            license=self.SOURCE["license"],
+        )
 
-    all_wavs = np.zeros((len(wavs), N))
-    for i in range(len(wavs)):
-        left = (N - len(wavs[i])) // 2
-        all_wavs[order[i], left : left + len(wavs[i])] = wavs[i]
-    data = {
-        "wavs": all_wavs,
-        "fine_labels": fine_labels,
-        "coarse_labels": coarse_labels,
-        "folds": folds,
-        "esc10": esc10,
-    }
-    return data
+    def _split_generators(self):
+        data_path = download(
+            self._source()["assets"]["train"],
+            dest_folder=self._raw_download_dir,
+        )
+        return [SplitGenerator(name=Split.TRAIN, gen_kwargs={"data_path": data_path})]
+
+    def _iter_examples(self, data_path):
+        with zipfile.ZipFile(data_path) as archive:
+            wav_members = {
+                PurePosixPath(name).name: name for name in archive.namelist() if name.lower().endswith(".wav")
+            }
+            with archive.open("ESC-50-master/meta/esc50.csv") as handle:
+                reader = csv.DictReader(io.TextIOWrapper(handle, encoding="utf-8"))
+                for idx, row in enumerate(reader):
+                    fname = row["filename"].strip()
+                    category = row["category"].strip()
+                    yield (
+                        idx,
+                        {
+                            "audio": wav_bytes_to_audio(archive.read(wav_members[fname])),
+                            "label": int(row["target"]),
+                            "category": category,
+                            "coarse_label": FINE_TO_COARSE[category],
+                            "fold": int(row["fold"]),
+                            "esc10": row["esc10"].strip() == "True",
+                            "filename": fname,
+                        },
+                    )

@@ -4,13 +4,15 @@ import numpy as np
 from PIL import Image
 
 from stable_datasets.images import WeizmannSegmentation
-from stable_datasets.images.weizmann_seg import _marks_to_mask, decode_mask, encode_mask
+from stable_datasets.images.weizmann_seg import _marks_to_mask
+from stable_datasets.schema import Mask
 
 
 def test_weizmann_mask_roundtrip():
-    # Offline: encoding then decoding a label map must give back exactly the same values.
+    # Offline: encoding then decoding a label map via Mask must give back exact values.
+    feat = Mask(dtype="uint8")
     mask = np.random.default_rng(0).integers(0, 3, size=(225, 300)).astype(np.uint8)
-    decoded = decode_mask(encode_mask(mask))
+    decoded = feat.format(feat.encode(mask), format_type="default")
     assert decoded.dtype == np.uint8
     assert np.array_equal(decoded, mask)
 
@@ -61,8 +63,7 @@ def test_weizmann_dataset():
             assert len(sample["segmentations"]) in allowed_counts, (
                 f"{image_id}: {len(sample['segmentations'])} segmentations, expected one of {allowed_counts}."
             )
-            for seg in sample["segmentations"]:
-                mask = decode_mask(seg)
+            for mask in sample["segmentations"]:
                 assert mask.shape == (image.height, image.width), f"{image_id}: mask size mismatch."
                 assert set(np.unique(mask).tolist()) == labels, f"{image_id}: mask labels {np.unique(mask)}."
 
