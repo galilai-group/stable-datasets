@@ -289,6 +289,13 @@ def _unpack_source_for_canvas(source: Any, base_boxes: np.ndarray | None = None,
     raise ValueError(f"Unsupported input shape {tuple(t.shape)} for Site-2 view kernel")
 
 
+def _pack_single_launch(info: dict[str, Any], ly0, lx0, vh, vw, src_t: torch.Tensor) -> ViewLaunch:
+    """One branch's launch inputs packed and copied to ``src_t``'s device in a single transfer."""
+    meta = launch_meta(info, vh, vw)
+    packed = pack_launches([(meta, launch_arrays(info, meta, ly0, lx0, vh, vw))])
+    return packed.to(src_t.device).launch(0)
+
+
 def _launch_canvas_triton(
     src_t: torch.Tensor,
     frames_t: int,
@@ -794,10 +801,7 @@ def _execute_single_stream_branch(
 
     if _can_use_triton_canvas(src_t, channels_ok=(ch == 3)):
         if launch is None:
-            info = extract_branch_arrays(plan, branch_params, origins)
-            meta = launch_meta(info, vh, vw)
-            packed = pack_launches([(meta, launch_arrays(info, meta, ly0, lx0, vh, vw))])
-            launch = packed.to(src_t.device).launch(0)
+            launch = _pack_single_launch(extract_branch_arrays(plan, branch_params, origins), ly0, lx0, vh, vw, src_t)
         out = _launch_canvas_triton(src_t, frames_t, ch_last, launch, sparse=sparse)
     else:
         info = extract_branch_arrays(plan, branch_params, origins)
@@ -1054,7 +1058,8 @@ def fast_img2d_paired_spatial(
                 "in_shapes": in_shapes,
             }
             if _can_use_triton_canvas(src_t, channels_ok=(ch == 3)):
-                res = _launch_canvas_triton(src_t, ly0, lx0, vh, vw, frames_t, ch_last, info, sparse=False)
+                launch = _pack_single_launch(info, ly0, lx0, vh, vw, src_t)
+                res = _launch_canvas_triton(src_t, frames_t, ch_last, launch, sparse=False)
             else:
                 res = _run_dense_cpu_or_torch(src_t, ly0, lx0, vh, vw, frames_t, is_video, ch_last, info)
             out = set_path(out, img_src, res)

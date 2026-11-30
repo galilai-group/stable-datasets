@@ -304,3 +304,60 @@ def test_endless_sampler_still_yields_exactly_the_requested_batches(tmp_path):
     got = list(loader)
     loader.close()
     assert len(got) == 11 and all(len(b["id"]) == 4 for b in got)
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Every caller of the CUDA launch (dict-batch entries, paired image + mask) on a fake CUDA tensor
+# --------------------------------------------------------------------------------------------------------------
+def _site2_img2d_cases():
+    from stable_datasets.tests.fast.test_site2_views import SITE2_CASES
+
+    return [c for c in SITE2_CASES if c[1] == "img2d"]
+
+
+@pytest.mark.parametrize("case", _site2_img2d_cases(), ids=lambda c: c[0])
+def test_every_img2d_site2_entry_reaches_the_cuda_launch_with_packed_arrays(fake_triton, case):
+    """The GPU-only equivalence test fails with a ``TypeError`` if any entry calls the launch with a stale signature;
+    this runs the same entries on CPU tensors with recording kernels so CPU CI catches that."""
+    from stable_datasets.transforms import compile_pipeline
+
+    calls, _ = fake_triton
+    _, _, signature, tf = case
+    gen = torch.Generator().manual_seed(1)
+    batch = {"image": torch.randint(0, 256, (4, 3, 96, 112), dtype=torch.uint8, generator=gen)}
+    shapes = {"image": np.tile([96, 112], (4, 1))}
+    if signature == ("img2d.paired_spatial",):
+        batch["mask"] = torch.randint(0, 21, (4, 96, 112), generator=gen, dtype=torch.int64)
+        shapes["mask"] = np.tile([96, 112], (4, 1))
+    compiled = compile_pipeline(tf, input_keys=list(batch), warn_fusion_breaks=False)
+    params = compiled.draw(np.random.default_rng(42), shapes)
+
+    out = compiled.apply_batch(batch, params, reference=False)
+    views = [c for c in calls if c[0] == "_canvas_view_kernel"]
+    assert len(views) == 1 and out["image"].shape[0] == 4
+    if signature == ("img2d.paired_spatial",):
+        assert out["mask"].dtype == batch["mask"].dtype and out["mask"].shape[0] == 4
+
+
+def test_apply_batch_with_image_and_mask_on_a_fake_cuda_tensor(fake_triton):
+    from stable_datasets.transforms import ColorJitter, Compose, Flip, Normalize, RandomResizedCrop
+
+    calls, _ = fake_triton
+    batch = {
+        "image": torch.randint(0, 256, (8, 3, 64, 64), dtype=torch.uint8),
+        "mask": torch.randint(0, 4, (8, 64, 64), dtype=torch.int64),
+        "reward": torch.randn(8),
+    }
+    pipe = Compose(
+        RandomResizedCrop(32, source=["image", "mask"], interpolation={"image": "bilinear", "mask": "nearest"}),
+        Flip(p=0.5, source=["image", "mask"]),
+        ColorJitter(0.2, 0.2, 0.2, p=0.8, source="image"),
+        Normalize(source="image"),
+    ).compile()
+    out = pipe.apply_batch(batch, rng=np.random.default_rng(0))
+    assert out["image"].shape == (8, 3, 32, 32) and out["mask"].shape == (8, 32, 32)
+    assert [c[0] for c in calls].count("_canvas_view_kernel") == 1
+    box_arg = next(
+        a for a in calls[0][2] if isinstance(a, torch.Tensor) and a.dtype == torch.float32 and a.shape == (8, 4)
+    )
+    assert torch.isfinite(box_arg).all()
