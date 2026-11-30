@@ -1,4 +1,4 @@
-"""Fast GPU/Triton decode, fused view kernels, and two-site ``FAST`` registry."""
+"""Fast GPU/Triton decode, fused view kernels (2D/video, vol3d, audio, 1D, text), and the two-site ``FAST`` registry."""
 
 from . import gpu_jpeg as _gpu_jpeg  # noqa: F401  (registers built-in Site-1 JPEG fast paths)
 from . import jax as _jax_fast  # noqa: F401  (lazy JAX backend; zero eager import of jax)
@@ -7,14 +7,8 @@ from .gpu_jpeg import DecodedCanvas, decode_canvas, decode_canvas_np, pixels_sca
 from .jax import (
     convert_batch_to_jax_layout,
     convert_nchw_to_layout,
-    draw_views_jax,
-    execute_view_fast_jax_canvas,
-    execute_view_fast_jax_dict,
     is_jax_array,
     jax_available,
-    jax_view_frames,
-    jax_view_patches,
-    match_jax_view_plan,
     register_jax_fast_paths,
     require_jax,
     resolve_backend_layout,
@@ -46,7 +40,6 @@ from .views import (
     BranchViewPlan,
     PipelineViewPlan,
     Views,
-    draw_views,
     execute_view_fast_canvas,
     execute_view_fast_dict,
     match_view_plan,
@@ -77,20 +70,13 @@ __all__ = [
     "decode_canvas",
     "decode_canvas_np",
     "decode_signature",
-    "draw_views",
-    "draw_views_jax",
     "ensure_builtin_fast_paths",
     "execute_view_fast_canvas",
     "execute_view_fast_dict",
-    "execute_view_fast_jax_canvas",
-    "execute_view_fast_jax_dict",
     "is_jax_array",
     "jax_available",
-    "jax_view_frames",
-    "jax_view_patches",
     "list_fast",
     "lookup_fast",
-    "match_jax_view_plan",
     "match_view_plan",
     "normalize_device",
     "pixels_scaled_into",

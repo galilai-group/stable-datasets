@@ -19,21 +19,31 @@ import numpy as np
 
 from ._custom_ops import custom_ops_reference
 from ._paths import get_segments, parse_path
-from .combinators import (
-    Compose,
-    MultiView,
-    RandomApply,
-    RandomChoice,
-    _batch_size_of,
-    _coerce_op,
-    _extract_params_tree,
-    _is_batched_tensor_mapping,
-    _shapes_from_batch,
-    _shapes_from_sample,
-    _sparse_contrast_mask,
-    _stack_batch_outputs,
+from .compose import Compose, sparse_contrast_mask
+from .multiview import MultiView
+from .node import (
+    Combinator,
+    batch_size_of,
+    coerce_op,
+    is_batched_tensor_mapping,
+    shapes_from_batch,
+    shapes_from_sample,
+    stack_batch_outputs,
+    walk,
 )
 from .ops import ColorJitter, Op
+from .random import RandomApply, RandomChoice
+
+
+def unflat_patch_target_keys(transform: Any) -> set[str]:
+    """Targets of every non-flattened ``PatchMask`` in ``transform`` (these keep a patch-grid layout)."""
+    from .node import Node, node_of
+    from .ops import PatchMask
+
+    raw = node_of(transform)
+    if not isinstance(raw, Node):
+        return set()
+    return {t for n in walk(raw) if isinstance(n, PatchMask) and not n.flatten for t in n.targets}
 
 
 class _SlotTable:
@@ -235,7 +245,7 @@ def _run_steps(
                     tuple(int(d) for d in val.shape[-nd:]) if (orig is not None and hasattr(val, "shape")) else ()
                 )
                 if is_compose and isinstance(op, ColorJitter) and op.contrast_pivot == "view":
-                    cm = _sparse_contrast_mask(
+                    cm = sparse_contrast_mask(
                         ops_list,
                         params,
                         step_idx,
@@ -244,9 +254,11 @@ def _run_steps(
                         device=val.device,
                         sample_idx=i,
                     )
-                    res = op.apply(val, p, i, origin=orig, interpolation=interps[k], contrast_mask=cm)
+                    res = op.apply(
+                        val, p, i, origin=orig, key=op.sources[k], interpolation=interps[k], contrast_mask=cm
+                    )
                 else:
-                    res = op.apply(val, p, i, origin=orig, interpolation=interps[k])
+                    res = op.apply(val, p, i, origin=orig, key=op.sources[k], interpolation=interps[k])
                 if first_val is None:
                     first_val = val
                 slots[t_idx] = res
@@ -313,7 +325,7 @@ def _run_steps_batch(
                 t_idx = out_slots[k]
                 val = slots[s_idx]
                 if is_compose and isinstance(op, ColorJitter) and op.contrast_pivot == "view":
-                    cm = _sparse_contrast_mask(
+                    cm = sparse_contrast_mask(
                         ops_list,
                         params,
                         step_idx,
@@ -322,9 +334,9 @@ def _run_steps_batch(
                         device=val.device,
                         sample_idx=None,
                     )
-                    res = op.apply_batch_tensor(val, p, interpolation=interps[k], contrast_mask=cm)
+                    res = op.apply_batch_tensor(val, p, key=op.sources[k], interpolation=interps[k], contrast_mask=cm)
                 else:
-                    res = op.apply_batch_tensor(val, p, interpolation=interps[k])
+                    res = op.apply_batch_tensor(val, p, key=op.sources[k], interpolation=interps[k])
                 if first_val is None:
                     first_val = val
                 slots[t_idx] = res
@@ -390,7 +402,7 @@ def _run_steps_batch(
                             res = torch.where(m_t, v.to(dtype=res.dtype), res)
                     slots[idx] = res
                 else:
-                    slots[idx] = _stack_batch_outputs([vals[int(choice[i])][i] for i in range(batch_size)])
+                    slots[idx] = stack_batch_outputs([vals[int(choice[i])][i] for i in range(batch_size)])
 
         elif isinstance(step, _MultiViewStep):
             branch_params = p["branches"]
@@ -439,10 +451,8 @@ class CompiledPipeline:
         return self.transform.draw(rng, shapes)
 
     def regions(self, params: Any, *, source: str | None = None):
-        if isinstance(self.transform, (Compose, MultiView)):
+        if isinstance(self.transform, Combinator):
             return self.transform.regions(params, source=source)
-        if isinstance(self.transform, (RandomApply, RandomChoice)):
-            return self.transform.regions(params, None, params["_in"])
         from .regions import Regions
 
         in_s = params["_in"]
@@ -499,7 +509,7 @@ class CompiledPipeline:
         out_slots = self.run_slots(slots, params, i, origins=origins)
         rec = self.record_params if record_params is None else bool(record_params)
         if rec:
-            p_rec = _extract_params_tree(self.transform, params, i)
+            p_rec = self.transform.sample_params(params, i)
             if isinstance(self.transform, Op):
                 p_rec = [p_rec]
         else:
@@ -529,17 +539,17 @@ class CompiledPipeline:
     ) -> dict[str, Any]:
         """Execute a batch (sequence of sample dicts or dict of batched tensors) through compiled slots."""
         if isinstance(xs, Mapping):
-            n = _batch_size_of(xs)
+            n = batch_size_of(xs)
             if params is None:
                 rng = np.random.default_rng() if rng is None else rng
-                shapes = _shapes_from_batch(self.transform, xs)
+                shapes = shapes_from_batch(self.transform, xs)
                 params = self.draw(rng, shapes)
             samples = [{k: v[i] for k, v in xs.items()} for i in range(n)]
         else:
             samples = list(xs)
             if params is None:
                 rng = np.random.default_rng() if rng is None else rng
-                per_shapes = [_shapes_from_sample(self.transform, s) for s in samples]
+                per_shapes = [shapes_from_sample(self.transform, s) for s in samples]
                 shapes = {k: np.concatenate([ps[k] for ps in per_shapes], axis=0) for k in per_shapes[0]}
                 params = self.draw(rng, shapes)
         items = [
@@ -552,7 +562,7 @@ class CompiledPipeline:
             )
             for i in range(len(samples))
         ]
-        return _stack_batch_outputs(items)
+        return stack_batch_outputs(items)
 
     def view_fast_selection(
         self,
@@ -567,13 +577,14 @@ class CompiledPipeline:
         return select_view_fast(self.transform, device=device, modality=modality, reference=reference)
 
     def _infer_modality_for_batch(self, batch: Mapping[str, Any]) -> str | None:
-        from ..fast.jax.vol3d import match_vol3d_branch
         from ._paths import get_path, has_path
+        from .signatures import match_ops_signature
 
         raw = self.transform
         ops_to_check = raw.ops if isinstance(raw, Compose) else ((raw,) if isinstance(raw, Op) else ())
-        if ops_to_check and match_vol3d_branch(ops_to_check) is not None:
-            return "vol3d"
+        matched = match_ops_signature(ops_to_check) if ops_to_check else None
+        if matched is not None:
+            return matched[0]
         if raw.sources and has_path(batch, raw.sources[0]):
             first_t = get_path(batch, raw.sources[0])
             if hasattr(first_t, "ndim"):
@@ -584,27 +595,7 @@ class CompiledPipeline:
         return None
 
     def _unflat_patch_target_keys(self) -> set[str]:
-        from .ops import PatchMask
-
-        out: set[str] = set()
-
-        def _visit(node: Any) -> None:
-            if isinstance(node, Compose):
-                for sub in node.ops:
-                    _visit(sub)
-            elif isinstance(node, MultiView):
-                for br in node.branches:
-                    _visit(br)
-            elif isinstance(node, RandomApply):
-                _visit(node.op)
-            elif isinstance(node, RandomChoice):
-                for sub in node.ops:
-                    _visit(sub)
-            elif isinstance(node, PatchMask) and not node.flatten:
-                out.update(node.targets)
-
-        _visit(self.transform)
-        return out
+        return unflat_patch_target_keys(self.transform)
 
     def _shapes_from_batch_any_layout(self, batch: Mapping[str, Any]) -> dict[str, np.ndarray]:
         """Infer ``(B, ndim)`` spatial shapes for both NCHW and NHWC batched tensors/arrays."""
@@ -612,26 +603,14 @@ class CompiledPipeline:
 
         ndim_by_key: dict[str, int] = {}
 
-        def _visit(node: Any) -> None:
-            if isinstance(node, Compose):
-                for sub in node.ops:
-                    _visit(sub)
-            elif isinstance(node, MultiView):
-                for br in node.branches:
-                    _visit(br)
-            elif isinstance(node, RandomApply):
-                _visit(node.op)
-            elif isinstance(node, RandomChoice):
-                for sub in node.ops:
-                    _visit(sub)
-            elif isinstance(node, Op):
+        for node in walk(self.transform):
+            if isinstance(node, Op):
                 for src in node.sources:
                     if src not in ndim_by_key and has_path(batch, src):
                         val = get_path(batch, src)
                         sample0 = val[0] if (hasattr(val, "__len__") and len(val) > 0) else val
                         ndim_by_key[src] = node._spatial_ndim(sample0)
 
-        _visit(self.transform)
         out: dict[str, np.ndarray] = {}
         for k, nd in ndim_by_key.items():
             val = get_path(batch, k)
@@ -648,7 +627,7 @@ class CompiledPipeline:
                     sp = tuple(int(d) for d in sh[-nd:])
                 out[k] = np.broadcast_to(np.array(sp, dtype=np.int64), (b, nd)).copy()
             else:
-                return _shapes_from_batch(self.transform, batch)
+                return shapes_from_batch(self.transform, batch)
         return out
 
     def _to_torch_nchw_batch(self, batch: Mapping[str, Any], modality: str | None) -> dict[str, Any]:
@@ -735,7 +714,7 @@ class CompiledPipeline:
         if (
             not isinstance(batch, Mapping)
             or origins is not None
-            or not _is_batched_tensor_mapping(batch, self.transform.sources)
+            or not is_batched_tensor_mapping(batch, self.transform.sources)
         ):
             if eff_backend == "jax":
                 from ..fast.jax import convert_batch_to_jax_layout
@@ -748,7 +727,7 @@ class CompiledPipeline:
                 )
             return self.execute_batch(batch, params, origins=origins, rng=rng, record_params=record_params)
 
-        n = _batch_size_of(batch)
+        n = batch_size_of(batch)
         if params is None:
             rng = np.random.default_rng() if rng is None else rng
             shapes = self._shapes_from_batch_any_layout(batch)
@@ -757,39 +736,21 @@ class CompiledPipeline:
         rec = self.record_params if record_params is None else bool(record_params)
         mod = self._infer_modality_for_batch(batch)
 
-        if eff_backend == "jax":
-            if not reference and self.transform.sources:
-                from ..fast.jax import execute_view_fast_jax_dict
-                from ..fast.views import select_view_fast
+        if not reference and self.transform.sources:
+            if eff_backend == "jax":
+                fast_out = self._execute_fast(batch, params, n, rec, mod, device="jax", layout=eff_layout)
+                if fast_out is not None:
+                    return fast_out
+            else:
+                from ._paths import get_path
 
-                top_sel, branch_sels, view_plan = select_view_fast(
-                    self.transform, device="jax", modality=mod, reference=False
-                )
-                can_dispatch = (
-                    view_plan is not None
-                    and view_plan.matched_all
-                    and (
-                        (top_sel is not None and top_sel.matched)
-                        or (len(branch_sels) > 0 and all(bs.matched for _, bs in branch_sels))
-                    )
-                )
-                if can_dispatch:
-                    fast_out = execute_view_fast_jax_dict(
-                        batch,
-                        view_plan,
-                        params,
-                        layout=eff_layout,
-                        reference=False,
-                        keep_unused=getattr(self.transform, "keep_unused", True),
-                    )
+                first_t = get_path(batch, self.transform.sources[0])
+                if mod is not None and hasattr(first_t, "ndim") and hasattr(first_t, "device"):
+                    fast_out = self._execute_fast(batch, params, n, rec, mod, device=str(first_t.device))
                     if fast_out is not None:
-                        if rec:
-                            p_rec = [_extract_params_tree(self.transform, params, i) for i in range(n)]
-                            if isinstance(self.transform, Op):
-                                p_rec = [[p] for p in p_rec]
-                            fast_out["_params"] = p_rec
-                        return fast_out
+                        return self._apply_torch_layout(fast_out, eff_layout, mod)
 
+        if eff_backend == "jax":
             from ..fast.jax import convert_batch_to_jax_layout
 
             torch_batch = self._to_torch_nchw_batch(batch, mod)
@@ -810,48 +771,11 @@ class CompiledPipeline:
                 unflat_patch_keys=self._unflat_patch_target_keys(),
             )
 
-        if not reference and self.transform.sources:
-            from ..fast.views import execute_view_fast_dict, select_view_fast
-            from ._paths import get_path
-
-            first_t = get_path(batch, self.transform.sources[0])
-            if hasattr(first_t, "ndim") and hasattr(first_t, "device"):
-                t_mod = "video" if first_t.ndim == 5 else ("img2d" if first_t.ndim == 4 else None)
-                if t_mod is not None:
-                    dev_str = str(first_t.device)
-                    top_sel, branch_sels, view_plan = select_view_fast(
-                        self.transform, device=dev_str, modality=t_mod, reference=False
-                    )
-                    can_dispatch = (
-                        view_plan is not None
-                        and view_plan.matched_all
-                        and (
-                            (top_sel is not None and top_sel.matched)
-                            or (len(branch_sels) > 0 and all(bs.matched for _, bs in branch_sels))
-                        )
-                    )
-                    if can_dispatch:
-                        fast_out = execute_view_fast_dict(
-                            batch,
-                            view_plan,
-                            params,
-                            device=dev_str,
-                            reference=False,
-                            keep_unused=getattr(self.transform, "keep_unused", True),
-                        )
-                        if fast_out is not None:
-                            if rec:
-                                p_rec = [_extract_params_tree(self.transform, params, i) for i in range(n)]
-                                if isinstance(self.transform, Op):
-                                    p_rec = [[p] for p in p_rec]
-                                fast_out["_params"] = p_rec
-                            return self._apply_torch_layout(fast_out, eff_layout, t_mod)
-
         slots = self.ingest(batch)
         _run_steps_batch(self.steps, slots, params, n, is_compose=self.root_is_compose)
 
         if rec:
-            p_rec = [_extract_params_tree(self.transform, params, i) for i in range(n)]
+            p_rec = [self.transform.sample_params(params, i) for i in range(n)]
             if isinstance(self.transform, Op):
                 p_rec = [[p] for p in p_rec]
         else:
@@ -872,6 +796,37 @@ class CompiledPipeline:
                     continue
                 out[k] = v
         return self._apply_torch_layout(out, eff_layout, mod)
+
+    def _execute_fast(
+        self,
+        batch: Mapping[str, Any],
+        params: Any,
+        n: int,
+        rec: bool,
+        modality: str | None,
+        *,
+        device: str,
+        layout: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Run the statically matched Site-2 ``FAST`` entries on ``device`` (``"jax"`` or a torch device string);
+        ``None`` when nothing matches so the caller falls back to the reference slot executor."""
+        from ..fast.views import execute_view_fast_dict, match_view_plan
+
+        plan = match_view_plan(self.transform, modality=modality)
+        if not plan.matched_all:
+            return None
+        out = execute_view_fast_dict(
+            batch,
+            plan,
+            params,
+            device=device,
+            layout=layout,
+            keep_unused=getattr(self.transform, "keep_unused", True),
+        )
+        if out is not None and rec:
+            p_rec = [self.transform.sample_params(params, i) for i in range(n)]
+            out["_params"] = [[p] for p in p_rec] if isinstance(self.transform, Op) else p_rec
+        return out
 
     def _apply_torch_layout(self, batch: dict[str, Any], layout: str, modality: str | None) -> dict[str, Any]:
         if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
@@ -909,14 +864,14 @@ class CompiledPipeline:
         record_params: bool | None = None,
     ) -> dict[str, Any]:
         rng = np.random.default_rng() if rng is None else rng
-        shapes = _shapes_from_sample(self.transform, sample)
+        shapes = shapes_from_sample(self.transform, sample)
         params = self.draw(rng, shapes)
         return self.execute_sample(sample, params, 0, record_params=record_params)
 
-    def explain(self, *, input_shape: Sequence[int] | None = None, emit_warnings: bool = True):
+    def explain(self, *, emit_warnings: bool = True):
         from .explain import explain
 
-        return explain(self.transform, input_shape=input_shape, emit_warnings=emit_warnings)
+        return explain(self.transform, emit_warnings=emit_warnings)
 
 
 def compile_pipeline(
@@ -927,7 +882,7 @@ def compile_pipeline(
     warn_fusion_breaks: bool = True,
 ) -> CompiledPipeline:
     """Compile a transform tree once into integer tensor slots and a static output template."""
-    node = _coerce_op(transform)
+    node = coerce_op(transform)
     if warn_fusion_breaks:
         from .explain import emit_fusion_break_warnings
 
@@ -948,17 +903,12 @@ def compile_pipeline(
     list_prefixes: set[str] = set()
     mv_consumed_roots: set[str] = set()
 
-    def _collect_mv_metadata(cur: Any) -> None:
+    for cur in walk(node):
         if isinstance(cur, MultiView):
             if not cur.is_named:
                 list_prefixes.add(cur.target)
-            for s in cur.sources:
-                mv_consumed_roots.add(s.split(".", 1)[0])
-        elif isinstance(cur, Compose):
-            for sub in cur.ops:
-                _collect_mv_metadata(sub)
-
-    _collect_mv_metadata(node)
+            for src in cur.sources:
+                mv_consumed_roots.add(src.split(".", 1)[0])
 
     # Also detect list-style dotted paths in input_keys (e.g. "views.0.image") only if MultiView uses them;
     # otherwise dotted paths materialize as clean nested dicts.

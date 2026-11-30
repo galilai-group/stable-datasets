@@ -17,7 +17,7 @@ from stable_datasets.loading import (  # noqa: E402
 )
 from stable_datasets.loading.plan import COALESCE_GAP  # noqa: E402
 from stable_datasets.sources import LocalSource  # noqa: E402
-from stable_datasets.transforms import Chain, Flip, Normalize, RandomCrop, RandomResizedCrop  # noqa: E402
+from stable_datasets.transforms import Compose, Flip, Normalize, RandomCrop, RandomResizedCrop  # noqa: E402
 
 
 def same(a, b, chain):
@@ -60,9 +60,9 @@ def jpeg_store(tmp_path_factory):
 
 
 CHAINS = [
-    Chain(RandomResizedCrop(48, scale=(0.05, 0.3)), Flip(), Normalize()),
-    Chain(RandomCrop((40, 64))),
-    Chain(Flip(p=1.0)),
+    Compose(RandomResizedCrop(48, scale=(0.05, 0.3)), Flip(), Normalize()),
+    Compose(RandomCrop((40, 64))),
+    Compose(Flip(p=1.0)),
 ]
 
 
@@ -80,7 +80,7 @@ def test_plan_execution_equals_the_chain_on_whole_images(jpeg_store, chain):
 def test_small_crops_read_a_fraction_of_the_bytes(jpeg_store):
     records, _ = jpeg_store
     # gap 16: MCU segments 2 bytes apart (their restart markers) merge into one read
-    planner = Planner(RestartJpeg(), records, Chain(RandomResizedCrop(32, scale=(0.01, 0.03))), gap=16)
+    planner = Planner(RestartJpeg(), records, Compose(RandomResizedCrop(32, scale=(0.01, 0.03))), gap=16)
     plan = planner.plan(np.random.default_rng(1), 64)
     source = CountingSource(records.files)
     fetch_and_decode(plan, planner, source)
@@ -92,7 +92,7 @@ def test_small_crops_read_a_fraction_of_the_bytes(jpeg_store):
 
 def test_a_larger_gap_gives_fewer_reads(jpeg_store):
     records, _ = jpeg_store
-    chain = Chain(RandomResizedCrop(32, scale=(0.05, 0.2)))
+    chain = Compose(RandomResizedCrop(32, scale=(0.05, 0.2)))
     a = Planner(RestartJpeg(), records, chain, gap=0).plan(np.random.default_rng(2), 32)
     b = Planner(RestartJpeg(), records, chain, gap=1 << 20).plan(np.random.default_rng(2), 32)
     assert len(b.reads.fid) <= len(a.reads.fid) and len(b.reads.fid) == 1
@@ -109,7 +109,7 @@ def _gaps_between_reads(plan):
 def test_the_default_gap_merges_restart_markers(jpeg_store):
     """Units of a restart-coded JPEG are 2 bytes apart (the marker between them): a default of 0 reads each alone."""
     records, _ = jpeg_store
-    chain = Chain(RandomResizedCrop(32, scale=(0.05, 0.2)))
+    chain = Compose(RandomResizedCrop(32, scale=(0.05, 0.2)))
     assert Planner(RestartJpeg(), records, chain).gap == COALESCE_GAP == 16
     default = Planner(RestartJpeg(), records, chain).plan(np.random.default_rng(2), 32)
     explicit = Planner(RestartJpeg(), records, chain, gap=16).plan(np.random.default_rng(2), 32)
@@ -123,7 +123,7 @@ def test_the_default_gap_merges_restart_markers(jpeg_store):
 
 def test_an_explicit_gap_of_zero_turns_coalescing_off(jpeg_store):
     records, full = jpeg_store
-    chain = Chain(RandomResizedCrop(32, scale=(0.05, 0.2)))
+    chain = Compose(RandomResizedCrop(32, scale=(0.05, 0.2)))
     reads, got = {}, {}
     for gap in (None, 0):
         planner = Planner(RestartJpeg(), records, chain, **({} if gap is None else {"gap": gap}))
@@ -138,7 +138,7 @@ def test_an_explicit_gap_of_zero_turns_coalescing_off(jpeg_store):
 def test_sampling_boxes_confine_the_chain(jpeg_store):
     records, full = jpeg_store
     index = SamplingIndex(np.array([0, 1, 3]), box=np.array([[8, 16, 72, 96], [0, 0, 40, 40], [20, 30, 77, 133]]))
-    chain = Chain(RandomCrop((24, 24)))
+    chain = Compose(RandomCrop((24, 24)))
     planner = Planner(RestartJpeg(), records, chain, index=index, sampler=Uniform())
     plan = planner.plan(np.random.default_rng(3), 20)
     got = fetch_and_decode(plan, planner, LocalSource(records.files))
@@ -166,7 +166,7 @@ def test_chunked_volumes(tmp_path):
     m = {"shape": np.array(shapes), "chunk": np.full((3, 3), 16)}
     records = Records([str(path)], np.zeros(3, np.int64), np.array(pos), m, ragged, off,
                       {"dtype": "<i2", "compression": "zlib"})  # fmt: skip
-    chain = Chain(RandomCrop((16, 24, 16)))
+    chain = Compose(RandomCrop((16, 24, 16)))
     planner = Planner(Chunks(), records, chain)
     plan = planner.plan(np.random.default_rng(1), 10)
     got = fetch_and_decode(plan, planner, LocalSource(records.files))

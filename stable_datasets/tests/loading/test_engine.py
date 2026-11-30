@@ -9,12 +9,12 @@ from stable_datasets.codecs import RestartJpeg  # noqa: E402
 from stable_datasets.loading import PlanLoader, Planner, SamplingIndex, build_batch  # noqa: E402
 from stable_datasets.sources import LocalSource  # noqa: E402
 from stable_datasets.tests.loading.test_plan import jpeg_store  # noqa: E402, F401
-from stable_datasets.transforms import Chain, Flip, Normalize, RandomResizedCrop  # noqa: E402
+from stable_datasets.transforms import Compose, Flip, Normalize, RandomResizedCrop  # noqa: E402
 
 
 def _planner(records):
     index = SamplingIndex(np.arange(len(records)), label=np.arange(len(records)) * 10)
-    return Planner(RestartJpeg(), records, Chain(RandomResizedCrop(32, scale=(0.1, 0.5)), Flip(), Normalize()),
+    return Planner(RestartJpeg(), records, Compose(RandomResizedCrop(32, scale=(0.1, 0.5)), Flip(), Normalize()),
                    index=index, gap=64)  # fmt: skip
 
 

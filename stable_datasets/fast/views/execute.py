@@ -1,0 +1,242 @@
+"""Executing matched Site-2 plans on canvases / batch dicts and registering the built-in ``FAST`` entries."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import numpy as np
+
+from ..registry import normalize_device
+from .plan import BranchViewPlan, PipelineViewPlan
+from .runners import (
+    fast_img2d_dense_ssl,
+    fast_img2d_paired_spatial,
+    fast_img2d_sparse_patches,
+    fast_video_dense_clips,
+    fast_video_sparse_patches,
+)
+
+
+# ===============================================================================================================
+# 5. High-level execution helpers for PlanLoader (DecodedCanvas) & CompiledPipeline (dict batches)
+# ===============================================================================================================
+def _entry_kwargs(device: Any, layout: str | None, reference: bool) -> dict[str, Any]:
+    """Keyword arguments every Site-2 entry takes: JAX entries emit ``layout``, torch entries honour ``reference``."""
+    return {"layout": layout or "NHWC"} if normalize_device(device) == "jax" else {"reference": reference}
+
+
+def _select_branch(bp: BranchViewPlan, device: Any, reference: bool):
+    from ..registry import select_fast
+
+    sel = select_fast("view", bp.codec, bp.signature, device, reference=reference)
+    return sel.entry if sel.matched else None
+
+
+def execute_view_fast_canvas(
+    canvas: Any,
+    view_plan: PipelineViewPlan,
+    params: Any,
+    *,
+    base_boxes: np.ndarray | None = None,
+    device: Any = "cpu",
+    layout: str | None = None,
+    reference: bool = False,
+) -> Any | None:
+    """Execute matched Site-2 ``FAST`` entries directly on a Site-1 ``DecodedCanvas`` (raw-tensor / codec-plan mode).
+
+    Runs on ``device`` (``"cpu"``, ``"cuda"``, or ``"jax"`` with an output ``layout``). Returns ``None`` if any branch
+    cannot run via Site-2 (caller falls back cleanly to per-sample apply).
+    """
+    if reference or not view_plan.matched_all:
+        return None
+    kw = _entry_kwargs(device, layout, reference)
+
+    entries = []
+    for bp in view_plan.branches:
+        assert bp is not None
+        entry = _select_branch(bp, device, reference)
+        if entry is None:
+            return None
+        entries.append(entry)
+
+    if view_plan.kind == "single":
+        return entries[0].fn(canvas, view_plan.branches[0], params, base_boxes=base_boxes, **kw)
+
+    results: list[Any] = []
+    for entry, bp, b_param in zip(entries, view_plan.branches, params["branches"]):
+        res = entry.fn(canvas, bp, b_param, base_boxes=base_boxes, **kw)
+        if res is None:
+            return None
+        results.append(res)
+    return dict(zip(view_plan.branch_names, results)) if view_plan.is_named_multiview else results
+
+
+def execute_view_fast_dict(
+    batch: Mapping[str, Any],
+    view_plan: PipelineViewPlan,
+    params: Any,
+    *,
+    device: Any = "cpu",
+    layout: str | None = None,
+    reference: bool = False,
+    keep_unused: bool = True,
+) -> dict[str, Any] | None:
+    """Execute matched Site-2 ``FAST`` entries on a batched dict of tensors (``CompiledPipeline.apply_batch`` /
+    ``PlanLoader.from_dataset``). ``device="jax"`` returns ``jax.Array`` outputs in ``layout``. Returns ``None`` to
+    signal fallback when not all branches match."""
+    from ...transforms._paths import get_path, set_path
+
+    if reference or not view_plan.matched_all:
+        return None
+    jax_out = normalize_device(device) == "jax"
+    if jax_out:
+        from ..jax._core import require_jax, to_jax_array, to_jax_batch
+
+        require_jax()
+    else:
+
+        def to_jax_array(x):
+            return x
+
+        to_jax_batch = to_jax_array
+    kw = _entry_kwargs(device, layout, reference)
+
+    def _run_branch_dict(bp: BranchViewPlan, b_param: Any) -> dict[str, Any] | None:
+        entry = _select_branch(bp, device, reference)
+        if entry is None:
+            return None
+        if bp.whole_batch:
+            if bp.signature == ("img2d.paired_spatial",):
+                return to_jax_batch(entry.fn(batch, bp, b_param, **kw))
+            return to_jax_batch(entry.fn(batch, bp.ops, b_param, is_single_op=bp.is_single_op, **kw))
+        res = entry.fn(get_path(batch, bp.sources[0]), bp, b_param, **kw)
+        if res is None:
+            return None
+        out_b: dict[str, Any] = set_path({}, bp.targets[0], res)
+        if bp.patch_mask_idx is not None and bp.extra_targets:
+            p_list = [b_param] if bp.is_single_op else b_param
+            pm_op = bp.ops[bp.patch_mask_idx]
+            extras = pm_op.extra_outputs_batch(p_list[bp.patch_mask_idx], np.empty(0) if jax_out else res)
+            for ek, ev in zip(bp.extra_targets, extras):
+                out_b = set_path(out_b, ek, to_jax_array(ev))
+        return out_b
+
+    if view_plan.kind == "single":
+        bp = view_plan.branches[0]
+        assert bp is not None
+        branch_out = _run_branch_dict(bp, params)
+        if branch_out is None:
+            return None
+        if bp.whole_batch:
+            return branch_out
+        out = to_jax_batch(dict(batch))
+        out.update(branch_out)
+        return out
+
+    branch_dicts: list[dict[str, Any]] = []
+    consumed_roots: set[str] = set()
+    for bp, b_param in zip(view_plan.branches, params["branches"]):
+        assert bp is not None
+        consumed_roots.update(s.split(".", 1)[0] for s in bp.sources)
+        bd = _run_branch_dict(bp, b_param)
+        if bd is None:
+            return None
+        branch_dicts.append(bd)
+
+    out_mv: dict[str, Any] = {}
+    if keep_unused:
+        for k, v in batch.items():
+            if k not in consumed_roots and k != "_params":
+                out_mv[k] = to_jax_batch(v)
+    if view_plan.is_named_multiview:
+        out_mv.update(zip(view_plan.branch_names, branch_dicts))
+    else:
+        out_mv[view_plan.multiview_target] = branch_dicts
+    return out_mv
+
+
+# ===============================================================================================================
+# 6. Site-2 FAST Registry Registration
+# ===============================================================================================================
+def register_view_fast_paths() -> None:
+    """Register all built-in Site-2 (``"view"``) entries into ``stable_datasets.fast.registry.FAST``."""
+    from ..registry import cuda_triton_available, register_view_torch
+
+    specs = [
+        # 1. img2d.dense_ssl: DecodedCanvas -> dense SSL views (RRC, Flip, ColorJitter, Grayscale, Solarize, Normalize)
+        (
+            "img2d",
+            ("img2d.dense_ssl",),
+            "img2d.dense_ssl",
+            fast_img2d_dense_ssl,
+            False,
+            {"max_abs_diff": 1.0 / 255.0},
+            "Fused 2D SSL view kernel reading directly from Site-1 DecodedCanvas",
+        ),
+        # 2. img2d.sparse_patches (exact full-image contrast pivot)
+        (
+            "img2d",
+            ("img2d.sparse_patches", "image"),
+            "img2d.sparse_patches",
+            fast_img2d_sparse_patches,
+            False,
+            {"max_abs_diff": 1.0 / 255.0},
+            "Fused 2D sparse patch token view (exact full-image contrast pivot)",
+        ),
+        # 3. img2d.sparse_patches (C2 sparse view-level contrast pivot)
+        (
+            "img2d",
+            ("img2d.sparse_patches", "view"),
+            "img2d.sparse_patches_c2",
+            fast_img2d_sparse_patches,
+            True,
+            {"contrast_pivot": "view", "max_abs_diff": 1.0 / 255.0},
+            "Fused 2D sparse patch token view (C2 visible-patches contrast pivot)",
+        ),
+        # 4. img2d.paired_spatial (bilinear image + nearest-neighbor integer mask)
+        (
+            "img2d",
+            ("img2d.paired_spatial",),
+            "img2d.paired_spatial",
+            fast_img2d_paired_spatial,
+            False,
+            {"mask_exact": True, "max_abs_diff": 1.0 / 255.0},
+            "Fused paired spatial view (bilinear image + exact nearest-neighbor integer mask)",
+        ),
+        # 5. video.dense_clips (fused view_frames Triton kernel + CPU path)
+        (
+            "video",
+            ("video.dense_clips",),
+            "video.dense_clips",
+            fast_video_dense_clips,
+            False,
+            {"max_abs_diff": 1.0 / 255.0},
+            "Fused video clip view kernel (view_frames)",
+        ),
+        # 6. video.sparse_patches (exact full-frame contrast pivot)
+        (
+            "video",
+            ("video.sparse_patches", "image"),
+            "video.sparse_patches",
+            fast_video_sparse_patches,
+            False,
+            {"max_abs_diff": 1.0 / 255.0},
+            "Fused video sparse patch token view (exact full-frame contrast pivot)",
+        ),
+        # 7. video.sparse_patches (C2 view-level contrast pivot)
+        (
+            "video",
+            ("video.sparse_patches", "view"),
+            "video.sparse_patches_c2",
+            fast_video_sparse_patches,
+            True,
+            {"contrast_pivot": "view", "max_abs_diff": 1.0 / 255.0},
+            "Fused video sparse patch token view (C2 visible-patches contrast pivot)",
+        ),
+    ]
+
+    for codec, sig, name, fn, approx, tol, desc in specs:
+        register_view_torch(
+            codec, sig, name, fn, approximate=approx, tolerance=tol, description=desc, cuda_ok=cuda_triton_available
+        )

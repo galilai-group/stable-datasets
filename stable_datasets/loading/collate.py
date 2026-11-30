@@ -122,14 +122,14 @@ def collate_samples(
     samples: Sequence[Mapping[str, Any]],
     *,
     ragged_keys: Sequence[str] = (),
-    pad_value: float | int = 0,
+    pad_value: float | int | Mapping[str, float | int] = 0,
 ) -> dict[str, Any]:
     """Collate a sequence of per-sample dicts into a batched dict.
 
     - Uniform tensor/array columns stack along dim 0.
     - Variable-length 1D/sequence columns (matching trailing dims ``shape[1:]``) and columns listed in
-      ``ragged_keys`` are right-padded along axis 0 with ``pad_value`` and receive a companion
-      ``f"{key}_lengths"`` (``int64`` tensor of shape ``(B,)``).
+      ``ragged_keys`` are right-padded along axis 0 with ``pad_value`` (scalar or per-key mapping) and
+      receive a companion ``f"{key}_lengths"`` (``int64`` tensor of shape ``(B,)``).
     - ``Audio`` columns (``{"array": ..., "sample_rate": ...}``) unpack to ``key`` (padded waveform),
       ``f"{key}_lengths"``, and ``f"{key}_sample_rate"``.
     - Numeric scalar columns stack to 1D tensors; string/metadata columns and ``"_params"`` remain lists.
@@ -139,12 +139,15 @@ def collate_samples(
     ragged_set = set(ragged_keys)
     keys = list(samples[0].keys())
     batch: dict[str, Any] = {}
+    is_pad_map = isinstance(pad_value, Mapping)
+    default_pad = pad_value.get("__default__", 0) if is_pad_map else pad_value
     for k in keys:
         vals = [s[k] for s in samples]
         if k == "_params":
             batch[k] = vals
             continue
-        collated, extras = _collate_sequence(vals, pad_value=pad_value, force_lengths=(k in ragged_set))
+        k_pad = pad_value.get(k, default_pad) if is_pad_map else default_pad
+        collated, extras = _collate_sequence(vals, pad_value=k_pad, force_lengths=(k in ragged_set))
         batch[k] = collated
         for suffix, extra_val in extras.items():
             extra_key = f"{k}{suffix}"

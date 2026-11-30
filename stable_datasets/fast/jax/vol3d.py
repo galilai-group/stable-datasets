@@ -165,24 +165,6 @@ def jax_vol3d_chunk_crop_norm(
     return fn(vol_j, st_j, fd_j, fh_j, fw_j, m_j, s_j)
 
 
-def match_vol3d_branch(ops: tuple[Any, ...]):
-    """Match a 3D volume pipeline (3D ``RandomCrop``/``CenterCrop`` + optional ``Flip`` / ``Normalize`` / ``FittedOp``)."""
-    from ...transforms.ops import CenterCrop, Flip, Normalize, Op, PercentileScaler, RandomCrop, ZScoreScaler
-
-    if not ops or not all(isinstance(op, Op) for op in ops):
-        return None
-    crop_indices = [i for i, op in enumerate(ops) if isinstance(op, (RandomCrop, CenterCrop)) and op.ndim == 3]
-    if len(crop_indices) != 1:
-        return None
-    crop_idx = crop_indices[0]
-    allowed = (RandomCrop, CenterCrop, Flip, Normalize, ZScoreScaler, PercentileScaler)
-    if not all(isinstance(op, allowed) for op in ops):
-        return None
-    if any(isinstance(op, Flip) and op.axis not in (-1, -2, -3) for op in ops):
-        return None
-    return {"crop_idx": crop_idx, "ops": ops}
-
-
 def fast_jax_vol3d_chunk_crop_norm(
     batch: Mapping[str, Any],
     ops: tuple[Any, ...],

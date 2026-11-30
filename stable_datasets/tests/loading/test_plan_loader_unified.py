@@ -58,19 +58,6 @@ def _make_lance_dataset(tmp_path, features: Features, rows: list[dict], *, stora
     )
 
 
-def test_no_optimize_or_disable_kwargs_on_loader():
-    features = Features({"x": Value("int64")})
-    ds = StableDataset.from_dict({"x": [0, 1, 2, 3]}, features)
-    with pytest.raises(TypeError):
-        ds.loader(2, optimize=False)
-    with pytest.raises(TypeError):
-        ds.loader(2, disable=["partial_decode"])
-    with pytest.raises(TypeError):
-        PlanLoader(None, None, 2, optimize=True)
-    with pytest.raises(TypeError):
-        PlanLoader(None, None, 2, disable=["fusion"])
-
-
 def test_images_and_labels_multiview_through_lance_loader(tmp_path):
     rng = np.random.default_rng(0)
     features = Features({"image": Image(encode_format="PNG"), "label": ClassLabel(names=["cat", "dog"])})

@@ -88,11 +88,14 @@ def ensure_builtin_fast_paths() -> None:
     if _BUILTINS_LOADED:
         return
     _BUILTINS_LOADED = True
-    from . import gpu_jpeg, views
+    from . import audio, gpu_jpeg, text, timeseries, views
     from . import jax as jax_fast
 
     gpu_jpeg.register_jpeg_fast_paths()
     views.register_view_fast_paths()
+    audio.register_audio_fast_paths()
+    timeseries.register_timeseries_fast_paths()
+    text.register_text_fast_paths()
     jax_fast.register_jax_fast_paths()
 
 
@@ -108,6 +111,16 @@ def normalize_device(device: Any) -> str:
     if text.startswith("jax"):
         return "jax"
     return text
+
+
+def cuda_available() -> bool:
+    """Return True when a CUDA device is usable by PyTorch."""
+    try:
+        import torch
+
+        return bool(torch.cuda.is_available())
+    except ImportError:
+        return False
 
 
 def cuda_triton_available() -> bool:
@@ -182,6 +195,37 @@ def register_fast(
     if fn is not None:
         return _register(fn)
     return _register
+
+
+def register_view_torch(
+    codec: str,
+    signature: tuple[Any, ...] | str,
+    name: str,
+    fn: Callable[..., Any],
+    *,
+    approximate: bool = False,
+    tolerance: dict[str, Any] | None = None,
+    description: str = "",
+    cuda_ok: Callable[[], bool] = cuda_available,
+) -> None:
+    """Register one Site-2 ``"view"`` kernel for both PyTorch devices (``cpu`` and ``cuda``)."""
+    for device, suffix, label, available in (
+        ("cpu", "cpu", "CPU", None),
+        ("cuda", "gpu", "GPU", cuda_ok),
+    ):
+        register_fast(
+            "view",
+            codec,
+            signature,
+            device,
+            name=f"{name}.{suffix}",
+            fn=fn,
+            approximate=approximate,
+            tolerance=tolerance,
+            description=f"{label} {description}",
+            available=available,
+            overwrite=True,
+        )
 
 
 def unregister_fast(stage: FastStage, codec: str, signature: tuple[Any, ...] | str, device: str) -> FastEntry | None:

@@ -85,6 +85,7 @@ dev = [
     "pre-commit",
     "ruff",
     "transformers",
+    "torchaudio",
     "wandb",
 ]
 

@@ -262,12 +262,6 @@ def _children(fn: Any) -> list[Any] | None:
     return kids if kids else None
 
 
-def _native(name: str) -> Any:
-    from . import ops
-
-    return getattr(ops, name, None)
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # torchvision.transforms / torchvision.transforms.v2
 # ---------------------------------------------------------------------------------------------------------------
@@ -402,14 +396,14 @@ def _tv_normalize(fn: Any) -> Any:
 
 
 def _tv_compose(fn: Any) -> Any:
-    from .combinators import Compose
+    from .compose import Compose
 
     kids = _children(fn)
     return Compose(*kids) if kids else decline("empty Compose")
 
 
 def _tv_random_apply(fn: Any) -> Any:
-    from .combinators import RandomApply
+    from .random import RandomApply
 
     kids, p = _children(fn), getattr(fn, "p", None)
     if not kids or not isinstance(p, (int, float)):
@@ -418,7 +412,7 @@ def _tv_random_apply(fn: Any) -> Any:
 
 
 def _tv_random_choice(fn: Any) -> Any:
-    from .combinators import RandomChoice
+    from .random import RandomChoice
 
     kids = _children(fn)
     if not kids:
@@ -431,24 +425,22 @@ def _tv_random_choice(fn: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# torchaudio.transforms (lowered only when the target native op exists and parameters map cleanly)
+# torchaudio.transforms (lowered only when parameters map cleanly onto the native audio ops)
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def _ta_mask(native_name: str) -> Translator:
+def _ta_mask(native_name: str, axis: int) -> Translator:
     def _translate(fn: Any) -> Any:
-        cls = _native(native_name)
-        if cls is None:
-            return decline(f"no native {native_name} op is available")
+        from . import audio
+
         if getattr(fn, "iid_masks", False):
             return decline("iid_masks=True draws one mask per batch element; the native op masks per sample")
-        width, p = getattr(fn, "mask_param", None), getattr(fn, "p", 1.0)
-        if not isinstance(width, int) or not isinstance(p, (int, float)):
-            return decline(f"unsupported mask_param={width!r} / p={p!r}")
-        try:
-            return cls(max_width=int(width), p=float(p))
-        except TypeError as exc:
-            return decline(f"native {native_name} rejected the parameters: {exc}")
+        if getattr(fn, "axis", None) != axis:
+            return decline(f"unsupported axis={getattr(fn, 'axis', None)!r}")
+        width = getattr(fn, "mask_param", None)
+        if not isinstance(width, int) or getattr(fn, "p", 1.0) != 1.0:
+            return decline(f"unsupported mask_param={width!r} / p={getattr(fn, 'p', None)!r}")
+        return getattr(audio, native_name)(max_width=width, source="image")
 
     return _translate
 
@@ -456,9 +448,8 @@ def _ta_mask(native_name: str) -> Translator:
 def _ta_vol(fn: Any) -> Any:
     import math
 
-    cls = _native("Gain")
-    if cls is None:
-        return decline("no native Gain op is available")
+    from .audio import RandomGain
+
     gain, kind = getattr(fn, "gain", None), getattr(fn, "gain_type", "amplitude")
     if not isinstance(gain, (int, float)):
         return decline(f"unsupported gain={gain!r}")
@@ -468,27 +459,9 @@ def _ta_vol(fn: Any) -> Any:
         gain_db = (20.0 if kind == "amplitude" else 10.0) * math.log10(gain)
     else:
         return decline(f"unsupported gain_type={kind!r} / gain={gain!r}")
-    try:
-        return cls(gain_db=gain_db)
-    except TypeError as exc:
-        return decline(f"native Gain rejected the parameters: {exc}")
-
-
-def _ta_mel_spectrogram(fn: Any) -> Any:
-    cls = _native("MelSpectrogram")
-    if cls is None:
-        return decline("no native power MelSpectrogram op is available (native LogMelSpectrogram applies a log)")
-    try:
-        return cls(
-            sample_rate=int(fn.sample_rate),
-            n_fft=int(fn.n_fft),
-            hop_length=int(fn.hop_length),
-            n_mels=int(fn.n_mels),
-            f_min=float(fn.f_min),
-            f_max=None if getattr(fn, "f_max", None) is None else float(fn.f_max),
-        )
-    except (AttributeError, TypeError, ValueError) as exc:
-        return decline(f"native MelSpectrogram rejected the parameters: {exc}")
+    if gain_db > 0.0:
+        return decline("Vol clamps to [-1, 1] after amplification and the native gain does not")
+    return RandomGain(gain_db=(gain_db, gain_db), p=1.0, source="image")
 
 
 def _register_builtins() -> None:
@@ -513,9 +486,8 @@ def _register_builtins() -> None:
         _REGISTRY.append(_make_entry((tv, name), translator))
     ta = "torchaudio.transforms"
     for name, translator in (
-        ("TimeMasking", _ta_mask("TimeMask")),
-        ("FrequencyMasking", _ta_mask("FreqMask")),
+        ("TimeMasking", _ta_mask("TimeMask", 2)),
+        ("FrequencyMasking", _ta_mask("FreqMask", 1)),
         ("Vol", _ta_vol),
-        ("MelSpectrogram", _ta_mel_spectrogram),
     ):
         _REGISTRY.append(_make_entry((ta, name), translator))

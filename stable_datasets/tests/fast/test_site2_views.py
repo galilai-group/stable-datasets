@@ -175,8 +175,10 @@ SITE2_CASES = [
 
 
 def test_site2_test_matrix_covers_every_registered_cpu_view_entry():
+    from stable_datasets.tests.fast._modal_cases import MODAL_CASES
+
     registered_keys = {(e.codec, e.signature) for e in list_fast(stage="view", device="cpu")}
-    tested_keys = {(codec, sig) for _, codec, sig, _ in SITE2_CASES}
+    tested_keys = {(codec, sig) for _, codec, sig, _ in SITE2_CASES} | {(c[1], c[2]) for c in MODAL_CASES}
     assert registered_keys.issubset(tested_keys), f"untested Site-2 entries: {registered_keys - tested_keys}"
 
 

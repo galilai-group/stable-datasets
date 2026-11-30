@@ -85,7 +85,7 @@ jobs:
           # libjpeg-turbo: codecs' C re-coder links it; jpegtran for its fuzz tests
           sudo apt-get update -q && sudo apt-get install -yq libjpeg-turbo8-dev libjpeg-turbo-progs
           python -m pip install --upgrade pip
-          pip install -e ".[dev,benchmarks,fast]"
+          pip install -e ".[dev,benchmarks,fast,jax]"
 
       # Shared timing history across branches/PRs (restore-only)
       - name: Restore pytest-split durations cache (shared)

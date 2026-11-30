@@ -879,194 +879,6 @@ def _apply_standalone_photometry_jax(x, op, p, *, layout: LayoutType = "NHWC"):
 
 
 # ===============================================================================================================
-# 3. Direct Low-Level Video API (jax_view_frames / jax_view_patches / draw_views_jax)
-# ===============================================================================================================
-def draw_views_jax(
-    key,
-    B: int,
-    H: int,
-    W: int,
-    *,
-    views: int = 1,
-    size: int = 224,
-    scale: tuple[float, float] = (0.8, 1.0),
-    ratio: tuple[float, float] = (3 / 4, 4 / 3),
-    flip_p: float = 0.5,
-    jitter: tuple[float, float, float] | None = None,
-    jitter_p: float = 0.8,
-    gray_p: float = 0.2,
-) -> dict[str, Any]:
-    """Pure JAX PRNG draw of view parameters matching ``fast.views.draw_views``."""
-    import math
-
-    jax, jnp = require_jax()
-    n = views * B
-    keys = jax.random.split(key, 10)
-    area = jnp.float32(H * W) * jax.random.uniform(keys[0], (n,), minval=scale[0], maxval=scale[1])
-    r = jnp.exp(jax.random.uniform(keys[1], (n,), minval=math.log(ratio[0]), maxval=math.log(ratio[1])))
-    w = jnp.minimum(jnp.sqrt(area * r), jnp.float32(W))
-    h = jnp.minimum(jnp.sqrt(area / r), jnp.float32(H))
-    x0 = jax.random.uniform(keys[2], (n,)) * (jnp.float32(W) - w)
-    y0 = jax.random.uniform(keys[3], (n,)) * (jnp.float32(H) - h)
-    boxes = jnp.stack([y0, x0, y0 + h, x0 + w], axis=1)
-    flips = jax.random.uniform(keys[4], (n,)) < flip_p
-    jit = None
-    if jitter is not None:
-        apply_j = jax.random.uniform(keys[5], (n,)) < jitter_p
-        cols = [
-            jnp.where(apply_j, jax.random.uniform(keys[6 + k], (n,), minval=1.0 - s, maxval=1.0 + s), jnp.ones((n,)))
-            for k, s in enumerate(jitter)
-        ]
-        cols.append((jax.random.uniform(keys[9], (n,)) < gray_p).astype(jnp.float32))
-        jit = jnp.stack(cols, axis=1)
-    max_side = math.sqrt(scale[1] * H * W * ratio[1])
-    sr = max(1, math.ceil(max_side / size))
-    return {"boxes": boxes, "flip": flips, "jitter": jit, "size": size, "sampling_ratio": sr, "B": B}
-
-
-def jax_view_frames(
-    clip,
-    params: Mapping[str, Any],
-    *,
-    mean: tuple[float, float, float] = _MEAN,
-    std: tuple[float, float, float] = _STD,
-    layout: LayoutType = "NHWC",
-):
-    """Pure ``jax.jit`` + ``jax.vmap`` equivalent of ``fast.views.view_frames``."""
-    _, jnp = require_jax()
-    src = to_jax_array(clip)
-    ch_last = src.shape[-1] == 3 and src.shape[2] != 3
-    b_in, _, h, w = (
-        (src.shape[0], src.shape[1], src.shape[2], src.shape[3])
-        if ch_last
-        else (
-            src.shape[0],
-            src.shape[1],
-            src.shape[3],
-            src.shape[4],
-        )
-    )
-    boxes = to_jax_array(params["boxes"]).astype(jnp.float32)
-    rows = boxes.shape[0]
-    if rows != b_in:
-        idx = jnp.arange(rows) % b_in
-        src = src[idx]
-    flips = to_jax_array(params["flip"]).astype(jnp.bool_)
-    jit_raw = params.get("jitter")
-    has_jitter = jit_raw is not None
-    jit = to_jax_array(jit_raw).astype(jnp.float32) if has_jitter else jnp.ones((rows, 4), dtype=jnp.float32)
-    size = int(params["size"])
-    sr_val = int(params.get("sampling_ratio", 1))
-
-    fn = _get_dense_view_jit(
-        out_h=size,
-        out_w=size,
-        is_video=True,
-        ch_last=ch_last,
-        is_uint8=not jnp.issubdtype(src.dtype, jnp.floating),
-        has_jitter=has_jitter,
-        has_hue=False,
-        has_solarize=False,
-        apply_norm=True,
-        contrast_pivot="image",
-        layout=layout,
-    )
-    zeros = jnp.zeros(rows, dtype=jnp.int32)
-    return fn(
-        src,
-        zeros,
-        zeros,
-        jnp.full(rows, h, dtype=jnp.int32),
-        jnp.full(rows, w, dtype=jnp.int32),
-        boxes,
-        flips,
-        jnp.full(rows, sr_val, dtype=jnp.int32),
-        jit,
-        jnp.zeros(rows, dtype=jnp.float32),
-        jnp.zeros(rows, dtype=jnp.bool_),
-        jnp.float32(0.5),
-        jnp.asarray(mean, dtype=jnp.float32),
-        jnp.asarray(std, dtype=jnp.float32),
-    )
-
-
-def jax_view_patches(
-    clip,
-    params: Mapping[str, Any],
-    patch_idx,
-    *,
-    patch_size: int | tuple[int, int] = _PATCH,
-    pivot: str = "view",
-    mean: tuple[float, float, float] = _MEAN,
-    std: tuple[float, float, float] = _STD,
-    flatten: bool = True,
-    layout: LayoutType = "NHWC",
-):
-    """Pure ``jax.jit`` + ``jax.vmap`` equivalent of ``fast.views.view_patches``."""
-    _, jnp = require_jax()
-    src = to_jax_array(clip)
-    ch_last = src.shape[-1] == 3 and src.shape[2] != 3
-    b_in, _, h, w = (
-        (src.shape[0], src.shape[1], src.shape[2], src.shape[3])
-        if ch_last
-        else (
-            src.shape[0],
-            src.shape[1],
-            src.shape[3],
-            src.shape[4],
-        )
-    )
-    boxes = to_jax_array(params["boxes"]).astype(jnp.float32)
-    rows = boxes.shape[0]
-    if rows != b_in:
-        src = src[jnp.arange(rows) % b_in]
-    flips = to_jax_array(params["flip"]).astype(jnp.bool_)
-    jit_raw = params.get("jitter")
-    has_jitter = jit_raw is not None
-    jit = to_jax_array(jit_raw).astype(jnp.float32) if has_jitter else jnp.ones((rows, 4), dtype=jnp.float32)
-    size = int(params["size"])
-    ph, pw = (patch_size, patch_size) if isinstance(patch_size, int) else (int(patch_size[0]), int(patch_size[1]))
-    sr_val = int(params.get("sampling_ratio", 1))
-    contrast_pivot = "view" if pivot == "view" else "image"
-
-    fn = _get_sparse_view_jit(
-        out_h=size,
-        out_w=size,
-        ph=ph,
-        pw=pw,
-        is_video=True,
-        ch_last=ch_last,
-        is_uint8=not jnp.issubdtype(src.dtype, jnp.floating),
-        has_jitter=has_jitter,
-        has_contrast=has_jitter,
-        has_hue=False,
-        has_solarize=False,
-        apply_norm=True,
-        contrast_pivot=contrast_pivot,
-        patch_flatten=flatten,
-        layout=layout,
-    )
-    zeros = jnp.zeros(rows, dtype=jnp.int32)
-    return fn(
-        src,
-        zeros,
-        zeros,
-        jnp.full(rows, h, dtype=jnp.int32),
-        jnp.full(rows, w, dtype=jnp.int32),
-        boxes,
-        flips,
-        jnp.full(rows, sr_val, dtype=jnp.int32),
-        to_jax_array(patch_idx).astype(jnp.int32),
-        jit,
-        jnp.zeros(rows, dtype=jnp.float32),
-        jnp.zeros(rows, dtype=jnp.bool_),
-        jnp.float32(0.5),
-        jnp.asarray(mean, dtype=jnp.float32),
-        jnp.asarray(std, dtype=jnp.float32),
-    )
-
-
-# ===============================================================================================================
 # 4. Site-2 FAST Entry Runners (img2d.dense_ssl, img2d.sparse_patches, img2d.paired_spatial, video.*)
 # ===============================================================================================================
 def _unpack_source_jax(source: Any, base_boxes: np.ndarray | None = None):
@@ -1143,7 +955,7 @@ def _execute_single_stream_branch_jax(
     """Execute a matched ``img2d``/``video`` Site-2 branch in pure ``jax.jit`` + ``jax.vmap``."""
     _, jnp = require_jax()
     from ..gpu_jpeg import DecodedCanvas
-    from ..views import _extract_branch_arrays
+    from ..views.runners import extract_branch_arrays
 
     if isinstance(source, DecodedCanvas):
         ch_set = set(source.channels.tolist())
@@ -1156,7 +968,7 @@ def _execute_single_stream_branch_jax(
             return None
 
     src_j, ly0, lx0, vh, vw, _, is_video, origins, ch_last = _unpack_source_jax(source, base_boxes=base_boxes)
-    info = _extract_branch_arrays(plan, branch_params, origins)
+    info = extract_branch_arrays(plan, branch_params, origins)
 
     b = info["B"]
     has_jitter = info["jitter"] is not None

@@ -1,0 +1,56 @@
+"""``_UnmarkedCallable``: a plain per-sample Python callable running inside a pipeline."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from .base import Op
+
+
+class _UnmarkedCallable(Op):
+    """Plain per-sample Python callable (``tensor -> tensor``) running inside a pipeline.
+
+    Wraps any callable that no translator lowered into a native op. It breaks partial decode / GPU fusion (reported
+    by ``explain()`` and a ``FusionBreakWarning``; silence with ``warn_fusion_breaks=False``). ``external`` is the
+    public name of an external class a translator declined to lower (``untranslated_reason`` says why).
+    ``compile_custom_ops`` (set by ``Compose(..., compile_custom_ops=True)``) opts it into ``torch.compile`` /
+    ``jax.jit`` with an eager fallback, bypassed by ``reference=True``.
+    """
+
+    is_recognized = False
+
+    def __init__(
+        self,
+        fn: Callable[[Any], Any],
+        *,
+        source: str | Sequence[str] = "image",
+        external: str | None = None,
+        untranslated_reason: str | None = None,
+        compile_custom_ops: bool = False,
+    ):
+        self.fn = fn
+        self.name = getattr(fn, "__name__", type(fn).__name__)
+        self.source = source  # type: ignore[assignment]
+        self.target = None
+        self.external = external
+        self.untranslated_reason = untranslated_reason
+        self.compile_custom_ops = bool(compile_custom_ops)
+        self._compiled: dict[str, Any] = {}
+        self._validate_keys()
+
+    def _runner(self, x: Any) -> Callable[[Any], Any]:
+        if not self.compile_custom_ops:
+            return self.fn
+        from ...fast.trailing import resolve_custom_callable
+
+        return resolve_custom_callable(self, x)
+
+    def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
+        return self._runner(x)(x)
+
+    def signature(self) -> tuple:
+        return ("Callable", self.name)
+
+    def __repr__(self) -> str:
+        return f"<callable {self.name}>"

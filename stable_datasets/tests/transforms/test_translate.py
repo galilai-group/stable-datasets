@@ -14,6 +14,7 @@ import torch
 
 import stable_datasets
 import stable_datasets.transforms as T
+from stable_datasets.transforms import audio
 from stable_datasets.transforms import ops as ops_module
 from stable_datasets.transforms.ops import _UnmarkedCallable
 
@@ -170,47 +171,82 @@ def test_translated_pipeline_matches_native_pipeline_numerically():
     assert report.branches[0].decode_site == "full_frame (Resize)"
 
 
-def test_mock_torchaudio_declines_without_native_ops_and_lowers_when_available(monkeypatch):
+def test_mock_torchaudio_lowers_to_native_audio_ops_and_declines_unsafe_parameters():
     tm = _mock("torchaudio.transforms._transforms", "TimeMasking", mask_param=30, iid_masks=False, p=1.0, axis=2)
     fm = _mock("torchaudio.transforms._transforms", "FrequencyMasking", mask_param=8, iid_masks=False, axis=1)
-    vol = _mock("torchaudio.transforms._transforms", "Vol", gain=2.0, gain_type="amplitude")
-    mel = _mock(
-        "torchaudio.transforms._transforms",
-        "MelSpectrogram",
-        sample_rate=16000,
-        n_fft=400,
-        hop_length=160,
-        n_mels=64,
-        f_min=0.0,
-        f_max=None,
-    )
-    for ext in (tm, fm, vol, mel):
-        op = _lowered(ext)
-        assert isinstance(op, _UnmarkedCallable)
-        assert op.external.startswith("torchaudio.transforms.")
-        assert "no native" in op.untranslated_reason
+    vol = _mock("torchaudio.transforms._transforms", "Vol", gain=0.5, gain_type="amplitude")
 
-    class TimeMask(T.Op):
-        def __init__(self, max_width, p=1.0):
-            self.max_width, self.p = max_width, p
-            self.source, self.target = "image", None
+    t_op, f_op, v_op = _lowered(tm), _lowered(fm), _lowered(vol)
+    assert isinstance(t_op, audio.TimeMask) and t_op.max_width == 30
+    assert t_op.translated_from == "torchaudio.transforms.TimeMasking"
+    assert isinstance(f_op, audio.FreqMask) and f_op.max_width == 8
+    assert isinstance(v_op, audio.RandomGain) and v_op.gain_db == pytest.approx((-6.0206, -6.0206), abs=1e-3)
+    _fused_clean(tm, fm, vol)
 
-    class Gain(T.Op):
-        def __init__(self, gain_db):
-            self.gain_db = gain_db
-            self.source, self.target = "image", None
+    declined = {
+        "iid_masks": _mock("torchaudio.transforms._transforms", "TimeMasking", mask_param=3, iid_masks=True, axis=2),
+        "axis": _mock("torchaudio.transforms._transforms", "TimeMasking", mask_param=3, iid_masks=False, axis=1),
+        "clamps": _mock("torchaudio.transforms._transforms", "Vol", gain=2.0, gain_type="amplitude"),
+    }
+    for reason, ext in declined.items():
+        out = _lowered(ext)
+        assert isinstance(out, _UnmarkedCallable) and reason in out.untranslated_reason, reason
 
-    monkeypatch.setattr(ops_module, "TimeMask", TimeMask, raising=False)
-    monkeypatch.setattr(ops_module, "Gain", Gain, raising=False)
-    op = _lowered(tm)
-    assert isinstance(op, TimeMask) and op.max_width == 30
-    assert op.translated_from == "torchaudio.transforms.TimeMasking"
-    assert _lowered(vol).gain_db == pytest.approx(6.0206, abs=1e-3)
-    # Still declined: no native FreqMask, and iid masks / unsupported modes never lower silently.
-    assert isinstance(_lowered(fm), _UnmarkedCallable)
-    iid = _mock("torchaudio.transforms._transforms", "TimeMasking", mask_param=30, iid_masks=True, p=1.0)
-    out = _lowered(iid)
-    assert isinstance(out, _UnmarkedCallable) and "iid_masks" in out.untranslated_reason
+
+def test_real_torchaudio_masks_lower_to_native_ops_with_the_same_mask_envelope():
+    ta = pytest.importorskip("torchaudio")
+    time_ext, freq_ext = ta.transforms.TimeMasking(30), ta.transforms.FrequencyMasking(8)
+    _fused_clean(time_ext, freq_ext)
+    t_op, f_op = _lowered(time_ext), _lowered(freq_ext)
+    assert isinstance(t_op, audio.TimeMask) and isinstance(f_op, audio.FreqMask)
+
+    spec = torch.ones(64, 40, 120)  # (B, freq, time)
+    rng = np.random.default_rng(0)
+
+    def zero_band(x, axis):
+        other = tuple(d for d in range(x.ndim) if d != axis)
+        idx = torch.nonzero(x.amax(dim=other) == 0).flatten()
+        if idx.numel() == 0:
+            return 0
+        assert idx.numel() == int(idx[-1] - idx[0]) + 1, "mask must be one contiguous band"
+        return idx.numel()
+
+    native_t = t_op.apply_batch_tensor(spec, t_op.draw(rng, np.full((64, 1), 120)))
+    native_f = f_op.apply_batch_tensor(spec, f_op.draw(rng, np.full((64, 1), 40)))
+    widths_t = [zero_band(native_t[i : i + 1], 2) for i in range(64)]
+    widths_f = [zero_band(native_f[i : i + 1], 1) for i in range(64)]
+    ref_t = [zero_band(time_ext(spec[i : i + 1].clone()), 2) for i in range(64)]
+    ref_f = [zero_band(freq_ext(spec[i : i + 1].clone()), 1) for i in range(64)]
+    for native, ref, cap in ((widths_t, ref_t, 30), (widths_f, ref_f, 8)):
+        assert max(native) <= cap and max(ref) <= cap
+        assert max(native) >= cap // 2 and max(ref) >= cap // 2  # both reach wide masks, none exceed the cap
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"gain": 0.5}, {"gain": -6.0, "gain_type": "db"}, {"gain": 0.25, "gain_type": "power"}, {"gain": 1.0}]
+)
+def test_real_torchaudio_vol_lowers_to_random_gain_and_matches_exactly(kwargs):
+    ta = pytest.importorskip("torchaudio")
+    ext = ta.transforms.Vol(**kwargs)
+    op = _lowered(ext)
+    assert isinstance(op, audio.RandomGain) and op.translated_from == "torchaudio.transforms.Vol"
+    _fused_clean(ext)
+
+    wave = torch.rand(3, 1000) * 2 - 1
+    params = op.draw(np.random.default_rng(0), np.full((3, 1), 1000))
+    torch.testing.assert_close(op.apply_batch_tensor(wave, params), ext(wave), atol=1e-6, rtol=1e-6)
+    for i in range(3):  # per-sample path agrees with the batched one
+        torch.testing.assert_close(op.apply(wave[i], params, i), ext(wave[i]), atol=1e-6, rtol=1e-6)
+
+
+def test_real_torchaudio_amplifying_vol_and_mel_spectrogram_are_not_lowered():
+    ta = pytest.importorskip("torchaudio")
+    loud = _lowered(ta.transforms.Vol(gain=2.0))
+    assert isinstance(loud, _UnmarkedCallable) and "clamps" in loud.untranslated_reason
+    mel = _lowered(ta.transforms.MelSpectrogram(sample_rate=16000, n_fft=400, n_mels=64))
+    assert isinstance(mel, _UnmarkedCallable)
+    with pytest.warns(T.FusionBreakWarning):
+        T.Compose(ta.transforms.MelSpectrogram(sample_rate=16000, n_fft=400, n_mels=64)).explain()
 
 
 # ---------------------------------------------------------------------------------------------------------------

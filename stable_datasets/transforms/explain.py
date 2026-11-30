@@ -15,11 +15,13 @@ Inspects a transform tree without decoding any data, reporting:
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .combinators import Compose, MultiView, RandomApply, RandomChoice
+from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
+from .compose import Compose
+from .multiview import MultiView
+from .node import Combinator, walk
 from .ops import (
     CenterCrop,
     ColorJitter,
@@ -35,8 +37,11 @@ from .ops import (
     Resize,
     Solarize,
     _UnmarkedCallable,
-    is_recognized_op,
 )
+from .random import RandomApply, RandomChoice
+from .signatures import match_ops_signature
+from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, TruncatePad1D
+from .timeseries import ChannelMask, GaussianNoise, InstanceNorm1D, NanFill, Pad1D, RandomCrop1D, RandomScale
 
 
 class FusionBreakWarning(UserWarning):
@@ -52,6 +57,17 @@ class CompileFallbackWarning(RuntimeWarning):
 
 
 _VIEW_FUSABLE_TYPES = (Flip, ColorJitter, Grayscale, Solarize, Normalize)
+_AUDIO_TS_FUSABLE_TYPES = (
+    NanFill,
+    InstanceNorm1D,
+    RandomGain,
+    GaussianNoise,
+    PolarityInvert,
+    RandomScale,
+    ChannelMask,
+    TimeMask,
+    FreqMask,
+)
 
 
 @dataclass(frozen=True)
@@ -166,8 +182,26 @@ def _unrecognized_reason(op: Any) -> str:
 
 def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
     """Return ``(role, preserves_or_crops_decode, view_fusable, break_reason, break_silenced)``."""
-    if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop)):
-        return ("decode_crop", True, isinstance(op, RandomResizedCrop), None, False)
+    if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D, TokenWindow, TruncatePad1D)):
+        return (
+            "decode_crop",
+            True,
+            isinstance(op, (RandomResizedCrop, RandomCrop1D, TokenWindow, TruncatePad1D)),
+            None,
+            False,
+        )
+    if isinstance(op, Pad1D):
+        return ("pad_1d", False, True, None, False)
+    if isinstance(op, LogMelSpectrogram):
+        return ("spectral_1d", False, True, None, False)
+    if isinstance(op, _AUDIO_TS_FUSABLE_TYPES):
+        return ("view_1d_fused", getattr(op, "pointwise", False), True, None, False)
+    if isinstance(op, (TokenMask, SpanMask)):
+        return ("view_text_fused", getattr(op, "pointwise", False), True, None, False)
+    if isinstance(op, PackSequences):
+        return ("pack_1d", False, False, None, False)
+    if isinstance(op, Tokenize):
+        return ("tokenize", False, False, None, False)
     if isinstance(op, Flip):
         return ("spatial_commutable", True, True, None, False)
     if isinstance(op, Resize):
@@ -188,7 +222,7 @@ def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
         brk = next((x[3] for x in sub_info if x[3] is not None), None)
         sil = all(x[4] for x in sub_info if x[3] is not None) if brk is not None else False
         return ("choice", all(x[1] for x in sub_info), all(x[2] for x in sub_info), brk, sil)
-    if isinstance(op, _UnmarkedCallable) or (isinstance(op, Op) and not is_recognized_op(op)):
+    if isinstance(op, _UnmarkedCallable) or (isinstance(op, Op) and not op.is_recognized):
         return ("unrecognized_break", False, False, _unrecognized_reason(op), False)
     return ("trailing_eager", False, False, None, False)
 
@@ -240,7 +274,7 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
             has_patch_mask = True
 
         if not has_crop:
-            if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop)):
+            if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D, TokenWindow, TruncatePad1D)):
                 if blocked_before_crop is None:
                     has_crop = True
                     crop_idx = idx
@@ -309,7 +343,11 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
     is_video = any(s in ("video", "frames", "clip") for s in branch.sources)
     mod_prefix = "video" if is_video else "img2d"
     fast_view_sig: tuple[Any, ...] | None = None
-    if has_rrc and has_patch_mask:
+    ops_sig = match_ops_signature(branch.ops)
+    if ops_sig is not None:
+        view_site = ops_sig[1][0]
+        fast_view_sig = ops_sig[1]
+    elif has_rrc and has_patch_mask:
         view_site = "view_patches" if not has_trailing_after_rrc else "view_patches + trailing"
         piv = "view" if contrast_pivot == "view" else "image"
         fast_view_sig = (f"{mod_prefix}.sparse_patches", piv)
@@ -346,23 +384,17 @@ def fusion_warnings_enabled(node: Any) -> bool:
     """Whether ``FusionBreakWarning`` is enabled for ``node`` (``Compose(..., warn_fusion_breaks=False)`` silences)."""
     if isinstance(node, Compose):
         return node.warn_fusion_breaks
-    if isinstance(node, MultiView):
-        return any(fusion_warnings_enabled(b) for b in node.branches)
-    if isinstance(node, RandomApply):
-        return fusion_warnings_enabled(node.op)
-    if isinstance(node, RandomChoice):
-        return any(fusion_warnings_enabled(o) for o in node.ops)
+    if isinstance(node, Combinator):
+        return any(fusion_warnings_enabled(child) for child in node.children())
     return True
 
 
 def explain(
     transform: Any,
     *,
-    input_shape: Sequence[int] | None = None,
     emit_warnings: bool = True,
 ) -> ExplainReport:
     """Statically analyze a transform pipeline and emit ``FusionBreakWarning`` for unrecognized breaks."""
-    del input_shape  # reserved for M1.C/M2 cost & analyze=True extensions
     branches: list[BranchExplain] = []
     union_decode = False
     silence = not fusion_warnings_enabled(transform)
@@ -444,26 +476,11 @@ def emit_fusion_break_warnings(transform: Any, *, stacklevel: int = 3) -> tuple[
     return tuple(fresh)
 
 
-def _iter_nodes(node: Any):
-    yield node
-    if isinstance(node, Compose):
-        for sub in node.ops:
-            yield from _iter_nodes(sub)
-    elif isinstance(node, MultiView):
-        for br in node.branches:
-            yield from _iter_nodes(br)
-    elif isinstance(node, RandomApply):
-        yield from _iter_nodes(node.op)
-    elif isinstance(node, RandomChoice):
-        for sub in node.ops:
-            yield from _iter_nodes(sub)
-
-
 def check_fusion_breaks_once(node: Any) -> None:
     """Warn about fusion breaks on the first eager call of ``node`` (and mark its descendants as checked)."""
     if getattr(node, "_fusion_checked", False):
         return
-    for sub in _iter_nodes(node):
+    for sub in walk(node):
         try:
             object.__setattr__(sub, "_fusion_checked", True)
         except (AttributeError, TypeError):

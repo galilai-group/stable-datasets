@@ -7,7 +7,7 @@ PyTorch reference on identical drawn params:
 - ``video``: ``dense_clips`` and ``sparse_patches``
 - ``vol3d``: ``vol3d.chunk_crop_norm`` + ``FittedOp`` scalers
 - ``audio`` / ``ts1d`` primitives (+ ``ZScoreScaler`` / ``PercentileScaler`` ``inverse``) and ``text.tokens_window_mask``
-  against the M2.3 / M2.5 reference math (ported into ``_torch_ref_1d``)
+  against the real PyTorch ops (``apply_batch_tensor`` / ``reference=True``)
 
 plus ``NHWC`` / ``NCHW`` layouts, ``PlanLoader`` (codec-plan and storage mode), ``CompiledPipeline.apply_batch``,
 ``explain(analyze=True)``, ``jax.jit`` no-retrace sanity, and clean behavior when ``jax`` is absent.
@@ -34,36 +34,14 @@ from stable_datasets.fast import (
 )
 from stable_datasets.fast.jax import (
     convert_batch_to_jax_layout,
-    draw_views_jax,
     get_jax_trace_counts,
     jax_available,
-    jax_channel_mask,
-    jax_freq_mask,
     jax_gaussian_blur,
-    jax_gaussian_noise,
-    jax_instance_norm_1d,
-    jax_log_mel_spectrogram,
-    jax_nan_fill,
-    jax_pad_1d,
     jax_percentile_scaler,
     jax_percentile_scaler_inverse,
-    jax_polarity_invert,
-    jax_random_crop_1d,
-    jax_random_gain,
-    jax_random_scale,
-    jax_span_mask,
-    jax_time_mask,
-    jax_token_mask,
-    jax_token_window,
-    jax_tokens_window_mask,
-    jax_truncate_pad_1d,
-    jax_view_frames,
-    jax_view_patches,
     jax_vol3d_chunk_crop_norm,
     jax_zscore_scaler,
     jax_zscore_scaler_inverse,
-    match_audio_or_ts1d_ops,
-    match_text_ops,
     require_jax,
     reset_jax_trace_counts,
     resolve_backend_layout,
@@ -75,23 +53,39 @@ from stable_datasets.loading import EpochSampler, PlanLoader, Planner
 from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Mask, Value
 from stable_datasets.storage import RowStorage
 from stable_datasets.storage.rows import write_lance_cache
-from stable_datasets.tests.fast import _torch_ref_1d as ref1d
+from stable_datasets.tests.fast._modal_cases import MODAL_CASE_IDS, MODAL_CASES
 from stable_datasets.tests.fast.test_fast_equivalence import build_heterogeneous_jpeg_store
 from stable_datasets.tests.fast.test_site2_views import SITE2_CASES, _make_img_batch, _make_video_batch
 from stable_datasets.transforms import (
     CenterCrop,
+    ChannelMask,
     ColorJitter,
     Compose,
     Flip,
+    FreqMask,
     GaussianBlur,
+    GaussianNoise,
     Grayscale,
+    InstanceNorm1D,
+    LogMelSpectrogram,
     MultiView,
+    NanFill,
     Normalize,
+    Pad1D,
     PatchMask,
     PercentileScaler,
+    PolarityInvert,
     RandomCrop,
+    RandomCrop1D,
+    RandomGain,
     RandomResizedCrop,
+    RandomScale,
     Solarize,
+    SpanMask,
+    TimeMask,
+    TokenMask,
+    TokenWindow,
+    TruncatePad1D,
     ZScoreScaler,
     compile_pipeline,
 )
@@ -414,47 +408,6 @@ def test_standalone_fitted_ops_jax_apply_batch_and_inverse():
 # ===============================================================================================================
 # 3. Low-level pure kernels: video view_frames / view_patches, GaussianBlur, jit no-retrace
 # ===============================================================================================================
-def _torch_view_frames_reference(clip_btchw, boxes_yxyx, flips, sr, size):
-    from torchvision.ops import roi_align
-
-    b, t = clip_btchw.shape[:2]
-    rows = boxes_yxyx.shape[0]
-    outs = []
-    for r in range(rows):
-        frames = clip_btchw[r % b].float() / 255.0
-        y0, x0, y1, x1 = (float(v) for v in boxes_yxyx[r])
-        rois = torch.tensor([[k, x0, y0, x1, y1] for k in range(t)], dtype=torch.float32)
-        o = roi_align(frames, rois, (size, size), 1.0, sr, aligned=True)
-        if bool(flips[r]):
-            o = o.flip(-1)
-        outs.append(o)
-    return torch.stack(outs)
-
-
-@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
-def test_low_level_video_view_frames_and_patches_match_torch_reference(layout):
-    clip = _make_video_batch(2, 3, 80, 96, seed=5)  # (B, T, 3, H, W)
-    key = jax.random.PRNGKey(0)
-    p = draw_views_jax(key, 2, 80, 96, views=3, size=32, scale=(0.2, 0.8))
-    assert p["boxes"].shape == (6, 4) and p["flip"].shape == (6,) and p["jitter"] is None
-
-    out = jax_view_frames(jnp.asarray(clip.numpy()), p, layout=layout)
-    ref = _torch_view_frames_reference(clip, _np(p["boxes"]), _np(p["flip"]), p["sampling_ratio"], 32)
-    mean = torch.tensor([0.485, 0.456, 0.406]).view(1, 1, 3, 1, 1)
-    std = torch.tensor([0.229, 0.224, 0.225]).view(1, 1, 3, 1, 1)
-    want = _to_layout((ref - mean) / std, layout, "dense")
-    _assert_close(out, want, what="view_frames")
-
-    g = 32 // 16
-    idx = np.array([[0, 3, 2], [1, 1 + g, 3]] * 3, dtype=np.int32)  # (rows, S) spatial patch indices
-    toks = jax_view_patches(jnp.asarray(clip.numpy()), p, idx, pivot="view", layout=layout)
-    dense_nchw = _np(jax_view_frames(jnp.asarray(clip.numpy()), p, layout="NCHW"))
-    rows, t, c = dense_nchw.shape[:3]
-    patches = dense_nchw.reshape(rows, t, c, g, 16, g, 16).transpose(0, 1, 3, 5, 2, 4, 6).reshape(rows, t, g * g, -1)
-    want_tok = np.stack([patches[r][:, idx[r]] for r in range(rows)])
-    np.testing.assert_allclose(_np(toks), want_tok, atol=ATOL)
-
-
 def test_jax_gaussian_blur_matches_torch_separable_reference():
     x = torch.rand(3, 3, 40, 44)
     sig = np.array([0.3, 1.1, 1.9], dtype=np.float32)
@@ -574,7 +527,7 @@ def test_vol3d_fitted_scaler_trailing_op(layout):
 
 
 # ===============================================================================================================
-# 5. audio / ts1d primitives vs PyTorch reference math (+ FittedOp inverse)
+# 5. audio / ts1d / text lowerings vs the real PyTorch ops
 # ===============================================================================================================
 @pytest.fixture(scope="module")
 def wave():
@@ -582,110 +535,96 @@ def wave():
     return torch.randn(4, 800, generator=g)
 
 
-def test_pad_and_random_crop_1d(wave):
-    out = jax_pad_1d(jnp.asarray(wave.numpy()), length=1000, mode="constant", value=0.5, side="right", time_axis=1)
-    want = torch.nn.functional.pad(wave, (0, 200), value=0.5)
-    _assert_close(out, want, what="pad-right")
-    out_l = jax_pad_1d(jnp.asarray(wave.numpy()), pad=(3, 5), mode="constant", value=0.0, time_axis=1)
-    _assert_close(out_l, torch.nn.functional.pad(wave, (3, 5)), what="pad-explicit")
-    refl = jax_pad_1d(jnp.asarray(wave.numpy()), pad=(4, 6), mode="reflect", time_axis=1)
-    _assert_close(refl, torch.nn.functional.pad(wave[:, None], (4, 6), mode="reflect")[:, 0], what="pad-reflect")
-    edge = jax_pad_1d(jnp.asarray(wave.numpy()), pad=(4, 6), mode="edge", time_axis=1)
-    _assert_close(edge, torch.nn.functional.pad(wave[:, None], (4, 6), mode="replicate")[:, 0], what="pad-edge")
+@pytest.fixture(scope="module")
+def tokens():
+    g = torch.Generator().manual_seed(7)
+    toks = torch.randint(5, 1000, (6, 96), generator=g, dtype=torch.int64)
+    toks[:, 0] = 1
+    toks[2, 80:] = 0
+    return toks
 
-    starts = np.array([0, 100, 500, 300], dtype=np.int64)
-    crop = jax_random_crop_1d(jnp.asarray(wave.numpy()), starts, 256, time_axis=1)
-    want = torch.stack([wave[i, s : s + 256] for i, s in enumerate(starts)])
-    _assert_close(crop, want, what="crop")
 
-    short = wave[:, :100]
-    crop_s = jax_random_crop_1d(jnp.asarray(short.numpy()), np.zeros(4, dtype=np.int64), 160, time_axis=1)
-    _assert_close(crop_s, torch.nn.functional.pad(short, (0, 60)), what="crop-short-pad")
+def _jax_vs_real_op(op, x, *, atol=ATOL, seed=0):
+    """Lower the single ``op`` through the JAX runner and compare with the real op's ``apply_batch_tensor``."""
+    key = op.sources[0]
+    params = op.draw(np.random.default_rng(seed), op._batch_shapes(x, key=key))
+    want = op.apply_batch_tensor(x, params, key=key)
+    got = fast_jax_audio_or_ts1d({key: jnp.asarray(x.numpy())}, (op,), [params])
+    _assert_close(got[op.targets[0]], want, atol=atol, what=type(op).__name__)
+    return params
+
+
+def _with_nans(shape, seed=1, frac=0.3):
+    g = torch.Generator().manual_seed(seed)
+    x = torch.randn(*shape, generator=g)
+    x[torch.rand(x.shape, generator=g) < frac] = float("nan")
+    x[0, :3] = float("nan")
+    x[1] = float("nan")
+    return x
+
+
+@pytest.mark.parametrize(
+    "make_op,make_x",
+    [
+        (lambda: RandomCrop1D(256, time_axis=0, source="audio"), lambda w: w),
+        (lambda: RandomCrop1D(160, time_axis=0, source="audio"), lambda w: w[:, :100]),
+        (lambda: Pad1D(1000, mode="constant", value=0.5, side="right", time_axis=0, source="audio"), lambda w: w),
+        (lambda: Pad1D(pad=(3, 5), mode="constant", time_axis=0, source="audio"), lambda w: w),
+        (lambda: Pad1D(pad=(4, 6), mode="reflect", time_axis=0, source="audio"), lambda w: w),
+        (lambda: Pad1D(pad=(4, 6), mode="edge", time_axis=0, source="audio"), lambda w: w),
+        (lambda: InstanceNorm1D(time_axis=0, source="audio"), lambda w: w),
+        (lambda: RandomGain((-6.0, 6.0), p=1.0, source="audio"), lambda w: w),
+        (lambda: PolarityInvert(p=0.5, source="audio"), lambda w: w),
+        (lambda: GaussianNoise(std=(0.0, 0.5), p=1.0, source="audio"), lambda w: w),
+        (lambda: RandomScale((0.8, 1.2), p=1.0, per_channel=False, time_axis=0, source="audio"), lambda w: w),
+        (
+            lambda: RandomScale((0.8, 1.2), p=0.7, per_channel=True, time_axis=1, source="audio"),
+            lambda w: w.view(4, 2, 400),
+        ),
+    ],
+    ids=[
+        "crop",
+        "crop-short-pads",
+        "pad-right-length",
+        "pad-explicit",
+        "pad-reflect",
+        "pad-edge",
+        "instance-norm",
+        "gain",
+        "polarity",
+        "noise",
+        "scale",
+        "scale-per-channel",
+    ],
+)
+def test_1d_primitive_lowering_matches_real_op(wave, make_op, make_x):
+    _jax_vs_real_op(make_op(), make_x(wave))
+
+
+def test_instance_norm_with_channel_affine_matches_real_op(wave):
+    op = InstanceNorm1D(time_axis=1, channel_axis=0, weight=(2.0, 0.5), bias=(0.1, -0.3), source="audio")
+    _jax_vs_real_op(op, wave.view(4, 2, 400))
 
 
 @pytest.mark.parametrize("strategy", ["constant", "mean", "ffill", "bfill"])
-def test_nan_fill_all_strategies(strategy):
-    g = torch.Generator().manual_seed(1)
-    x = torch.randn(3, 4, 50, generator=g)  # (B, C, T)
-    x[torch.rand(x.shape, generator=g) < 0.3] = float("nan")
-    x[0, 0, :3] = float("nan")
-    x[1, 1, :] = float("nan")
-    out = _np(jax_nan_fill(jnp.asarray(x.numpy()), strategy=strategy, value=-1.0, time_axis=1))
-    assert not np.isnan(out).any()
-    if strategy == "constant":
-        want = torch.nan_to_num(x, nan=-1.0)
-    elif strategy == "mean":
-        valid = ~torch.isnan(x)
-        mean = torch.where(valid, x, torch.zeros_like(x)).sum(-1, keepdim=True) / valid.sum(-1, keepdim=True).clamp(
-            min=1
-        )
-        want = torch.where(valid, x, torch.where(valid.any(-1, keepdim=True), mean, torch.full_like(mean, -1.0)))
-    elif strategy == "ffill":
-        want = ref1d.ffill_last(x, -1.0)
-    else:
-        want = ref1d.ffill_last(x.flip(-1), -1.0).flip(-1)
-    _assert_close(out, want, what=strategy)
+def test_nan_fill_all_strategies_match_real_op(strategy):
+    x = _with_nans((3, 50))
+    op = NanFill(value=-1.0, strategy=strategy, time_axis=0, source="audio")
+    params = op.draw(np.random.default_rng(0), op._batch_shapes(x))
+    got = fast_jax_audio_or_ts1d({"audio": jnp.asarray(x.numpy())}, (op,), [params])["audio"]
+    assert not np.isnan(_np(got)).any()
+    _assert_close(got, op.apply_batch_tensor(x, params), what=strategy)
 
 
-def test_instance_norm_gain_polarity_scale_mask_primitives(wave):
-    x = jnp.asarray(wave.numpy())
-    _assert_close(jax_instance_norm_1d(x, time_axis=1), ref1d.instance_norm(wave, 1), what="instance-norm")
-
-    mc = wave.view(4, 2, 400)
-    out = jax_instance_norm_1d(
-        jnp.asarray(mc.numpy()), time_axis=1, channel_axis=0, weight=(2.0, 0.5), bias=(0.1, -0.3)
-    )
-    want = ref1d.instance_norm(mc, 2) * torch.tensor([2.0, 0.5]).view(1, 2, 1) + torch.tensor([0.1, -0.3]).view(
-        1, 2, 1
-    )
-    _assert_close(out, want, what="instance-norm-affine")
-
-    gain = np.array([0.5, 1.0, 2.0, 1.25], dtype=np.float32)
-    _assert_close(jax_random_gain(x, gain), wave * torch.from_numpy(gain)[:, None], what="gain")
-    inv = np.array([True, False, True, False])
-    _assert_close(
-        jax_polarity_invert(x, inv), torch.where(torch.from_numpy(inv)[:, None], -wave, wave), what="polarity"
-    )
-
-    seeds = np.array([5, 77, 123456, 2**30], dtype=np.int64)
-    std = np.array([0.1, 0.0, 0.5, 0.25], dtype=np.float32)
-    noise = ref1d.stateless_randn(tuple(wave.shape), seeds)
-    _assert_close(jax_gaussian_noise(x, std, seeds=seeds), wave + noise * torch.from_numpy(std)[:, None], what="noise")
-
-    factors = np.array([1.0, 0.8, 1.2, 0.9], dtype=np.float32)
-    _assert_close(
-        jax_random_scale(x, factor=factors, per_channel=False), wave * torch.from_numpy(factors)[:, None], what="scale"
-    )
-    apply = np.array([True, False, True, True])
-    u = ref1d.stateless_uniform((4, 2), seeds)
-    fac = (0.8 + u * 0.4).where(torch.from_numpy(apply)[:, None], torch.ones(4, 2))
-    out = jax_random_scale(
-        jnp.asarray(mc.numpy()),
-        apply_mask=apply,
-        seeds=seeds,
-        scale_range=(0.8, 1.2),
-        per_channel=True,
-        time_axis=1,
-        channel_axis=0,
-    )
-    _assert_close(out, mc * fac.view(4, 2, 1), what="per-channel-scale")
-
-
-def test_time_freq_channel_masks():
+def test_masks_match_real_ops():
     g = torch.Generator().manual_seed(3)
     spec = torch.randn(4, 20, 60, generator=g)
-    starts = np.array([[2, 30], [0, 10], [50, 5], [7, 7]], dtype=np.int64)
-    widths = np.array([[5, 3], [4, 4], [10, 2], [1, 1]], dtype=np.int64)
-    active = np.array([True, True, False, True])
-    out_t = jax_time_mask(jnp.asarray(spec.numpy()), starts, widths, active, mask_value=-9.0, time_axis=-1)
-    _assert_close(out_t, ref1d.band_mask(spec, starts, widths, active, -1, -9.0), what="time-mask")
-    out_f = jax_freq_mask(jnp.asarray(spec.numpy()), starts % 15, widths, active, mask_value=0.0, freq_axis=-2)
-    _assert_close(out_f, ref1d.band_mask(spec, starts % 15, widths, active, -2, 0.0), what="freq-mask")
-    sig = spec.permute(0, 2, 1)  # (B, T, C)
-    out_c = jax_channel_mask(
-        jnp.asarray(sig.numpy()), starts % 15, widths, active, mask_value=1.5, time_axis=0, channel_axis=1
+    _jax_vs_real_op(TimeMask(max_width=10, num_masks=2, p=1.0, mask_value=-9.0, source="mel"), spec)
+    _jax_vs_real_op(FreqMask(max_width=6, num_masks=2, p=0.8, source="mel"), spec)
+    sig = torch.randn(4, 60, 12, generator=g)
+    _jax_vs_real_op(
+        ChannelMask(max_channels=3, num_masks=2, channel_axis=-1, p=1.0, time_axis=0, source="series"), sig
     )
-    _assert_close(out_c, ref1d.band_mask(sig, starts % 15, widths, active, 2, 1.5), what="channel-mask")
 
 
 @pytest.mark.parametrize(
@@ -698,12 +637,14 @@ def test_time_freq_channel_masks():
     ],
     ids=["default", "small", "slaney", "nocenter-power1"],
 )
-def test_log_mel_spectrogram_matches_torch_stft_reference(wave, kwargs):
-    kw = {"sample_rate": 16000, "n_fft": 512, "n_mels": 80, **kwargs}
-    out = jax_log_mel_spectrogram(jnp.asarray(wave.numpy()), time_axis=1, **kw)
-    want = ref1d.log_mel(wave, **kw)
-    assert out.shape == want.shape
-    diff = np.abs(_np(out) - want.numpy())
+def test_log_mel_spectrogram_matches_real_op(wave, kwargs):
+    op = LogMelSpectrogram(
+        source="audio", target="mel", **{"sample_rate": 16000, "n_fft": 512, "n_mels": 80, **kwargs}
+    )
+    want = op.apply_batch_tensor(wave, {}, key="audio")
+    got = fast_jax_audio_or_ts1d({"audio": jnp.asarray(wave.numpy())}, (op,), [{}])["mel"]
+    assert got.shape == want.shape
+    diff = np.abs(_np(got) - want.numpy())
     assert diff.max() <= 5e-3 and np.median(diff) <= 1e-4, (diff.max(), np.median(diff))
 
 
@@ -735,74 +676,6 @@ def test_zscore_and_percentile_scalers_and_inverse_match_fitted_ops():
         )
 
 
-def _named_op(name, **attrs):
-    return type(name, (), attrs)()
-
-
-def test_audio_ts1d_duck_typed_matching_and_runner_pipeline(wave):
-    crop = _named_op(
-        "RandomCrop1D", sources=("audio",), targets=("audio",), length=256, time_axis=0, pad_mode="constant"
-    )
-    gain = _named_op("RandomGain", sources=("audio",), targets=("audio",))
-    noise = _named_op("GaussianNoise", sources=("audio",), targets=("audio",))
-    pol = _named_op("PolarityInvert", sources=("audio",), targets=("audio",))
-    ops = (crop, gain, noise, pol)
-    assert match_audio_or_ts1d_ops(ops) == ("audio", ("audio.raw_waveform",))
-    assert match_audio_or_ts1d_ops((_named_op("Tokenize"),)) is None
-
-    mel = _named_op(
-        "LogMelSpectrogram",
-        sources=("audio",),
-        targets=("mel",),
-        sample_rate=16000,
-        n_fft=256,
-        hop_length=64,
-        win_length=256,
-        n_mels=32,
-        f_min=0.0,
-        f_max=None,
-        power=2.0,
-        log_eps=1e-6,
-        center=True,
-        mel_scale="htk",
-        norm=None,
-        time_axis=0,
-    )
-    tmask = _named_op("TimeMask", sources=("mel",), targets=("mel",), mask_value=0.0, time_axis=-1)
-    fmask = _named_op("FreqMask", sources=("mel",), targets=("mel",), mask_value=0.0, freq_axis=-2)
-    mel_ops = (crop, mel, tmask, fmask)
-    assert match_audio_or_ts1d_ops(mel_ops) == ("audio", ("audio.waveform_to_mel",))
-
-    ts_ops = (
-        _named_op("NanFill", sources=("series",), targets=("series",), strategy="mean", value=0.0, time_axis=0),
-        _named_op(
-            "InstanceNorm1D", sources=("series",), targets=("series",), eps=1e-5, time_axis=0, channel_axis=None
-        ),
-    )
-    assert match_audio_or_ts1d_ops(ts_ops) == ("ts1d", ("ts1d.window_norm_aug",))
-
-    seeds = np.array([1, 2, 3, 4], dtype=np.int64)
-    params = [
-        {"start": np.array([0, 50, 100, 200], dtype=np.int64)},
-        {"gain": np.array([0.5, 1.0, 2.0, 1.5], dtype=np.float32)},
-        {"std": np.array([0.1, 0.2, 0.0, 0.3], dtype=np.float32), "seed": seeds},
-        {"invert": np.array([True, False, False, True])},
-    ]
-    out = fast_jax_audio_or_ts1d({"audio": jnp.asarray(wave.numpy())}, ops, params)
-    cropped = torch.stack([wave[i, s : s + 256] for i, s in enumerate(params[0]["start"])])
-    cropped = cropped * torch.from_numpy(params[1]["gain"])[:, None]
-    cropped = (
-        cropped + ref1d.stateless_randn(tuple(cropped.shape), seeds) * torch.from_numpy(params[2]["std"])[:, None]
-    )
-    cropped = torch.where(torch.from_numpy(params[3]["invert"])[:, None], -cropped, cropped)
-    _assert_close(out["audio"], cropped, what="audio-pipeline")
-
-    # FAST registry connects the duck-typed hook for audio / ts1d
-    sel = select_fast("view", "audio", ("audio.raw_waveform",), "jax")
-    assert sel.matched and sel.entry.fn is fast_jax_audio_or_ts1d
-    assert select_fast("view", "ts1d", ("ts1d.window_norm_aug",), "jax").matched
-
-
 def test_ts1d_fitted_scaler_runner_and_inverse():
     rng = np.random.default_rng(1)
     data = rng.normal(0.0, 1.0, size=(100, 3)).astype(np.float32)
@@ -810,210 +683,125 @@ def test_ts1d_fitted_scaler_runner_and_inverse():
     x = torch.from_numpy(data[:5].copy())
     out = fast_jax_audio_or_ts1d({"series": jnp.asarray(x.numpy())}, (z,), [{}])
     _assert_close(out["series"], z.apply_batch_tensor(x, {}), atol=2e-5)
-    back = jax_zscore_scaler_inverse(out["series"], z.mean_, z.scale_)
-    _assert_close(back, x, atol=1e-4)
+    _assert_close(jax_zscore_scaler_inverse(out["series"], z.mean_, z.scale_), x, atol=1e-4)
 
 
-# ===============================================================================================================
-# 6. text.tokens_window_mask
-# ===============================================================================================================
-@pytest.fixture(scope="module")
-def tokens():
-    g = torch.Generator().manual_seed(7)
-    toks = torch.randint(5, 1000, (6, 96), generator=g, dtype=torch.int64)
-    toks[:, 0] = 1
-    toks[2, 80:] = 0
-    return toks
-
-
-def test_token_window_and_truncate_pad(tokens):
-    starts = np.array([0, 5, 10, 20, 0, 15], dtype=np.int64)
-    out, attn = jax_token_window(jnp.asarray(tokens.numpy()), starts, 64, time_axis=-1, return_attention_mask=True)
-    want = torch.stack([tokens[i, s : s + 64] for i, s in enumerate(starts)])
-    _assert_close(out, want, what="token-window")
-    assert bool(np.all(_np(attn)))
+# ---------------------------------------------------------------------------------------------------------------
+# text: single ops against the real ops, whole pipelines through the registry
+# ---------------------------------------------------------------------------------------------------------------
+def test_token_window_and_truncate_pad_match_real_ops(tokens):
+    win = TokenWindow(64, attention_mask_target="attention_mask", source="tokens")
+    params = win.draw(np.random.default_rng(0), win._batch_shapes(tokens))
+    want = win.apply_batch_tensor(tokens, params, key="tokens")
+    out = fast_jax_text_tokens_window_mask({"tokens": jnp.asarray(tokens.numpy())}, (win,), [params])
+    _assert_close(out["tokens"], want, what="token-window")
+    assert bool(np.all(_np(out["attention_mask"])))
 
     short = tokens[:, :30]
     for pad_side in ("right", "left"):
-        out, attn = jax_truncate_pad_1d(
-            jnp.asarray(short.numpy()), 40, pad_side=pad_side, pad_value=-7, return_attention_mask=True
+        op = TruncatePad1D(
+            40, pad_side=pad_side, pad_value=-7, attention_mask_target="attention_mask", source="tokens"
         )
-        pad = (0, 10) if pad_side == "right" else (10, 0)
-        _assert_close(out, torch.nn.functional.pad(short, pad, value=-7), what=f"pad-{pad_side}")
-        assert int(_np(attn).sum(axis=1)[0]) == 30
+        params = op.draw(np.random.default_rng(0), op._batch_shapes(short))
+        out = fast_jax_text_tokens_window_mask({"tokens": jnp.asarray(short.numpy())}, (op,), [params])
+        _assert_close(out["tokens"], op.apply_batch_tensor(short, params, key="tokens"), what=f"pad-{pad_side}")
+        assert int(_np(out["attention_mask"]).sum(axis=1)[0]) == 30
 
     for side in ("right", "left"):
-        out = jax_truncate_pad_1d(jnp.asarray(tokens.numpy()), 50, truncate_side=side)
-        want = tokens[:, :50] if side == "right" else tokens[:, -50:]
-        _assert_close(out, want, what=f"truncate-{side}")
+        op = TruncatePad1D(50, truncate_side=side, source="tokens")
+        params = op.draw(np.random.default_rng(0), op._batch_shapes(tokens))
+        out = fast_jax_text_tokens_window_mask({"tokens": jnp.asarray(tokens.numpy())}, (op,), [params])
+        _assert_close(out["tokens"], op.apply_batch_tensor(tokens, params, key="tokens"), what=f"truncate-{side}")
+
+
+def _assert_text_mask_matches_real_op(op, params, tokens):
+    out = fast_jax_text_tokens_window_mask({"tokens": jnp.asarray(tokens.numpy())}, (op,), [params])
+    labels, selected = op.extra_outputs_batch(params, tokens)
+    _assert_close(out["tokens"], op.apply_batch_tensor(tokens, params, key="tokens"), what="masked")
+    _assert_close(out["labels"], labels, what="labels")
+    _assert_close(out["selected"], selected, what="selected")
 
 
 @pytest.mark.parametrize("replace_probs", [(0.8, 0.1, 0.1), (1.0, 0.0, 0.0), (0.5, 0.25, 0.25)])
-def test_token_mask_matches_reference_bit_for_bit(tokens, replace_probs):
-    seeds = np.array([11, 22, 33, 44, 55, 66], dtype=np.int64)
-    kw = {
-        "mask_ratio": 0.3,
-        "mask_token_id": 103,
-        "vocab_size": 1000,
-        "replace_probs": replace_probs,
-        "ignore_index": -100,
-        "special_ids": (0, 1),
-    }
-    masked, labels, sel = jax_token_mask(jnp.asarray(tokens.numpy()), seeds=seeds, **kw)
-    w_masked, w_labels, w_sel = ref1d.token_mask(tokens, seeds, **kw)
-    _assert_close(masked, w_masked, what="masked")
-    _assert_close(labels, w_labels, what="labels")
-    _assert_close(sel, w_sel, what="selected")
-    assert not _np(sel)[:, 0].any() and not _np(sel)[2, 80:].any()  # specials never selected
+def test_token_mask_matches_real_op_bit_for_bit(tokens, replace_probs):
+    op = TokenMask(
+        mask_token_id=103,
+        mask_ratio=0.3,
+        vocab_size=1000,
+        replace_probs=replace_probs,
+        pad_token_id=0,
+        special_token_ids=(1,),
+        labels_target="labels",
+        mask_target="selected",
+        source="tokens",
+    )
+    params = op.draw(np.random.default_rng(0), op._batch_shapes(tokens))
+    _assert_text_mask_matches_real_op(op, params, tokens)
+    sel = _np(fast_jax_text_tokens_window_mask({"tokens": jnp.asarray(tokens.numpy())}, (op,), [params])["selected"])
+    assert not sel[:, 0].any() and not sel[2, 80:].any()  # special / pad ids are never selected
 
 
 @pytest.mark.parametrize("mean_span,max_span", [(3.0, None), (5.0, 8), (1.5, 4)])
 @pytest.mark.parametrize("replace_probs", [(1.0, 0.0, 0.0), (0.8, 0.1, 0.1)])
-def test_span_mask_matches_reference_bit_for_bit(tokens, mean_span, max_span, replace_probs):
-    seeds = np.array([1, 2, 3, 4, 5, 6], dtype=np.int64)
-    p_start, q_geom = ref1d.solve_span_params(0.2, mean_span, max_span)
-    from stable_datasets.fast.jax import solve_span_params
-
-    assert solve_span_params(0.2, mean_span, max_span) == pytest.approx((p_start, q_geom))
-    masked, labels, sel = jax_span_mask(
-        jnp.asarray(tokens.numpy()),
-        seeds=seeds,
+def test_span_mask_matches_real_op_bit_for_bit(tokens, mean_span, max_span, replace_probs):
+    op = SpanMask(
+        mask_token_id=103,
         mask_ratio=0.2,
         mean_span_length=mean_span,
         max_span_length=max_span,
-        mask_token_id=103,
         vocab_size=1000,
         replace_probs=replace_probs,
-        special_ids=(0, 1),
-    )
-    w_masked, w_labels, w_sel = ref1d.span_mask(
-        tokens,
-        seeds,
-        p_start=p_start,
-        q_geom=q_geom,
-        max_span_length=max_span,
-        mask_token_id=103,
-        vocab_size=1000,
-        replace_probs=replace_probs,
-        ignore_index=-100,
-        special_ids=(0, 1),
-    )
-    _assert_close(masked, w_masked, what="span-masked")
-    _assert_close(labels, w_labels, what="span-labels")
-    _assert_close(sel, w_sel, what="span-selected")
-    assert _np(sel).any()
-
-
-@pytest.mark.parametrize("mode", ["mlm", "span"])
-def test_tokens_window_mask_fused(tokens, mode):
-    seeds = np.arange(6, dtype=np.int64) + 100
-    starts = np.array([0, 3, 6, 9, 12, 15], dtype=np.int64)
-    out = jax_tokens_window_mask(
-        jnp.asarray(tokens.numpy()),
-        length=64,
-        starts=starts,
-        mask_mode=mode,
-        mask_ratio=0.25,
-        vocab_size=1000,
-        replace_probs=(0.8, 0.1, 0.1) if mode == "mlm" else (1.0, 0.0, 0.0),
-        special_ids=(0,),
-        seeds=seeds,
-    )
-    win = torch.stack([tokens[i, s : s + 64] for i, s in enumerate(starts)])
-    if mode == "mlm":
-        w_tok, w_lab, w_sel = ref1d.token_mask(
-            win,
-            seeds,
-            mask_ratio=0.25,
-            mask_token_id=103,
-            vocab_size=1000,
-            replace_probs=(0.8, 0.1, 0.1),
-            ignore_index=-100,
-            special_ids=(0,),
-        )
-    else:
-        ps, qg = ref1d.solve_span_params(0.25, 3.0, None)
-        w_tok, w_lab, w_sel = ref1d.span_mask(
-            win,
-            seeds,
-            p_start=ps,
-            q_geom=qg,
-            max_span_length=None,
-            mask_token_id=103,
-            vocab_size=1000,
-            replace_probs=(1.0, 0.0, 0.0),
-            ignore_index=-100,
-            special_ids=(0,),
-        )
-    _assert_close(out["tokens"], w_tok)
-    _assert_close(out["labels"], w_lab)
-    _assert_close(out["mask"], w_sel)
-    assert _np(out["attention_mask"]).shape == (6, 64)
-
-    again = jax_tokens_window_mask(
-        jnp.asarray(tokens.numpy()),
-        length=64,
-        starts=starts,
-        mask_mode=mode,
-        mask_ratio=0.25,
-        vocab_size=1000,
-        special_ids=(0,),
-        seeds=seeds,
-        replace_probs=(0.8, 0.1, 0.1) if mode == "mlm" else (1.0, 0.0, 0.0),
-    )
-    np.testing.assert_array_equal(_np(out["tokens"]), _np(again["tokens"]))
-
-
-def test_text_duck_typed_runner_and_registry_hook(tokens):
-    win = _named_op(
-        "TruncatePad1D",
-        sources=("tokens",),
-        targets=("input_ids",),
-        length=48,
-        time_axis=-1,
-        truncate_side="right",
-        pad_side="right",
-        pad_value=0,
-        attention_mask_target="attention_mask",
-    )
-    mask = _named_op(
-        "TokenMask",
-        sources=("input_ids",),
-        targets=("input_ids",),
-        mask_ratio=0.2,
-        mask_token_id=103,
-        vocab_size=1000,
-        _replace_probs=(0.8, 0.1, 0.1),
-        ignore_index=-100,
-        _special_ids=(0,),
+        pad_token_id=0,
+        special_token_ids=(1,),
         labels_target="labels",
-        mask_target="mlm_mask",
+        mask_target="selected",
+        source="tokens",
     )
-    assert match_text_ops((win, mask)) == ("text", ("text.tokens_window_mask",))
-    assert match_text_ops((win, _named_op("Resize"))) is None
-    seeds = np.arange(6, dtype=np.int64) + 9
-    out = fast_jax_text_tokens_window_mask(
-        {"tokens": jnp.asarray(tokens.numpy())},
-        (win, mask),
-        [{"valid_len": np.full(6, 48, dtype=np.int64)}, {"seed": seeds}],
-    )
-    w_tok, w_lab, w_sel = ref1d.token_mask(
-        tokens[:, :48],
-        seeds,
-        mask_ratio=0.2,
-        mask_token_id=103,
-        vocab_size=1000,
-        replace_probs=(0.8, 0.1, 0.1),
-        ignore_index=-100,
-        special_ids=(0,),
-    )
-    _assert_close(out["input_ids"], w_tok)
-    _assert_close(out["labels"], w_lab)
-    _assert_close(out["mlm_mask"], w_sel)
-    assert _np(out["attention_mask"]).all()
+    params = op.draw(np.random.default_rng(1), op._batch_shapes(tokens))
+    _assert_text_mask_matches_real_op(op, params, tokens)
+    assert _np(
+        fast_jax_text_tokens_window_mask({"tokens": jnp.asarray(tokens.numpy())}, (op,), [params])["selected"]
+    ).any()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# whole pipelines: CompiledPipeline.apply_batch(backend="jax") vs reference=True (torch)
+# ---------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
+@pytest.mark.parametrize("name,codec,sig,build", MODAL_CASES, ids=MODAL_CASE_IDS)
+def test_modal_pipelines_jax_match_torch_reference(name, codec, sig, build, layout):
+    pipe, batch, shapes = build()
+    top_sel, _, plan = select_view_fast(pipe, device="jax")
+    assert top_sel.matched and top_sel.signature == sig and top_sel.name.endswith(".jax"), top_sel.summary()
+    assert plan.matched_all
+
+    compiled = compile_pipeline(pipe, input_keys=list(batch), warn_fusion_breaks=False)
+    params = compiled.draw(np.random.default_rng(321), shapes)
+    ref = compiled.apply_batch(batch, params, reference=True)
+
+    atol = 5e-3 if codec == "audio" and sig == ("audio.waveform_to_mel",) else ATOL
+    for reference_flag in (False, True):
+        out = compiled.apply_batch(batch, params, reference=reference_flag, backend="jax", layout=layout)
+        for k, want in ref.items():
+            if k == "_params":
+                continue
+            assert _is_jax(out[k]), f"{k} is {type(out[k])}"
+            _assert_close(out[k], want, atol=atol, what=f"{name}/{layout}/ref={reference_flag}/{k}")
+
+
+def test_registered_jax_entries_for_modal_pipelines_are_the_real_lowerings():
+    assert select_fast("view", "audio", ("audio.raw_waveform",), "jax").entry.fn is fast_jax_audio_or_ts1d
+    assert select_fast("view", "ts1d", ("ts1d.window_norm_aug",), "jax").entry.fn is fast_jax_audio_or_ts1d
     assert (
         select_fast("view", "text", ("text.tokens_window_mask",), "jax").entry.fn is fast_jax_text_tokens_window_mask
     )
+
+
+def test_modal_cases_cover_every_registered_modal_jax_entry():
+    registered = {
+        (e.codec, e.signature) for e in list_fast(stage="view", device="jax") if e.codec in ("audio", "ts1d", "text")
+    }
+    assert registered == {(c[1], c[2]) for c in MODAL_CASES}
 
 
 # ===============================================================================================================
@@ -1259,13 +1047,6 @@ def test_ds_loader_backend_jax_without_transform_and_workers_invariance(image_ma
     for a, b in zip(w0, w2):
         assert _is_jax(b["image"])
         _assert_close(a["image"], b["image"], atol=1e-5, what="workers")
-
-
-def test_ds_loader_has_no_optimize_or_disable_flags_with_backend(image_mask_ds):
-    with pytest.raises(TypeError):
-        image_mask_ds.loader(2, backend="jax", optimize=False)
-    with pytest.raises(TypeError):
-        image_mask_ds.loader(2, backend="jax", disable=["fusion"])
 
 
 # ===============================================================================================================

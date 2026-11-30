@@ -1,0 +1,306 @@
+"""Stochastic combinators: ``RandomApply`` (probabilistic gate) and ``RandomChoice`` (one-of-N)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import numpy as np
+
+from ._paths import get_path, has_path, set_path
+from .compose import Compose
+from .node import Combinator, Node, coerce_op, select_batch_rows, stack_batch_outputs
+from .ops import Op
+from .regions import Regions
+
+
+def _branch_draw_args(op: Node, shapes: Any, in_s: np.ndarray) -> tuple[Any, np.ndarray]:
+    """``(draw_arg, op_in)`` for one branch: combinators see the whole shape map, leaf ops their own source's shape."""
+    if not isinstance(shapes, Mapping):
+        return in_s, in_s
+    op_in = np.atleast_2d(np.asarray(shapes.get(op.sources[0], in_s), dtype=np.int64))
+    return (shapes if isinstance(op, Combinator) else op_in), op_in
+
+
+def _leading_in_shape(node: Node, shapes: Any) -> np.ndarray:
+    if isinstance(shapes, Mapping):
+        ref = next(iter(shapes.values()))
+        return np.atleast_2d(np.asarray(shapes.get(node.sources[0], ref), dtype=np.int64))
+    return np.atleast_2d(np.asarray(shapes, dtype=np.int64))
+
+
+def _apply_inner(op: Node, x: Any, p: Any, i: int, origin: Any) -> Any:
+    if isinstance(x, Mapping):
+        if isinstance(op, Op):
+            return op.apply_sample(x, p, i, origin=origin, record_params=False)
+        return op.apply(x, p, i, origin=origin, record_params=False)
+    return op.apply(x, p, i, origin=origin)
+
+
+class RandomApply(Combinator):
+    """Apply ``op`` (or a sequence of ops) with probability ``p`` per sample."""
+
+    def __init__(self, op: Any, p: float = 0.5, *, record_params: bool = False):
+        if isinstance(op, (list, tuple)):
+            op = Compose(op)
+        self.op = coerce_op(op)
+        if not (0.0 <= p <= 1.0):
+            raise ValueError(f"p must be in [0, 1], got {p}")
+        self.p = float(p)
+        self.record_params = bool(record_params)
+
+    def __repr__(self) -> str:
+        return f"RandomApply({self.op!r}, p={self.p})"
+
+    def children(self) -> tuple[Node, ...]:
+        return (self.op,)
+
+    def _head_op(self) -> Op | None:
+        return self.op if isinstance(self.op, Op) else None
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        return self.op.sources
+
+    @property
+    def targets(self) -> tuple[str, ...]:
+        return self.op.targets
+
+    @property
+    def extra_targets(self) -> tuple[str, ...]:
+        return getattr(self.op, "extra_targets", ())
+
+    def signature(self) -> tuple:
+        return ("RandomApply", self.p, self.op.signature())
+
+    def draw(self, rng: np.random.Generator, shapes: Any) -> dict[str, Any]:
+        in_s = _leading_in_shape(self, shapes)
+        draw_arg = shapes if isinstance(shapes, Mapping) and isinstance(self.op, Combinator) else in_s
+        apply_mask = rng.random(len(in_s)) < self.p
+        inner = self.op.draw(rng, draw_arg)
+        if isinstance(inner, dict) and "_in" not in inner:
+            inner["_in"] = in_s
+        return {"apply": apply_mask, "inner": inner, "_in": in_s}
+
+    def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
+        inner_s = np.asarray(self.op.out_shape(params["inner"], shapes), dtype=np.int64)
+        return np.where(params["apply"][:, None], inner_s, shapes).astype(np.int64)
+
+    def _note_out_shapes(self, params: dict[str, Any], cur_map: dict[str, np.ndarray], default_shape: np.ndarray):
+        in_s = cur_map.get(self.sources[0], default_shape)
+        out_s = np.asarray(self.out_shape(params, in_s), dtype=np.int64)
+        for tgt in self.targets:
+            cur_map[tgt] = out_s
+
+    def regions(
+        self,
+        params: dict[str, Any],
+        downstream: Regions | None = None,
+        shapes: np.ndarray | None = None,
+        *,
+        source: str | None = None,
+    ) -> Regions:
+        in_s = params["_in"] if shapes is None else shapes
+        ds = Regions.full(self.out_shape(params, in_s)) if downstream is None else downstream
+        applied_reg = self.op.regions(params["inner"], ds, in_s)
+        skipped_reg = ds.clip(in_s)
+        return Regions.select(params["apply"], applied_reg, skipped_reg)
+
+    def out_origin(
+        self, params: dict[str, Any], i: int, origin: np.ndarray | None, in_spatial: tuple[int, ...]
+    ) -> np.ndarray | None:
+        if origin is None or not params["apply"][i]:
+            return origin
+        return self.op.out_origin(params["inner"], i, origin, in_spatial)
+
+    def sample_params(self, params: dict[str, Any], i: int) -> dict[str, Any]:
+        applied = bool(params["apply"][i])
+        return {
+            "op": "RandomApply",
+            "apply": applied,
+            "inner": self.op.sample_params(params["inner"], i) if applied else None,
+        }
+
+    def apply(
+        self,
+        x: Any,
+        params: dict[str, Any],
+        i: int,
+        origin=None,
+        *,
+        record_params: bool | None = None,
+    ) -> Any:
+        rec = self.record_params if record_params is None else bool(record_params)
+        applied = bool(params["apply"][i])
+        if not isinstance(x, Mapping):
+            return _apply_inner(self.op, x, params["inner"], i, origin) if applied else x
+        out = _apply_inner(self.op, x, params["inner"], i, origin) if applied else dict(x)
+        if rec:
+            out["_params"] = self.sample_params(params, i)
+        return out
+
+    def _apply_batch_dict(self, xs: Mapping[str, Any], params: dict[str, Any], n: int, rec: bool) -> dict[str, Any]:
+        mask = params["apply"]
+        if not np.any(mask):
+            out = dict(xs)
+        else:
+            cand = self.op.apply_batch(xs, params["inner"], record_params=False)
+            if np.all(mask):
+                out = cand
+            else:
+                out = dict(xs)
+                for tgt in (*self.targets, *self.extra_targets):
+                    new_v = get_path(cand, tgt)
+                    old_v = get_path(xs, tgt) if has_path(xs, tgt) else None
+                    out = set_path(out, tgt, new_v if old_v is None else select_batch_rows(mask, new_v, old_v, n))
+        if rec:
+            out["_params"] = [self.sample_params(params, i) for i in range(n)]
+        return out
+
+
+class RandomChoice(Combinator):
+    """Choose one transform from ``ops`` per sample according to optional weights ``p``."""
+
+    def __init__(self, ops: Sequence[Any], p: Sequence[float] | None = None, *, record_params: bool = False):
+        if not ops:
+            raise ValueError("RandomChoice requires at least one op")
+        self.ops: tuple[Any, ...] = tuple(coerce_op(op) for op in ops)
+        if p is None:
+            self.probs: tuple[float, ...] = tuple(1.0 / len(self.ops) for _ in self.ops)
+        else:
+            probs = np.asarray(p, dtype=np.float64)
+            if len(probs) != len(self.ops) or np.any(probs < 0) or probs.sum() <= 0:
+                raise ValueError(f"Invalid probabilities {p!r} for {len(self.ops)} choices")
+            probs = probs / probs.sum()
+            self.probs = tuple(float(v) for v in probs)
+        self.record_params = bool(record_params)
+
+    def __repr__(self) -> str:
+        return f"RandomChoice({list(self.ops)!r}, p={list(self.probs)!r})"
+
+    def children(self) -> tuple[Node, ...]:
+        return self.ops
+
+    def _head_op(self) -> Op | None:
+        return self.ops[0] if isinstance(self.ops[0], Op) else None
+
+    def _union(self, attr: str) -> tuple[str, ...]:
+        out: dict[str, None] = {}
+        for op in self.ops:
+            out.update(dict.fromkeys(getattr(op, attr, ())))
+        return tuple(out)
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        return self._union("sources")
+
+    @property
+    def targets(self) -> tuple[str, ...]:
+        return self._union("targets")
+
+    @property
+    def extra_targets(self) -> tuple[str, ...]:
+        return self._union("extra_targets")
+
+    def signature(self) -> tuple:
+        return ("RandomChoice", self.probs, tuple(op.signature() for op in self.ops))
+
+    def _region_step(self, source: str | None) -> bool | None:
+        if all(getattr(sub, "crops", False) for sub in self.ops):
+            return True
+        return super()._region_step(source)
+
+    def draw(self, rng: np.random.Generator, shapes: Any) -> dict[str, Any]:
+        in_s = _leading_in_shape(self, shapes)
+        choice = rng.choice(len(self.ops), size=len(in_s), p=self.probs).astype(np.int64)
+        inner = []
+        for op in self.ops:
+            draw_arg, op_in = _branch_draw_args(op, shapes, in_s)
+            p_k = op.draw(rng, draw_arg)
+            if isinstance(p_k, dict) and "_in" not in p_k:
+                p_k["_in"] = op_in
+            inner.append(p_k)
+        return {"choice": choice, "inner": inner, "_in": in_s}
+
+    def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
+        choice = params["choice"]
+        out = np.empty_like(shapes, dtype=np.int64)
+        for k, (op, p_k) in enumerate(zip(self.ops, params["inner"])):
+            sel = choice == k
+            if np.any(sel):
+                out[sel] = np.asarray(op.out_shape(p_k, shapes), dtype=np.int64)[sel]
+        return out
+
+    def _note_out_shapes(self, params: dict[str, Any], cur_map: dict[str, np.ndarray], default_shape: np.ndarray):
+        in_s = cur_map.get(self.sources[0], default_shape)
+        out_s = np.asarray(self.out_shape(params, in_s), dtype=np.int64)
+        for tgt in self.targets:
+            cur_map[tgt] = out_s
+
+    def regions(
+        self,
+        params: dict[str, Any],
+        downstream: Regions | None = None,
+        shapes: np.ndarray | None = None,
+        *,
+        source: str | None = None,
+    ) -> Regions:
+        in_s = params["_in"] if shapes is None else shapes
+        ds = Regions.full(self.out_shape(params, in_s)) if downstream is None else downstream
+        branch_regs = [op.regions(p_k, ds, in_s) for op, p_k in zip(self.ops, params["inner"])]
+        return Regions.choose(params["choice"], branch_regs)
+
+    def out_origin(
+        self, params: dict[str, Any], i: int, origin: np.ndarray | None, in_spatial: tuple[int, ...]
+    ) -> np.ndarray | None:
+        if origin is None:
+            return None
+        k = int(params["choice"][i])
+        return self.ops[k].out_origin(params["inner"][k], i, origin, in_spatial)
+
+    def sample_params(self, params: dict[str, Any], i: int) -> dict[str, Any]:
+        k = int(params["choice"][i])
+        return {"op": "RandomChoice", "choice": k, "inner": self.ops[k].sample_params(params["inner"][k], i)}
+
+    def apply(
+        self,
+        x: Any,
+        params: dict[str, Any],
+        i: int,
+        origin=None,
+        *,
+        record_params: bool | None = None,
+    ) -> Any:
+        rec = self.record_params if record_params is None else bool(record_params)
+        k = int(params["choice"][i])
+        out = _apply_inner(self.ops[k], x, params["inner"][k], i, origin)
+        if rec and isinstance(x, Mapping):
+            out["_params"] = self.sample_params(params, i)
+        return out
+
+    def _apply_batch_dict(self, xs: Mapping[str, Any], params: dict[str, Any], n: int, rec: bool) -> dict[str, Any]:
+        import torch
+
+        choice = params["choice"]
+        out = dict(xs)
+        cands = [op.apply_batch(xs, p_k, record_params=False) for op, p_k in zip(self.ops, params["inner"])]
+        for tgt in (*self.targets, *self.extra_targets):
+            vals = [get_path(c, tgt) if has_path(c, tgt) else None for c in cands]
+            first = next((v for v in vals if v is not None), None)
+            if isinstance(first, torch.Tensor) and all(
+                isinstance(v, torch.Tensor) and v.shape == first.shape for v in vals
+            ):
+                res = first.clone()
+                for k, v in enumerate(vals):
+                    sel = choice == k
+                    if np.any(sel):
+                        m_t = torch.as_tensor(sel, device=res.device, dtype=torch.bool).view(
+                            n, *([1] * (res.ndim - 1))
+                        )
+                        res = torch.where(m_t, v.to(dtype=res.dtype), res)
+                out = set_path(out, tgt, res)
+            else:
+                out = set_path(out, tgt, stack_batch_outputs([vals[int(choice[i])][i] for i in range(n)]))
+        if rec:
+            out["_params"] = [self.sample_params(params, i) for i in range(n)]
+        return out

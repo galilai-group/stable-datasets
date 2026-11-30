@@ -1,11 +1,14 @@
 """Composable, dict-in/dict-out transforms that draw random parameters before disk decode.
 
-Built from 7 small primitives:
+Built from small primitives:
 
 - ``Op`` (``draw``, ``regions``, ``apply``), ``Regions`` (multi-box CSR N-D boxes),
-- ``Compose`` (aliased as ``Chain``), ``MultiView``, ``RandomApply``, ``RandomChoice``,
+- ``Compose``, ``MultiView``, ``RandomApply``, ``RandomChoice`` (all share the ``Node`` base: ``children()`` / ``walk()``),
 - ``PatchMask`` (sparse patch decoding via ``token_footprints``), ``FittedOp`` (``ZScoreScaler``,
   ``PercentileScaler``).
+
+Modalities: 2D images, video, 3D volumes, audio (``audio``), 1D time series (``timeseries``) and text / pre-tokenized
+token streams (``text``).
 
 Plain callables work directly in pipelines. Recognized external ops (``torchvision.transforms[.v2]``,
 ``torchaudio.transforms``) are lowered into native fusable ops by a zero-import translator registry
@@ -17,8 +20,9 @@ Keys compile once at loader setup into integer slots via ``compile_pipeline()`` 
 zero Python dict lookups. Static ``explain()`` reports decode pushdown, fusion sites, and fusion breaks.
 """
 
-from .combinators import Chain, Compose, MultiView, RandomApply, RandomChoice
+from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
 from .compiler import CompiledPipeline, compile_pipeline
+from .compose import Compose
 from .explain import (
     BranchExplain,
     CompileFallbackWarning,
@@ -28,9 +32,9 @@ from .explain import (
     OpExplain,
     explain,
 )
+from .multiview import MultiView
+from .node import Node, walk
 from .ops import (
-    MEAN,
-    STD,
     CenterCrop,
     ColorJitter,
     FittedOp,
@@ -47,7 +51,11 @@ from .ops import (
     Solarize,
     ZScoreScaler,
 )
+from .ops.photometric import MEAN, STD
+from .random import RandomApply, RandomChoice
 from .regions import Regions, cover_regions, token_footprints
+from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, TruncatePad1D, causal_doc_mask
+from .timeseries import ChannelMask, GaussianNoise, InstanceNorm1D, NanFill, Pad1D, RandomCrop1D, RandomScale
 from .translate import decline, register_translator, unregister_translator
 
 
@@ -56,7 +64,7 @@ __all__ = [
     "STD",
     "BranchExplain",
     "CenterCrop",
-    "Chain",
+    "ChannelMask",
     "ColorJitter",
     "CompileFallbackWarning",
     "CompiledPipeline",
@@ -64,24 +72,43 @@ __all__ = [
     "ExplainReport",
     "FittedOp",
     "Flip",
+    "FreqMask",
     "FusionBreak",
     "FusionBreakWarning",
     "GaussianBlur",
+    "GaussianNoise",
     "Grayscale",
+    "InstanceNorm1D",
+    "LogMelSpectrogram",
     "MultiView",
+    "NanFill",
+    "Node",
     "Normalize",
     "Op",
     "OpExplain",
+    "PackSequences",
+    "Pad1D",
     "PatchMask",
     "PercentileScaler",
+    "PolarityInvert",
     "RandomApply",
     "RandomChoice",
     "RandomCrop",
+    "RandomCrop1D",
+    "RandomGain",
     "RandomResizedCrop",
+    "RandomScale",
     "Regions",
     "Resize",
     "Solarize",
+    "SpanMask",
+    "TimeMask",
+    "TokenMask",
+    "TokenWindow",
+    "Tokenize",
+    "TruncatePad1D",
     "ZScoreScaler",
+    "causal_doc_mask",
     "compile_pipeline",
     "cover_regions",
     "decline",
@@ -89,4 +116,5 @@ __all__ = [
     "register_translator",
     "token_footprints",
     "unregister_translator",
+    "walk",
 ]

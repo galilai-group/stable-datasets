@@ -1,0 +1,293 @@
+"""``Node``: the common base of ops and combinators, plus the single tree-walk primitive ``walk()``.
+
+Every transform in a pipeline is a ``Node``: a leaf ``Op`` (no children) or a combinator (``Compose``,
+``MultiView``, ``RandomApply``, ``RandomChoice``) whose ``children()`` are the nodes it contains. ``walk(node)`` visits a
+tree depth-first, so analyzers, compilers and loaders never hand-roll ``isinstance`` ladders over combinator types.
+``Combinator`` additionally holds the ``__call__`` / ``apply_batch`` / ``compile`` / ``explain`` entry points the four
+combinators share; each subclass only supplies ``draw``, ``apply`` and its vectorized batch kernels.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
+
+import numpy as np
+
+from ._paths import get_path, has_path, spatial_shape_of
+
+
+class Node:
+    """A transform tree node: an ``Op`` leaf or a combinator with ``children()``."""
+
+    record_params: bool = False
+    fans_out: bool = False
+
+    def children(self) -> tuple[Node, ...]:
+        """Direct child nodes (empty for a leaf ``Op``)."""
+        return ()
+
+    def keeps_origin(self) -> bool:
+        """True if every path through this node leaves a crop origin valid (it preserves origins or is pointwise)."""
+        kids = self.children()
+        if kids:
+            return all(k.keeps_origin() for k in kids)
+        return bool(getattr(self, "preserves_origin", False) or getattr(self, "pointwise", False))
+
+    def _region_step(self, source: str | None) -> bool | None:
+        """One step of ``Compose.can_accept_region``: ``True``/``False`` decides it, ``None`` keeps scanning."""
+        if getattr(self, "crops", False):
+            return True
+        if self.keeps_origin():
+            return None
+        return False
+
+    def sample_params(self, params: Any, i: int) -> Any:
+        """Sample ``i``'s drawn parameters as a plain (JSON-friendly) tree for ``_params`` recording."""
+        raise NotImplementedError
+
+    def compile(
+        self,
+        *,
+        input_keys: Sequence[str] | None = None,
+        record_params: bool | None = None,
+        warn_fusion_breaks: bool = True,
+    ):
+        """Compile this node into an integer-slot pipeline (zero dict lookups in the hot loop)."""
+        from .compiler import compile_pipeline
+
+        rec = self.record_params if record_params is None else bool(record_params)
+        return compile_pipeline(self, input_keys=input_keys, record_params=rec, warn_fusion_breaks=warn_fusion_breaks)
+
+    def explain(self, *, emit_warnings: bool = True):
+        """Static explanation of decode pushdown, fusion sites, and any fusion breaks."""
+        from .explain import explain
+
+        return explain(self, emit_warnings=emit_warnings)
+
+
+def walk(node: Node) -> Iterator[Node]:
+    """Yield ``node`` and every descendant, depth-first (pre-order)."""
+    yield node
+    for child in node.children():
+        yield from walk(child)
+
+
+def node_of(transform: Any) -> Any:
+    """Return the ``Node`` behind ``transform`` (a ``CompiledPipeline`` unwraps to the node it compiled); anything
+    else (e.g. a plain callable) is returned unchanged."""
+    return transform if isinstance(transform, Node) else getattr(transform, "transform", transform)
+
+
+def coerce_op(op: Any) -> Node:
+    """Turn ``op`` into a native node: external callables are lowered by the translator registry when recognized
+    (zero fusion break); any other callable runs as-is inside an ``_UnmarkedCallable``."""
+    if isinstance(op, Node):
+        return op
+    if callable(op):
+        from .ops import _UnmarkedCallable
+        from .translate import translate_callable
+
+        res = translate_callable(op)
+        if res.node is None:
+            return _UnmarkedCallable(op, external=res.origin if res.matched else None, untranslated_reason=res.reason)
+        node = res.node
+        if not isinstance(node, Node):
+            node = _UnmarkedCallable(node)
+        object.__setattr__(node, "translated_from", res.origin)
+        return node
+    raise TypeError(f"Expected an Op, combinator, or callable, got {type(op).__name__}")
+
+
+def enable_compile_custom_ops(node: Node) -> None:
+    """Opt every plain-callable wrapper inside ``node`` into ``torch.compile`` / ``jax.jit``."""
+    from .ops import _UnmarkedCallable
+
+    for sub in walk(node):
+        if isinstance(sub, _UnmarkedCallable):
+            sub.compile_custom_ops = True
+
+
+def first_ops_by_key(transform: Any, value: Mapping[str, Any]) -> dict[str, Any]:
+    """Map every external source key present in ``value`` to the ``Op`` whose shape helpers describe it
+    (a ``FittedOp`` yields to any other op reading the same key)."""
+    from .ops import FittedOp, Op
+
+    op_by_key: dict[str, Op] = {}
+    for node in walk(transform):
+        if isinstance(node, Op):
+            for src in node.sources:
+                if has_path(value, src):
+                    prev = op_by_key.get(src)
+                    if prev is None or (isinstance(prev, FittedOp) and not isinstance(node, FittedOp)):
+                        op_by_key[src] = node
+    return op_by_key
+
+
+def shapes_from_sample(transform: Any, sample: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    """Infer ``(1, ndim)`` spatial/temporal shapes for every external source key read by ``transform``."""
+    return {k: op._sample_shape(get_path(sample, k), key=k) for k, op in first_ops_by_key(transform, sample).items()}
+
+
+def shapes_from_batch(transform: Any, batch: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    """Infer ``(B, ndim)`` spatial/temporal shapes for every external source key in a batched tensor dict."""
+    return {k: op._batch_shapes(get_path(batch, k), key=k) for k, op in first_ops_by_key(transform, batch).items()}
+
+
+def batch_size_of(batch: Mapping[str, Any]) -> int:
+    for v in batch.values():
+        if isinstance(v, Mapping):
+            return batch_size_of(v)
+        if hasattr(v, "__len__"):
+            return len(v)
+    return 0
+
+
+def is_batched_tensor_mapping(xs: Mapping[str, Any], sources: Sequence[str]) -> bool:
+    """Return True when every present source value in ``xs`` is a batched tensor/array (not a ragged list)."""
+    for s in sources:
+        if has_path(xs, s):
+            v = get_path(xs, s)
+            if not (hasattr(v, "shape") and len(v.shape) >= 1):
+                return False
+    return True
+
+
+def stack_batch_outputs(items: list[Any]) -> Any:
+    """Stack a list of per-sample outputs (tensors, dicts, or lists of dicts/tensors)."""
+    if not items:
+        return items
+    first = items[0]
+    if isinstance(first, Mapping):
+        out: dict[str, Any] = {}
+        for k in first:
+            if k == "_params":
+                out[k] = [it[k] for it in items]
+            else:
+                out[k] = stack_batch_outputs([it[k] for it in items])
+        return out
+    if isinstance(first, list):
+        return [stack_batch_outputs([it[j] for it in items]) for j in range(len(first))]
+    if hasattr(first, "shape") and hasattr(first, "device"):
+        import torch
+
+        if isinstance(first, torch.Tensor):
+            if all(isinstance(it, torch.Tensor) and it.shape == first.shape for it in items):
+                return torch.stack(items, dim=0)
+            return items
+    if isinstance(first, np.ndarray):
+        if all(isinstance(it, np.ndarray) and it.shape == first.shape for it in items):
+            return np.stack(items, axis=0)
+        return items
+    return items
+
+
+def select_batch_rows(mask: np.ndarray, new: Any, old: Any, n: int) -> Any:
+    """Per-sample ``where(mask, new, old)`` for batched tensors (anything else: ``new``)."""
+    import torch
+
+    if isinstance(new, torch.Tensor) and isinstance(old, torch.Tensor) and new.shape == old.shape:
+        m_t = torch.as_tensor(mask, device=new.device, dtype=torch.bool).view(n, *([1] * (new.ndim - 1)))
+        return torch.where(m_t, new, old.to(dtype=new.dtype) if old.dtype != new.dtype else old)
+    return new
+
+
+class Combinator(Node):
+    """Shared entry points of ``Compose``, ``MultiView``, ``RandomApply`` and ``RandomChoice``.
+
+    Subclasses provide ``draw``, ``apply`` and the vectorized ``_apply_batch_dict`` (batched tensor dicts) and, when
+    they have one, ``_apply_batch_tensor`` (a raw batched tensor). Everything else, from parameter drawing to the
+    per-sample fallback, lives here once.
+    """
+
+    def _head_op(self) -> Any | None:
+        """The leaf ``Op`` whose shape helpers describe a raw (non-dict) input, if any."""
+        return None
+
+    def _raw_sample_shape(self, sample: Any) -> np.ndarray:
+        head = self._head_op()
+        return head._sample_shape(sample) if head is not None else spatial_shape_of(sample, 2)
+
+    def _raw_batch_shapes(self, xs: Any) -> np.ndarray:
+        head = self._head_op()
+        if head is not None:
+            return head._batch_shapes(xs)
+        if hasattr(xs, "shape") and len(xs.shape) > 2:
+            sp = tuple(int(d) for d in xs.shape[-2:])
+            return np.broadcast_to(np.array(sp, dtype=np.int64), (len(xs), 2)).copy()
+        return np.concatenate([spatial_shape_of(x, 2) for x in xs], axis=0)
+
+    def _apply_batch_dict(self, xs: Mapping[str, Any], params: Any, n: int, rec: bool) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def _apply_batch_tensor(self, xs: Any, params: Any) -> Any:
+        """Vectorized raw-tensor batch path; ``NotImplemented`` selects the per-sample fallback."""
+        return NotImplemented
+
+    def __call__(
+        self,
+        sample: Any,
+        *,
+        rng: np.random.Generator | None = None,
+        record_params: bool | None = None,
+    ) -> Any:
+        """Single-sample execution on a plain Python dict or raw tensor (matches batched reference)."""
+        from .explain import check_fusion_breaks_once
+
+        rng = np.random.default_rng() if rng is None else rng
+        check_fusion_breaks_once(self)
+        shapes = shapes_from_sample(self, sample) if isinstance(sample, Mapping) else self._raw_sample_shape(sample)
+        params = self.draw(rng, shapes)  # type: ignore[attr-defined]
+        return self.apply(sample, params, 0, record_params=record_params)  # type: ignore[attr-defined]
+
+    def apply_batch(
+        self,
+        xs: Any,
+        params: Any = None,
+        origins: Any = None,
+        *,
+        rng: np.random.Generator | None = None,
+        record_params: bool | None = None,
+    ) -> Any:
+        """Apply every sample in a batch (dict of batched CPU/GPU tensors, list of dicts, or list of tensors).
+
+        When ``params is None``, parameters are drawn from ``rng``. Batched tensor dicts run vectorized PyTorch
+        kernels on their current device (CPU or GPU) with zero disk decode or CPU transfers.
+        """
+        from .explain import check_fusion_breaks_once
+
+        rec = self.record_params if record_params is None else bool(record_params)
+        check_fusion_breaks_once(self)
+        if isinstance(xs, Mapping):
+            n = batch_size_of(xs)
+            if params is None:
+                rng = np.random.default_rng() if rng is None else rng
+                params = self.draw(rng, shapes_from_batch(self, xs))  # type: ignore[attr-defined]
+            if origins is None and is_batched_tensor_mapping(xs, self.sources):  # type: ignore[attr-defined]
+                return self._apply_batch_dict(xs, params, n, rec)
+            items = [
+                self.apply(  # type: ignore[attr-defined]
+                    {k: v[i] for k, v in xs.items()},
+                    params,
+                    i,
+                    origin=None
+                    if origins is None
+                    else (origins[i] if not isinstance(origins, Mapping) else {k: v[i] for k, v in origins.items()}),
+                    record_params=rec,
+                )
+                for i in range(n)
+            ]
+            return stack_batch_outputs(items)
+
+        if params is None:
+            rng = np.random.default_rng() if rng is None else rng
+            params = self.draw(rng, self._raw_batch_shapes(xs))  # type: ignore[attr-defined]
+        if origins is None and hasattr(xs, "shape") and hasattr(xs, "device"):
+            out = self._apply_batch_tensor(xs, params)
+            if out is not NotImplemented:
+                return out
+        items = [
+            self.apply(x, params, i, origin=None if origins is None else origins[i], record_params=rec)  # type: ignore[attr-defined]
+            for i, x in enumerate(xs)
+        ]
+        return stack_batch_outputs(items)

@@ -9,8 +9,8 @@ Implements exact JAX equivalents matching M2.5 PyTorch ops:
 - ``SpanMask``: T5/UL2 contiguous geometric span masking using ``jax.lax.associative_scan(jnp.maximum, ...)``
   (bit-exact with M2.5 ``_span_mask_core``, or driven by a JAX ``rng_key``)
 
-Uses op-name / duck-typed hooks so M2.5 ops connect automatically into ``FAST[("view", "text", ...)]`` once
-branches merge, while remaining directly callable and testable standalone.
+Registered into ``FAST[("view", "text", ("text.tokens_window_mask",), "jax")]`` and bound directly to the real
+``transforms.text`` ops.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+from ...transforms.text import SpanMask, TokenMask, TokenWindow, TruncatePad1D
 from ._core import require_jax, stateless_uniform_jax, to_jax_array
 
 
@@ -580,18 +581,14 @@ def jax_tokens_window_mask(
 
 
 # ===============================================================================================================
-# Op-Name / Duck-Typed Matcher & Site-2 FAST Runner (auto-connects when M2.5 merges!)
+# Site-2 FAST runner (``text.tokens_window_mask``)
 # ===============================================================================================================
-_TEXT_ALLOWED_NAMES = frozenset({"TokenWindow", "TruncatePad1D", "TokenMask", "SpanMask"})
+def _window_attention_mask(out: dict[str, Any], op: TokenWindow | TruncatePad1D, valid_len) -> dict[str, Any]:
+    from ...transforms._paths import set_path
 
-
-def match_text_ops(ops: tuple[Any, ...]) -> tuple[str, tuple[str, ...]] | None:
-    """Duck-typed matcher returning ``('text', ('text.tokens_window_mask',))`` for M2.5 text pipelines."""
-    if not ops:
-        return None
-    if all(type(op).__name__ in _TEXT_ALLOWED_NAMES for op in ops):
-        return "text", ("text.tokens_window_mask",)
-    return None
+    if op.attention_mask_target is None:
+        return out
+    return set_path(out, op.attention_mask_target, jax_make_attention_mask(valid_len, op.length, pad_side=op.pad_side))
 
 
 def fast_jax_text_tokens_window_mask(
@@ -602,92 +599,66 @@ def fast_jax_text_tokens_window_mask(
     is_single_op: bool = False,
     **_kwargs,
 ) -> dict[str, Any]:
-    """Site-2 JAX ``FAST`` runner for ``text.tokens_window_mask`` (duck-typed for M2.5 ops)."""
+    """Site-2 JAX ``FAST`` runner for ``text.tokens_window_mask``."""
     from ...transforms._paths import get_path, set_path
 
     p_list = [params] if is_single_op else params
     out = dict(batch)
 
     for op, p in zip(ops, p_list):
-        name = type(op).__name__
-        if name == "TokenWindow":
+        if isinstance(op, TokenWindow):
             for src, tgt in zip(op.sources, op.targets):
-                t_ax = op.time_axis_for(src) if hasattr(op, "time_axis_for") else getattr(op, "time_axis", -1)
-                pv = op.pad_value_for(src) if hasattr(op, "pad_value_for") else getattr(op, "pad_value", 0)
                 res = jax_token_window(
                     get_path(out, src),
                     p["start"],
                     op.length,
-                    time_axis=t_ax,
-                    pad_side=getattr(op, "pad_side", "right"),
-                    pad_value=pv,
+                    time_axis=op._time_axis_for(src),
+                    pad_side=op.pad_side,
+                    pad_value=op._pad_value_for(src),
                 )
                 out = set_path(out, tgt, res)
-            attn_tgt = getattr(op, "attention_mask_target", None)
-            if attn_tgt is not None:
-                out = set_path(
-                    out,
-                    attn_tgt,
-                    jax_make_attention_mask(p["valid_len"], op.length, pad_side=getattr(op, "pad_side", "right")),
-                )
-        elif name == "TruncatePad1D":
+            out = _window_attention_mask(out, op, p["valid_len"])
+        elif isinstance(op, TruncatePad1D):
             for src, tgt in zip(op.sources, op.targets):
-                t_ax = op.time_axis_for(src) if hasattr(op, "time_axis_for") else getattr(op, "time_axis", -1)
-                pv = op.pad_value_for(src) if hasattr(op, "pad_value_for") else getattr(op, "pad_value", 0)
                 res = jax_truncate_pad_1d(
                     get_path(out, src),
                     op.length,
-                    time_axis=t_ax,
-                    truncate_side=getattr(op, "truncate_side", "right"),
-                    pad_side=getattr(op, "pad_side", "right"),
-                    pad_value=pv,
+                    time_axis=op._time_axis_for(src),
+                    truncate_side=op.truncate_side,
+                    pad_side=op.pad_side,
+                    pad_value=op._pad_value_for(src),
                 )
                 out = set_path(out, tgt, res)
-            attn_tgt = getattr(op, "attention_mask_target", None)
-            if attn_tgt is not None:
-                out = set_path(
-                    out,
-                    attn_tgt,
-                    jax_make_attention_mask(p["valid_len"], op.length, pad_side=getattr(op, "pad_side", "right")),
+            out = _window_attention_mask(out, op, p["valid_len"])
+        elif isinstance(op, (TokenMask, SpanMask)):
+            src, tgt = op.sources[0], op.targets[0]
+            common = {
+                "seeds": p["seed"],
+                "mask_ratio": op.mask_ratio,
+                "mask_token_id": op.mask_token_id,
+                "vocab_size": op.vocab_size,
+                "replace_probs": op._replace_probs,
+                "ignore_index": op.ignore_index,
+                "special_ids": op._all_special_ids,
+            }
+            if isinstance(op, TokenMask):
+                masked, labels, selected = jax_token_mask(get_path(out, src), **common)
+            else:
+                masked, labels, selected = jax_span_mask(
+                    get_path(out, src),
+                    mean_span_length=op.mean_span_length,
+                    max_span_length=op.max_span_length,
+                    p_start=op._p_start,
+                    q_geom=op._q_geom,
+                    seq_axis=op.time_axis,
+                    **common,
                 )
-        elif name == "TokenMask":
-            src, tgt = op.sources[0], op.targets[0]
-            masked, labels, selected = jax_token_mask(
-                get_path(out, src),
-                seeds=p["seed"],
-                mask_ratio=op.mask_ratio,
-                mask_token_id=op.mask_token_id,
-                vocab_size=getattr(op, "vocab_size", None),
-                replace_probs=getattr(op, "_replace_probs", getattr(op, "replace_probs", (0.8, 0.1, 0.1))),
-                ignore_index=getattr(op, "ignore_index", -100),
-                special_ids=getattr(op, "_special_ids", getattr(op, "special_token_ids", ())),
-            )
             out = set_path(out, tgt, masked)
-            if getattr(op, "labels_target", None) is not None:
+            if op.labels_target is not None:
                 out = set_path(out, op.labels_target, labels)
-            if getattr(op, "mask_target", None) is not None:
+            if op.mask_target is not None:
                 out = set_path(out, op.mask_target, selected)
-        elif name == "SpanMask":
-            src, tgt = op.sources[0], op.targets[0]
-            masked, labels, selected = jax_span_mask(
-                get_path(out, src),
-                seeds=p["seed"],
-                mask_ratio=op.mask_ratio,
-                mean_span_length=getattr(op, "mean_span_length", 3.0),
-                max_span_length=getattr(op, "max_span_length", None),
-                p_start=getattr(op, "_p_start", None),
-                q_geom=getattr(op, "_q_geom", None),
-                mask_token_id=op.mask_token_id,
-                vocab_size=getattr(op, "vocab_size", None),
-                replace_probs=getattr(op, "_replace_probs", getattr(op, "replace_probs", (1.0, 0.0, 0.0))),
-                ignore_index=getattr(op, "ignore_index", -100),
-                special_ids=getattr(op, "_special_ids", getattr(op, "special_token_ids", ())),
-                seq_axis=getattr(op, "time_axis", -1),
-            )
-            out = set_path(out, tgt, masked)
-            if getattr(op, "labels_target", None) is not None:
-                out = set_path(out, op.labels_target, labels)
-            if getattr(op, "mask_target", None) is not None:
-                out = set_path(out, op.mask_target, selected)
+        else:
+            raise TypeError(f"Unsupported text op in JAX fast path: {type(op).__name__}")
 
     return out

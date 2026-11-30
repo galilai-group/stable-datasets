@@ -7,8 +7,7 @@ Implements exact JAX equivalents matching M2.3 PyTorch ops:
 - ``TimeMask``, ``FreqMask``
 - ``ZScoreScaler`` & ``PercentileScaler`` (both forward and ``inverse``)
 
-Uses op-name / duck-typed hooks so M2.3 ops connect automatically into ``FAST[(stage="view", ..., device="jax")]``
-once branches merge, while remaining directly callable and testable standalone.
+Registered into ``FAST[(stage="view", ..., device="jax")]`` and bound directly to the real ``transforms`` ops.
 """
 
 from __future__ import annotations
@@ -19,6 +18,17 @@ from typing import Any
 
 import numpy as np
 
+from ...transforms.audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
+from ...transforms.ops import Normalize, PercentileScaler, ZScoreScaler
+from ...transforms.timeseries import (
+    ChannelMask,
+    GaussianNoise,
+    InstanceNorm1D,
+    NanFill,
+    Pad1D,
+    RandomCrop1D,
+    RandomScale,
+)
 from ._core import require_jax, stateless_randn_jax, stateless_uniform_jax, to_jax_array
 
 
@@ -716,119 +726,75 @@ def jax_percentile_scaler_inverse(xs, q_low, scale, *, out_range: tuple[float, f
 
 
 # ===============================================================================================================
-# 4. Op-Name / Duck-Typed Matchers & Site-2 FAST Runners (auto-connects when M2.3 merges!)
+# 4. Site-2 FAST Runners (audio.waveform_to_mel, audio.raw_waveform, ts1d.window_norm_aug)
 # ===============================================================================================================
-_AUDIO_WINDOW_NAMES = frozenset({"RandomCrop1D", "Pad1D"})
-_AUDIO_WAVE_NAMES = frozenset(
-    {"RandomGain", "PolarityInvert", "GaussianNoise", "RandomScale", "NanFill", "InstanceNorm1D", "ChannelMask"}
-)
-_AUDIO_SPEC_NAMES = frozenset({"TimeMask", "FreqMask", "Normalize", "ZScoreScaler", "PercentileScaler"})
-_TS1D_ALLOWED_NAMES = (
-    _AUDIO_WINDOW_NAMES | _AUDIO_WAVE_NAMES | frozenset({"TimeMask", "Normalize", "ZScoreScaler", "PercentileScaler"})
-)
-_TS1D_CORE_NAMES = frozenset(
-    {"RandomCrop1D", "Pad1D", "NanFill", "InstanceNorm1D", "GaussianNoise", "RandomScale", "ChannelMask"}
-)
-
-
-def match_audio_or_ts1d_ops(ops: tuple[Any, ...]) -> tuple[str, tuple[str, ...]] | None:
-    """Duck-typed matcher returning ``(codec, signature)`` for M2.3 audio/ts1d pipelines."""
-    if not ops:
-        return None
-    names = [type(op).__name__ for op in ops]
-
-    # 1. audio.waveform_to_mel
-    mel_indices = [i for i, n in enumerate(names) if n == "LogMelSpectrogram"]
-    if len(mel_indices) == 1:
-        mi = mel_indices[0]
-        if all(n in (_AUDIO_WINDOW_NAMES | _AUDIO_WAVE_NAMES) for n in names[:mi]) and all(
-            n in _AUDIO_SPEC_NAMES for n in names[mi + 1 :]
-        ):
-            return "audio", ("audio.waveform_to_mel",)
-
-    # 2. audio.raw_waveform
-    allowed_raw = (
-        _AUDIO_WINDOW_NAMES | _AUDIO_WAVE_NAMES | frozenset({"Normalize", "ZScoreScaler", "PercentileScaler"})
-    )
-    if all(n in allowed_raw for n in names):
-        has_audio_op = any(n in ("RandomGain", "PolarityInvert") for n in names)
-        src0 = getattr(ops[0], "sources", ("",))[0]
-        is_audio_key = src0 == "audio" or src0.endswith(".audio")
-        has_wave_work = any(n in ("RandomCrop1D", "Pad1D", "GaussianNoise") for n in names)
-        if has_audio_op or (is_audio_key and has_wave_work):
-            return "audio", ("audio.raw_waveform",)
-
-    # 3. ts1d.window_norm_aug
-    if all(n in _TS1D_ALLOWED_NAMES for n in names) and any(n in _TS1D_CORE_NAMES for n in names):
-        return "ts1d", ("ts1d.window_norm_aug",)
-
-    return None
-
-
 def _run_1d_op_jax(op: Any, val: Any, p: Mapping[str, Any], *, key: str | None = None):
-    """Execute one M2.3 audio/ts1d/FittedOp op purely in JAX using duck-typed attributes."""
+    """Execute one audio / ts1d op (or fitted scaler) purely in JAX, bound to the real ``transforms`` op classes."""
     _, jnp = require_jax()
-    name = type(op).__name__
-    t_ax = op.time_axis_for(key) if hasattr(op, "time_axis_for") else getattr(op, "time_axis", 0)
 
-    if name == "RandomCrop1D":
-        pv = op.pad_value_for(key) if hasattr(op, "pad_value_for") else getattr(op, "pad_value", 0.0)
+    if isinstance(op, RandomCrop1D):
         return jax_random_crop_1d(
-            val, p["start"], op.length, time_axis=t_ax, pad_mode=getattr(op, "pad_mode", "constant"), pad_value=pv
+            val,
+            p["start"],
+            op.length,
+            time_axis=op._time_axis_for(key),
+            pad_mode=op.pad_mode,
+            pad_value=op._pad_value_for(key),
         )
-    if name == "Pad1D":
-        pv = op.value_for(key) if hasattr(op, "value_for") else getattr(op, "value", 0.0)
+    if isinstance(op, Pad1D):
         return jax_pad_1d(
             val,
-            length=getattr(op, "length", None),
-            pad=getattr(op, "pad", None),
-            mode=getattr(op, "mode", "constant"),
-            value=pv,
-            side=getattr(op, "side", "right"),
-            time_axis=t_ax,
+            length=op.length,
+            pad=op.pad,
+            mode=op.mode,
+            value=op._value_for(key),
+            side=op.side,
+            time_axis=op._time_axis_for(key),
         )
-    if name == "NanFill":
-        return jax_nan_fill(
-            val, strategy=getattr(op, "strategy", "constant"), value=getattr(op, "value", 0.0), time_axis=t_ax
-        )
-    if name == "InstanceNorm1D":
+    if isinstance(op, NanFill):
+        return jax_nan_fill(val, strategy=op.strategy, value=op.value, time_axis=op.time_axis)
+    if isinstance(op, InstanceNorm1D):
         return jax_instance_norm_1d(
             val,
-            eps=getattr(op, "eps", 1e-5),
-            time_axis=t_ax,
-            channel_axis=getattr(op, "channel_axis", None),
-            weight=getattr(op, "weight", None),
-            bias=getattr(op, "bias", None),
+            eps=op.eps,
+            time_axis=op.time_axis,
+            channel_axis=op.channel_axis,
+            weight=op.weight,
+            bias=op.bias,
         )
-    if name == "RandomGain":
+    if isinstance(op, RandomGain):
         return jax_random_gain(val, p["gain"])
-    if name == "PolarityInvert":
+    if isinstance(op, PolarityInvert):
         return jax_polarity_invert(val, p["invert"])
-    if name == "GaussianNoise":
+    if isinstance(op, GaussianNoise):
         return jax_gaussian_noise(val, p["std"], seeds=p["seed"])
-    if name == "RandomScale":
-        if getattr(op, "per_channel", False):
+    if isinstance(op, RandomScale):
+        if op.per_channel:
             return jax_random_scale(
                 val,
                 apply_mask=p["apply"],
                 seeds=p["seed"],
                 scale_range=op.scale,
                 per_channel=True,
-                time_axis=t_ax,
-                channel_axis=getattr(op, "channel_axis", None),
+                time_axis=op.time_axis,
+                channel_axis=op.channel_axis,
             )
         return jax_random_scale(val, factor=p["factor"], per_channel=False)
-    if name == "ChannelMask":
+    if isinstance(op, ChannelMask):
+        c_ax = _resolve_channel_axis(val.ndim, op.channel_axis, op.time_axis, batched=True)
+        if c_ax is None or op.max_channels == 0:
+            return to_jax_array(val)
+        starts, widths = op._resolve_spans(p["u_width"], p["u_start"], val.shape[c_ax])
         return jax_channel_mask(
             val,
-            p["start"],
-            p["width"],
+            starts,
+            widths,
             p["apply"],
-            mask_value=getattr(op, "mask_value", 0.0),
-            time_axis=t_ax,
-            channel_axis=getattr(op, "channel_axis", None),
+            mask_value=op.mask_value,
+            time_axis=op.time_axis,
+            channel_axis=op.channel_axis,
         )
-    if name == "LogMelSpectrogram":
+    if isinstance(op, LogMelSpectrogram):
         return jax_log_mel_spectrogram(
             val,
             sample_rate=op.sample_rate,
@@ -843,28 +809,23 @@ def _run_1d_op_jax(op: Any, val: Any, p: Mapping[str, Any], *, key: str | None =
             center=op.center,
             mel_scale=op.mel_scale,
             norm=op.norm,
-            time_axis=t_ax,
+            time_axis=op.time_axis,
         )
-    if name == "TimeMask":
-        return jax_time_mask(
-            val, p["start"], p["width"], p["apply"], mask_value=getattr(op, "mask_value", 0.0), time_axis=t_ax
+    if isinstance(op, TimeMask):
+        starts, widths = op._resolve_spans(
+            p["u_width"], p["u_start"], val.shape[_resolve_time_axis(val.ndim, op.time_axis)]
         )
-    if name == "FreqMask":
-        return jax_freq_mask(
-            val,
-            p["start"],
-            p["width"],
-            p["apply"],
-            mask_value=getattr(op, "mask_value", 0.0),
-            freq_axis=getattr(op, "freq_axis", -2),
-        )
-    if name == "ZScoreScaler":
+        return jax_time_mask(val, starts, widths, p["apply"], mask_value=op.mask_value, time_axis=op.time_axis)
+    if isinstance(op, FreqMask):
+        starts, widths = op._resolve_spans(p["u_width"], p["u_start"], val.shape[1 + (op.freq_axis % (val.ndim - 1))])
+        return jax_freq_mask(val, starts, widths, p["apply"], mask_value=op.mask_value, freq_axis=op.freq_axis)
+    if isinstance(op, ZScoreScaler):
         op._require_fitted()
         return jax_zscore_scaler(val, op.mean_, op.scale_)
-    if name == "PercentileScaler":
+    if isinstance(op, PercentileScaler):
         op._require_fitted()
         return jax_percentile_scaler(val, op.q_low_, op.scale_, out_range=op.out_range, clip=op.clip)
-    if name == "Normalize":
+    if isinstance(op, Normalize):
         x = to_jax_array(val)
         y = x if jnp.issubdtype(x.dtype, jnp.floating) else x.astype(jnp.float32)
         if len(op.mean) == 1:
@@ -873,7 +834,7 @@ def _run_1d_op_jax(op: Any, val: Any, p: Mapping[str, Any], *, key: str | None =
         sh[op.channel_axis % y.ndim] = len(op.mean)
         return (y - jnp.asarray(op.mean, dtype=y.dtype).reshape(sh)) / jnp.asarray(op.std, dtype=y.dtype).reshape(sh)
 
-    raise TypeError(f"Unsupported 1D/audio op in JAX fast path: {name}")
+    raise TypeError(f"Unsupported 1D/audio op in JAX fast path: {type(op).__name__}")
 
 
 def fast_jax_audio_or_ts1d(

@@ -18,8 +18,9 @@ import numpy as np
 
 from ..codecs.base import Units
 from ..sources.ranges import Coalesced, coalesce
-from ..transforms import Chain, Compose, MultiView, Op, RandomApply, RandomChoice, Regions
+from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice, Regions
 from ..transforms.compiler import CompiledPipeline
+from ..transforms.node import Combinator
 from .sampling import Sampler, SamplingIndex, Uniform
 
 
@@ -37,10 +38,8 @@ def _chain_regions(chain: Any, params: Any, shapes: np.ndarray) -> Regions:
         return Regions.full(shapes)
     if isinstance(chain, CompiledPipeline):
         return _chain_regions(chain.transform, params, shapes)
-    if isinstance(chain, (Compose, MultiView)):
-        return chain.regions(params)
-    if isinstance(chain, (RandomApply, RandomChoice)):
-        return chain.regions(params, None, shapes)
+    if isinstance(chain, Combinator):
+        return chain.regions(params, shapes=shapes)
     if isinstance(chain, Op):
         out_s = np.asarray(chain.out_shape(params, shapes), dtype=np.int64)
         return chain.regions(params, Regions.full(out_s), shapes)
@@ -248,7 +247,7 @@ class Planner:
         self,
         codec,
         records: Records,
-        chain: Chain | Any = None,
+        chain: Any = None,
         *,
         index: SamplingIndex | None = None,
         sampler: Sampler | None = None,

@@ -6,6 +6,7 @@ from .base import ClassLabel, FeatureType, Sequence, Value
 from .image import Image
 from .mask import Mask
 from .series import Series
+from .text import Text, Tokens
 from .video import Video, VideoRef, VideoStorage
 
 
@@ -19,6 +20,8 @@ __all__ = [
     "Mask",
     "Sequence",
     "Series",
+    "Text",
+    "Tokens",
     "Value",
     "Video",
     "VideoRef",

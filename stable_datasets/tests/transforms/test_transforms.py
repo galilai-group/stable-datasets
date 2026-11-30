@@ -6,9 +6,11 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("torchvision")
 
 from stable_datasets.transforms import (  # noqa: E402
-    Chain,
     ColorJitter,
+    Compose,
     Flip,
+    GaussianBlur,
+    Grayscale,
     Normalize,
     RandomCrop,
     RandomResizedCrop,
@@ -38,11 +40,11 @@ def crop_region(x, box):
 
 
 CHAINS = [
-    Chain(RandomResizedCrop(96, scale=(0.08, 1.0))),
-    Chain(RandomResizedCrop(64, scale=(0.02, 0.3)), Flip(), ColorJitter(p=1.0, gray_p=0.5), Normalize()),
-    Chain(Normalize(mean=(0.1, 0.2, 0.3), std=(0.5, 0.6, 0.7)), RandomResizedCrop(48, scale=(0.5, 1.0))),
-    Chain(RandomCrop((40, 50)), Flip(p=1.0)),
-    Chain(RandomCrop(70)),
+    Compose(RandomResizedCrop(96, scale=(0.08, 1.0))),
+    Compose(RandomResizedCrop(64, scale=(0.02, 0.3)), Flip(), ColorJitter(p=1.0, gray_p=0.5), Normalize()),
+    Compose(Normalize(mean=(0.1, 0.2, 0.3), std=(0.5, 0.6, 0.7)), RandomResizedCrop(48, scale=(0.5, 1.0))),
+    Compose(RandomCrop((40, 50)), Flip(p=1.0)),
+    Compose(RandomCrop(70)),
 ]
 
 
@@ -63,7 +65,7 @@ def test_the_region_alone_gives_the_same_output(chain):
 
 def test_region_is_small_for_small_crops():
     xs = images()
-    chain = Chain(RandomResizedCrop(32, scale=(0.01, 0.02)))
+    chain = Compose(RandomResizedCrop(32, scale=(0.01, 0.02)))
     boxes = chain.region(chain.draw(np.random.default_rng(0), shapes_of(xs)))
     area = np.prod(boxes[:, 2:] - boxes[:, :2], 1)
     assert (area < 0.2 * np.prod(shapes_of(xs), 1)).all()
@@ -85,7 +87,7 @@ def test_random_resized_crop_matches_roi_align_on_the_whole_frame():
 
     x = images(1)[0]
     op = RandomResizedCrop(56, scale=(0.3, 1.0))
-    chain = Chain(op)
+    chain = Compose(op)
     params = chain.draw(np.random.default_rng(0), shapes_of([x]))
     y0, x0, y1, x1 = params[0]["box"][0]
     want = roi_align(x[None].float() / 255, torch.tensor([[0, x0, y0, x1, y1]], dtype=torch.float32), 56, 1.0,
@@ -96,22 +98,22 @@ def test_random_resized_crop_matches_roi_align_on_the_whole_frame():
 def test_clips_share_parameters_across_frames():
     g = torch.Generator().manual_seed(0)
     clip = torch.randint(0, 256, (4, 3, 90, 120), generator=g, dtype=torch.uint8)
-    chain = Chain(RandomResizedCrop(32), Flip(p=1.0), ColorJitter(p=1.0, gray_p=0.0))
+    chain = Compose(RandomResizedCrop(32), Flip(p=1.0), ColorJitter(p=1.0, gray_p=0.0))
     params = chain.draw(np.random.default_rng(0), [[90, 120]])
     out = chain.apply(clip, params, 0)
     assert out.shape == (4, 3, 32, 32)
-    one = Chain(*chain.ops).apply(clip[2], params, 0)
+    one = Compose(*chain.ops).apply(clip[2], params, 0)
     assert torch.allclose(out[2], one)
 
 
 def test_random_crop_nd_and_padding():
     vol = torch.arange(2 * 10 * 12 * 14).reshape(2, 10, 12, 14)
-    chain = Chain(RandomCrop((4, 5, 6)))
+    chain = Compose(RandomCrop((4, 5, 6)))
     params = chain.draw(np.random.default_rng(0), [[10, 12, 14]])
     out = chain.apply(vol, params, 0)
     s = params[0]["start"][0]
     assert torch.equal(out, vol[:, s[0] : s[0] + 4, s[1] : s[1] + 5, s[2] : s[2] + 6])
-    small = Chain(RandomCrop((8, 8)))
+    small = Compose(RandomCrop((8, 8)))
     p = small.draw(np.random.default_rng(0), [[5, 20]])
     out = small.apply(torch.ones(1, 5, 20), p, 0)
     assert out.shape == (1, 8, 8) and out[:, 5:].sum() == 0 and out[:, :5].min() == 1
@@ -120,9 +122,9 @@ def test_random_crop_nd_and_padding():
 
 def test_jitter_and_gray():
     x = images(1)[0].float() / 255
-    off = Chain(ColorJitter(p=0.0, gray_p=0.0))
+    off = Compose(ColorJitter(p=0.0, gray_p=0.0))
     assert torch.equal(off.apply(x, off.draw(np.random.default_rng(0), [[120, 160]]), 0), x)
-    gray = Chain(ColorJitter(p=0.0, gray_p=1.0))
+    gray = Compose(ColorJitter(p=0.0, gray_p=1.0))
     y = gray.apply(x, gray.draw(np.random.default_rng(0), [[120, 160]]), 0)
     assert torch.equal(y[0], y[1]) and torch.equal(y[1], y[2])
 
@@ -158,17 +160,17 @@ def test_contrast_uses_luma_mean():
 def test_whole_input_chains():
     xs = images(2)
     # Resize reads the whole input, so it cannot start from a non-zero partial region.
-    whole = Chain(Resize((20, 30)), RandomCrop((10, 10)))
+    whole = Compose(Resize((20, 30)), RandomCrop((10, 10)))
     params = whole.draw(np.random.default_rng(0), shapes_of(xs))
     assert (whole.region(params)[:, 2:] == shapes_of(xs)).all()
     with pytest.raises(ValueError, match="whole input"):
         whole.apply(xs[0][:, 1:], params, 0, origin=(1, 0))
-    resized = Chain(Resize((20, 30)), Normalize())
+    resized = Compose(Resize((20, 30)), Normalize())
     p = resized.draw(np.random.default_rng(0), shapes_of(xs))
     assert resized.apply(xs[1], p, 1).shape == (3, 20, 30)
 
     # Flip -> RandomResizedCrop now commutes via backward Regions propagation and reads only the flipped crop.
-    commuted = Chain(Flip(p=1.0), RandomResizedCrop(32, scale=(0.05, 0.2)))
+    commuted = Compose(Flip(p=1.0), RandomResizedCrop(32, scale=(0.05, 0.2)))
     cp = commuted.draw(np.random.default_rng(0), shapes_of(xs))
     boxes = commuted.region(cp)
     assert (np.prod(boxes[:, 2:] - boxes[:, :2], 1) < np.prod(shapes_of(xs), 1)).all()
@@ -186,7 +188,7 @@ def test_draws_are_reproducible_and_signatures_name_settings():
         for k in pa:
             assert np.array_equal(pa[k], pb[k])
     assert chain.signature() == CHAINS[1].signature()
-    assert Chain(RandomResizedCrop(96)).signature() != Chain(RandomResizedCrop(64)).signature()
+    assert Compose(RandomResizedCrop(96)).signature() != Compose(RandomResizedCrop(64)).signature()
 
 
 @pytest.mark.gpu
@@ -203,7 +205,7 @@ def test_the_fused_view_kernel_takes_the_same_parameters():
     g = torch.Generator(device="cuda").manual_seed(0)
     clip = torch.randint(0, 256, (B, T, H, W, 3), device="cuda", generator=g, dtype=torch.uint8)
     rrc = RandomResizedCrop(64, scale=(0.3, 1.0))
-    chain = Chain(rrc, Flip(), ColorJitter(p=1.0, gray_p=0.3), Normalize())
+    chain = Compose(rrc, Flip(), ColorJitter(p=1.0, gray_p=0.3), Normalize())
     params = chain.draw(np.random.default_rng(0), [[H, W]] * B)
     box = torch.tensor(params[0]["box"][:, [1, 0, 3, 2]], dtype=torch.float32, device="cuda")
     max_side = math.sqrt(rrc.scale[1] * H * W * rrc.ratio[1])
@@ -213,3 +215,9 @@ def test_the_fused_view_kernel_takes_the_same_parameters():
     fused = view_frames(clip, views)
     ref = torch.stack([chain.apply(clip[b].permute(0, 3, 1, 2), params, b) for b in range(B)])
     assert (fused - ref).abs().max() < 2e-4
+
+
+def test_primitive_ops_default_to_neutral_probabilities():
+    assert Flip().p == 0.5
+    assert ColorJitter().p == 1.0 and ColorJitter().gray_p == 0.0
+    assert Grayscale().p == 1.0 and GaussianBlur(7).p == 1.0
