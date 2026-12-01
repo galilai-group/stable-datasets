@@ -1,5 +1,20 @@
 # Unreleased
 
+- M4.1 `ds.reencode(...)`: change how a store's media are encoded one Lance fragment at a time, so the disk never holds
+  a second copy (`docs/source/introduction/reencode.rst`, `examples/reencode.py`,
+  `stable_datasets/tests/storage/test_reencode.py`)
+  - in place (the default): each fragment is rewritten (`codec.prepare`, e.g. raw JPEG to restart-coded, resized or
+    re-quality JPEG) and swapped in by one Lance `Rewrite` transaction, then `cleanup_old_versions` frees the old file.
+    Lance owns atomicity and crash safety (no journal, no TLA+ spec); peak disk is the store plus about one fragment. A
+    killed run leaves a readable store (rows in a rotated order until the last fragment) and calling again with the same
+    options finishes only the remaining fragments. Same Arrow schema only; `materialize.json` records the options and
+    chain (`"in_place": true`); `on_error="skip"|"quarantine"` and `max_corrupt_ratio` behave as in `materialize`;
+    the planner's `_pack.*` copies and `RecordIndex` of the old bytes are removed and rebuilt by the next `loader()`
+  - `ds.reencode(into=path, ...)`: a resumable sibling store for schema changes (a tokenizer, series windows), one source
+    fragment per commit, progress read back from the commits' transaction properties; `free_source=True` deletes each
+    source fragment once converted, for a disk too small for both stores
+  - `StableDatasetDict.reencode`, `convert(..., finish=False)`, `RowStorage.layout_meta`, `storage.rows.encoded_batches`
+    and `cache_metadata`; the schema-fingerprint error of a cache that was re-encoded in place says so
 - Multi-worker scaling guards (`docs/source/introduction/scaling.rst`), tested at 8 ranks x 8 workers on CPU
   (`stable_datasets/tests/test_scaling_guards.py`)
   - `/dev/shm` headroom: before its workers start, `PlanLoader` measures one batch and warns once

@@ -131,10 +131,12 @@ def convert(
     workers: int | None = None,
     policy: ErrorPolicy | None = None,
     count_ok: bool = True,
+    finish: bool = True,
 ) -> Iterator:
     """``(key, example)`` pairs with every column of ``plan`` prepared, in order, by ``workers`` threads. With a
     ``policy`` that keeps going, an item whose prep fails is left out (and recorded); ``count_ok=False`` leaves the
-    successes out of its ratio when another guard counts the same items."""
+    successes out of its ratio when another guard counts the same items; ``finish=False`` leaves the policy's final ratio
+    check to the caller (a stream converted in several parts)."""
     guarded = policy is not None and policy.active
 
     def prepare(key, example):
@@ -160,7 +162,7 @@ def convert(
     for result in ordered_map(one, enumerate(examples), workers=workers):
         if result is not FAILED:
             yield result
-    if guarded and count_ok:
+    if guarded and count_ok and finish:
         policy.finish()
 
 
@@ -233,6 +235,20 @@ def _check_target(path: Path, source: dict, spec: dict, overwrite: bool) -> bool
     )
 
 
+def open_store(path: str | os.PathLike, features: Features, info):
+    """The dataset of the store at ``path``, whose columns are ``features``."""
+    from .dataset import StableDataset
+
+    result = open_cache(path, features)
+    return StableDataset(
+        features=features,
+        info=replace(info, features=features),
+        backend=result.backend,
+        num_rows=result.num_rows,
+        storage=result.storage,
+    )
+
+
 def _publish(tmp: Path, path: Path) -> None:
     """Rename a finished store into place (an old one at ``path`` is replaced; it is gone or intact, never half)."""
     if path.exists():
@@ -270,7 +286,6 @@ def materialize_split(
     :class:`~stable_datasets.quarantine.ErrorPolicy`'s.
     """
     from .codecs.video import VideoPrep
-    from .dataset import StableDataset
     from .storage.resized import ResizedImageStorage
 
     policy = ErrorPolicy(on_error, max_corrupt_ratio, stage="materialize")
@@ -287,14 +302,7 @@ def materialize_split(
     target = Path(target)
 
     def opened():
-        result = open_cache(target, out_features)
-        return StableDataset(
-            features=out_features,
-            info=replace(info, features=out_features),
-            backend=result.backend,
-            num_rows=result.num_rows,
-            storage=result.storage,
-        )
+        return open_store(target, out_features, info)
 
     if _check_target(target, source, spec_json, overwrite):
         return opened()

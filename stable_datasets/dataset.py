@@ -489,6 +489,45 @@ class StableDataset:
             max_corrupt_ratio=max_corrupt_ratio,
         )
 
+    def reencode(
+        self,
+        spec: Mapping | None = None,
+        *,
+        into: Path | str | None = None,
+        free_source: bool = False,
+        overwrite: bool = False,
+        workers: int | None = None,
+        on_error: str = "raise",
+        max_corrupt_ratio: float | None = None,
+        **opts,
+    ) -> StableDataset:
+        """This dataset's store re-encoded one Lance fragment at a time, so the disk never holds two copies of it.
+
+        Options are those of :meth:`materialize` (``max_side``, ``quality``, ``restart_interval``, ... or one dict per
+        column). By default the store is rewritten **in place**: Lance swaps each fragment for its re-encoded self and
+        deletes the old one (peak disk: the store plus about one fragment; a crash leaves it readable, and calling again
+        with the same options finishes it). That keeps the schema, so a prep that changes it needs ``into=PATH``: a
+        sibling store converted fragment by fragment, resumable; ``free_source=True`` also deletes each source fragment
+        once converted, for a disk too small for both. Returns the re-encoded dataset; this one (and loaders over it)
+        should be opened again. See :mod:`stable_datasets.reencode`.
+
+        ``on_error="skip"`` / ``"quarantine"`` drop the rows that cannot be re-encoded, as in :meth:`materialize`.
+        """
+        from .reencode import reencode_dataset
+
+        if spec is not None and opts:
+            raise TypeError("pass the options as spec= or as keywords, not both")
+        return reencode_dataset(
+            self,
+            spec if spec is not None else opts,
+            into=into,
+            free_source=free_source,
+            overwrite=overwrite,
+            workers=workers,
+            on_error=on_error,
+            max_corrupt_ratio=max_corrupt_ratio,
+        )
+
     # -- Quarantine -----------------------------------------------------------
 
     def quarantine_report(self, *, top: int = 5) -> QuarantineReport:
@@ -1136,6 +1175,15 @@ class StableDatasetDict(dict):
         return StableDatasetDict(
             {
                 name: ds.materialize(None if path is None else Path(path) / name, spec, **kwargs)
+                for name, ds in self.items()
+            }
+        )
+
+    def reencode(self, spec: Mapping | None = None, *, into: Path | str | None = None, **kwargs) -> StableDatasetDict:
+        """Each split re-encoded (see :meth:`StableDataset.reencode`), into ``into/<split>`` when ``into`` is given."""
+        return StableDatasetDict(
+            {
+                name: ds.reencode(spec, into=None if into is None else Path(into) / name, **kwargs)
                 for name, ds in self.items()
             }
         )

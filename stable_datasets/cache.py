@@ -255,7 +255,14 @@ def _check_schema_fingerprint(found: str, features: Features, cache_dir: Path) -
     """Raise ``ValueError`` if a cache was written with different features."""
     expected_fp = _features_fingerprint(features)
     if found != expected_fp:
+        local = _uri.local_path(os.fspath(cache_dir))
+        reencoded = (
+            " It was re-encoded in place (ds.reencode), so it no longer holds the canonical data; open it with its "
+            "own features, or delete it to rebuild the canonical cache."
+            if local is not None and (local / "materialize.json").exists()
+            else ""
+        )
         raise ValueError(
             f"Schema fingerprint mismatch in {cache_dir}: cache has {found!r}, "
-            f"expected {expected_fp!r}.  Delete the cache and rebuild."
+            f"expected {expected_fp!r}.  Delete the cache and rebuild.{reencoded}"
         )
