@@ -108,6 +108,24 @@
     sample (image bytes become `Image`); returns the `StableDataset`. `stable_datasets.storage.parquet_shards` keeps
     pyarrow inside the storage layer (`write_parquet_shard` makes small HuggingFace-style shards)
   - obstore sync helpers `get_range_sync`, `head_sync`, `list_sync` on `ObStore` / `HttpFallbackStore`
+- `DatasetMixer`: weighted mixing of several datasets or streams (`stable_datasets.DatasetMixer`,
+  `stable_datasets.loading.mixing`, `docs/source/introduction/mixing.rst`, `examples/mixing.py`)
+  - `DatasetMixer(datasets, *, weights=None, counts=None)` takes plain mappings, so Hydra `instantiate` and command-line
+    overrides (`+mixer.weights.imagenet=0.7`) work with no schema; weights and counts are exclusive, positive and finite,
+    names must match the datasets, uniform weights by default
+  - `.loader(batch_size, *, epoch_size, batching="random" | "stratified" | "per_source", seed, rank, world_size,
+    transforms, loader_kwargs, source_kwargs, device, keys, include_source)`: `random` draws per-step source counts from a
+    multinomial seeded by `(seed, epoch, step)`; `stratified` gives every batch the same mix with remainders carried
+    across steps, exact over an epoch; `per_source` sends whole batches from one source on a smooth weighted schedule.
+    Each child's own pipeline (GPU `FAST` decode included) runs unchanged on its sub-batch and the mixer concatenates the
+    finished tensors on the target device; transforms are shared or per source
+  - sources: a `StableDataset` (local Lance, `ObjectSource`, `CachedSource`), a loader factory such as
+    `functools.partial(pack_loader, ...)`, a `PlanLoader`, or any iterable with optional `state_dict` / `load_state_dict`
+  - one `state_dict()` / `load_state_dict()` for the mixer's epoch, step, schedule and every child; `PlanLoader` children
+    resume bit-exactly, also across a different `world_size` or `batch_size` (2 to 4 and 4 to 2 ranks read each row once);
+    other iterables resume from their own state or by replay
+  - `explain(analyze=False)` reports the plan, each source's weight, share and rows per epoch, the batching mode and the
+    resume mode, and with `analyze=True` each source's own timing, bytes and cache report (`MixerExplainReport`)
 - Multi-worker scaling guards (`docs/source/introduction/scaling.rst`), tested at 8 ranks x 8 workers on CPU
   (`stable_datasets/tests/test_scaling_guards.py`)
   - `/dev/shm` headroom: before its workers start, `PlanLoader` measures one batch and warns once

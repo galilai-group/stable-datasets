@@ -8,6 +8,7 @@ ahead, and served from any ByteSource or Storage.
 from .collate import collate_samples, collate_values
 from .engine import AnalyzeStats, LoaderExplainReport, PlanLoader, build_batch, build_dataset_batch
 from .locality import ShardLayout, rank_slot, resolve_shuffle, windowed_epoch_order
+from .mixing import DatasetMixer, MixedLoader, MixerExplainReport, MixerSourceReport
 from .plan import Plan, Planner, Records, decode_sample, fetch, fetch_and_decode
 from .sampling import (
     ClassBalanced,
@@ -29,9 +30,13 @@ __all__ = [
     "AnalyzeStats",
     "ClassBalanced",
     "ClipWindows",
+    "DatasetMixer",
     "EpochSampler",
     "Foreground",
     "LoaderExplainReport",
+    "MixedLoader",
+    "MixerExplainReport",
+    "MixerSourceReport",
     "Plan",
     "PlanLoader",
     "Planner",

@@ -49,6 +49,10 @@ def __getattr__(name):
         from .storage.lance_writer import write_lance
 
         return write_lance
+    if name == "DatasetMixer":
+        from .loading.mixing import DatasetMixer
+
+        return DatasetMixer
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -64,6 +68,7 @@ __all__ = [
     "BuilderConfig",
     "ClassLabel",
     "DatasetInfo",
+    "DatasetMixer",
     "DatasetSource",
     "DownloadInfo",
     "Features",
