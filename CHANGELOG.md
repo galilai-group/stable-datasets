@@ -125,7 +125,9 @@
     resume bit-exactly, also across a different `world_size` or `batch_size` (2 to 4 and 4 to 2 ranks read each row once);
     other iterables resume from their own state or by replay
   - `explain(analyze=False)` reports the plan, each source's weight, share and rows per epoch, the batching mode and the
-    resume mode, and with `analyze=True` each source's own timing, bytes and cache report (`MixerExplainReport`)
+    resume mode, and with `analyze=True` each source's own timing, bytes and cache report (`MixerExplainReport`); a `stream_shards` source reports through its
+    own `explain(analyze=True)` like a `PlanLoader` does (tested over real `.tar` and Parquet shards next to a Lance
+    dataset in `stable_datasets/tests/loading/test_mixer_shard_seam.py`)
 - Multi-worker scaling guards (`docs/source/introduction/scaling.rst`), tested at 8 ranks x 8 workers on CPU
   (`stable_datasets/tests/test_scaling_guards.py`)
   - `/dev/shm` headroom: before its workers start, `PlanLoader` measures one batch and warns once

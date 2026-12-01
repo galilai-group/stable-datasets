@@ -168,6 +168,15 @@ def _rows_or_none(x: Any) -> int | None:
     return None
 
 
+def _stream_report(explain: Any, analyze: bool, batches: int) -> Any:
+    """What an iterable source's own ``explain(analyze=..., batches=...)`` (a ``ShardStream``'s) returns, or ``None`` if it
+    takes other arguments or cannot describe itself."""
+    try:
+        return explain(analyze=analyze, batches=batches)
+    except TypeError:
+        return None
+
+
 def _rows_of(batch: Any, who: str) -> int:
     rows = _rows_or_none(batch)
     if rows is None:
@@ -928,6 +937,10 @@ class MixedLoader:
             if isinstance(c.obj, PlanLoader):
                 report = c.obj.explain(analyze=analyze, batches=batches)
             else:
+                explain = getattr(c.obj, "explain", None)
+                found = _stream_report(explain, analyze, batches) if callable(explain) else None
+                report = found if isinstance(found, LoaderExplainReport) else None
+            if report is None:
                 describe = getattr(c.obj, "describe", None)
                 description = describe() if callable(describe) else repr(c.obj)
                 if len(description) > 160:

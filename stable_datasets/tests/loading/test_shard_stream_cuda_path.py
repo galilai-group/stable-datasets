@@ -276,6 +276,20 @@ def test_ragged_cuda_streams_explain(ragged_tar, fake_cuda):  # noqa: F811
     assert "CUDA" in text.upper()
 
 
+def test_ragged_cuda_streams_mix(ragged_tar, ragged_parquet, fake_cuda):  # noqa: F811
+    from stable_datasets import DatasetMixer
+
+    mixer = DatasetMixer(
+        {"tar": _stream(ragged_tar, device="cuda"), "pq": _stream(ragged_parquet, device="cuda")},
+        counts={"tar": TOTAL, "pq": TOTAL},
+    )
+    loader = mixer.loader(
+        4, keys=("image", "label"), batching="stratified", loader_kwargs={"warn_fusion_breaks": False}
+    )
+    seen = labels(list(loader))
+    assert sorted(seen) == sorted(list(range(TOTAL)) * 2)
+
+
 def test_a_plan_loader_over_unequal_images_takes_the_same_canvas_path(tmp_path, fake_cuda, staged_kinds):  # noqa: F811
     from stable_datasets.loading import PlanLoader
     from stable_datasets.schema import Features, Image, Value
