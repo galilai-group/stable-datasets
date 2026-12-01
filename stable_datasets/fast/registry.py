@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ..fallbacks import warn_once
+
 
 FastStage = Literal["decode", "view"]
 SITES: tuple[FastStage, ...] = ("decode", "view")
@@ -138,6 +140,22 @@ def cuda_triton_available() -> bool:
         return bool(torch.cuda.is_available())
     except ImportError:
         return False
+
+
+def _unavailable(entry: FastEntry) -> tuple[str, str]:
+    """``(what is missing, how to fix it)`` for a registered entry whose runtime check fails."""
+    if entry.device == "cuda":
+        try:
+            import torch
+
+            if not torch.cuda.is_available():
+                return "no CUDA device is visible to PyTorch", "run on a GPU node (or use device='cpu')"
+        except ImportError:
+            return "PyTorch is not installed", "pip install torch"
+        return "Triton is not installed", "pip install triton (it ships with CUDA builds of PyTorch)"
+    if entry.device == "jax":
+        return "JAX is not installed", "pip install jax"
+    return "its runtime check failed", "see the entry's description"
 
 
 def _validate_stage(stage: str) -> FastStage:
@@ -295,6 +313,13 @@ def select_fast(
         )
 
     if not entry.is_available():
+        missing, fix = _unavailable(entry)
+        warn_once(
+            f"fast:{entry.name}",
+            f"FAST path {entry.name!r} is unavailable ({missing}): running the reference path, which is much slower",
+            fix=fix,
+            stacklevel=3,
+        )
         return FastSelection(
             stage=valid_stage,
             codec=str(codec),

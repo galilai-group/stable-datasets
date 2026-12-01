@@ -24,6 +24,7 @@ import numpy as np
 from ..codecs import h264
 from ..codecs.base import Units
 from ..codecs.video import H264, JpegFrames, decode_gops, yuv420_to_rgb
+from ..fallbacks import warn_once
 from .gpu_jpeg import DecodedCanvas
 
 
@@ -123,10 +124,18 @@ def fast_decode_h264_cpu(plan, planner, buf, piece_start, *, device: str | None 
     conversion."""
     n, frames, ch, cw = _canvas_shape(plan, planner)
     canvas = np.zeros((n, frames, ch, cw, 3), np.uint8)
+    have_av = _have_av()
+    if not have_av:
+        warn_once(
+            "pyav:missing",
+            "H.264 clips decode with the pure-Python reference decoder because PyAV is not installed",
+            fix="pip install av (a prebuilt wheel with libavcodec: no compiler or system ffmpeg needed)",
+            stacklevel=3,
+        )
     for i, (header, ids, pieces) in enumerate(_clips(plan, buf, piece_start)):
         if not len(ids):
             continue
-        planes = (_planes_av if _have_av() else decode_gops)(header, pieces, ids, plan.clip[i])
+        planes = (_planes_av if have_av else decode_gops)(header, pieces, ids, plan.clip[i])
         _fill(canvas[i], planes, plan.clip[i], planner.records.row(int(plan.record[i])), plan.spatial_boxes[i])
     return _canvas_of(plan, planner, canvas)
 
@@ -178,7 +187,13 @@ def fast_decode_h264_cuda(plan, planner, buf, piece_start, *, device: str | None
     try:
         batch = gpu_h264.prepare_samples(clips)
         Y, U, V = gpu_h264.decode(batch, device=device or "cuda")[0]
-    except (ValueError, h264.UnsupportedStream):
+    except (ValueError, h264.UnsupportedStream) as e:
+        warn_once(
+            f"h264:gpu-to-cpu:{str(e)[:80]}",
+            f"the Triton H.264 decoder cannot take this batch ({e}): decoding it on the CPU",
+            fix="re-encode the videos to one coded size and the supported H.264 subset (see stable_datasets.fast.gpu_h264)",
+            stacklevel=3,
+        )
         return fast_decode_h264_cpu(plan, planner, buf, piece_start)
     cl, cr, ct, cb = batch.crop
     Y = Y[:, 2 * ct : Y.shape[1] - 2 * cb, 2 * cl : Y.shape[2] - 2 * cr]

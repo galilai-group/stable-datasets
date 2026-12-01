@@ -3,6 +3,7 @@ __version__ = "0.0.0a1"
 from . import features, images, timeseries, video
 from .codecs import AudioPrep, ImagePrep, SeriesPrep, TextPrep, VideoPrep
 from .dataset import StableDataset, StableDatasetDict
+from .fallbacks import PerformanceWarning
 from .load import load_dataset
 from .materialize import MaterializeWarning
 from .schema import (
@@ -52,6 +53,7 @@ __all__ = [
     "ImagePrep",
     "MaterializeWarning",
     "Mask",
+    "PerformanceWarning",
     "ResizedImageStorage",
     "Sequence",
     "Series",

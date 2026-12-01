@@ -14,7 +14,6 @@ optional; ``nvcomp`` optionally decompresses chunks on the GPU (``VolumeChunks(g
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +21,7 @@ from typing import Any
 
 import numpy as np
 
+from ..fallbacks import warn_once
 from .base import Units, cover_grid_or_regions, grid_cover, ragged_unit_ranges
 from .chunks import COMPRESSIONS, _compressor, _decompressor, chunk_boxes
 from .prepare import Prep
@@ -301,7 +301,6 @@ def decode_region(chunks: Mapping[int, bytes], meta: Mapping, box, *, allow_miss
 
 
 _NVCOMP_ALGORITHMS = {"zstd": "Zstd", "lz4": "LZ4"}
-_warned: set[str] = set()
 
 
 def nvcomp_available() -> bool:
@@ -318,13 +317,12 @@ def _gpu_decompress(blobs: Sequence[bytes], compression: str) -> list[bytes] | N
     """The chunks decompressed together on the GPU by nvcomp, or None (use the CPU) when nvcomp cannot."""
     algorithm = _NVCOMP_ALGORITHMS.get(compression)
     if algorithm is None or not nvcomp_available():
-        if "unavailable" not in _warned:
-            _warned.add("unavailable")
-            warnings.warn(
-                "VolumeChunks(gpu=True) needs the nvcomp package, CUDA and zstd or lz4 chunks: decompressing on the CPU",
-                RuntimeWarning,
-                stacklevel=3,
-            )
+        warn_once(
+            "nvcomp:unavailable",
+            "VolumeChunks(gpu=True) needs the nvcomp package, CUDA and zstd or lz4 chunks: decompressing on the CPU",
+            fix="pip install nvidia-nvcomp-cu12 on a CUDA node (or pass gpu=False to silence this)",
+            stacklevel=3,
+        )
         return None
     try:
         import torch
@@ -336,9 +334,11 @@ def _gpu_decompress(blobs: Sequence[bytes], compression: str) -> list[bytes] | N
         )
         return [torch.as_tensor(d, device="cuda").cpu().numpy().tobytes() for d in decoded]
     except Exception as e:  # a failed GPU decode is never a failed batch: the CPU decodes it
-        if "failed" not in _warned:
-            _warned.add("failed")
-            warnings.warn(f"nvcomp could not decompress the chunks ({e!r}): decompressing on the CPU", RuntimeWarning)
+        warn_once(
+            "nvcomp:failed",
+            f"nvcomp could not decompress the chunks ({e!r}): decompressing on the CPU",
+            fix="check the nvcomp / CUDA install (pip install -U nvidia-nvcomp-cu12), or pass gpu=False",
+        )
         return None
 
 

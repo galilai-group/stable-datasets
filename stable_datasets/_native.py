@@ -8,7 +8,8 @@ read-only, over quota or ``noexec``, into ``<tempdir>/stable-datasets-<uid>`` (n
     lib = _native.load("jpeg_restart.c", libs=["jpeg"], csrc_dir=..., prebuilt_dir=...)
 
 ``NATIVE_CFLAGS`` replaces ``-O2``, e.g. ``"-O1 -g -fsanitize=address"`` for the fuzz tests (a separate build in the
-cache). Where they cannot be built, callers fall back to slower paths and warn once (``fallback()``).
+cache). Where they cannot be built (no C compiler or libjpeg headers), callers fall back to slower paths that need
+neither, and emit one ``PerformanceWarning`` per reason (``fallback()``).
 """
 
 import ctypes
@@ -17,7 +18,8 @@ import os
 import re
 import subprocess
 import tempfile
-import warnings
+
+from .fallbacks import warn_once
 
 
 def _flags(libs):
@@ -100,6 +102,11 @@ def _unusable_dir(err):
     return isinstance(err, (PermissionError, NotADirectoryError)) or bool(_UNUSABLE_DIR.search(str(err)))
 
 
+def _first_error(stderr):
+    lines = [x.strip() for x in (stderr or "").splitlines() if x.strip()]
+    return next((x for x in lines if "error" in x.lower()), lines[0] if lines else "compiler failed")
+
+
 def _build(name, path, libs, cflags, so):
     if not os.path.exists(so):
         os.makedirs(os.path.dirname(so), exist_ok=True)
@@ -116,7 +123,7 @@ def _build(name, path, libs, cflags, so):
         except subprocess.CalledProcessError as e:
             if os.path.exists(tmp):
                 os.unlink(tmp)
-            raise OSError(f"building {name} failed:\n{e.stderr}") from None
+            raise OSError(f"building {name} failed: {_first_error(e.stderr)}\n{e.stderr}") from None
         os.replace(tmp, so)  # atomic: concurrent processes may build at once
     return so
 
@@ -125,14 +132,12 @@ HOW = (
     "for the fast path install a C compiler and libjpeg-turbo's headers (apt install build-essential "
     "libjpeg-turbo8-dev; brew install jpeg-turbo; conda install -c conda-forge compilers libjpeg-turbo), then run again"
 )
-_warned = set()
 
 
-def fallback(what, err):
-    """Warn once per process that ``what`` runs a slower path because a C helper could not be built (``err``)."""
-    if what not in _warned:
-        _warned.add(what)
-        warnings.warn(f"stable_datasets: {what} ({err}); {HOW}", RuntimeWarning, stacklevel=3)
+def fallback(what, err, *, key=None, fix=HOW):
+    """Warn once per process (``PerformanceWarning``) that ``what`` runs a slower path because a C helper could not be
+    built (``err``); ``fix`` says what to install."""
+    warn_once(key or what, f"{what} ({err})", fix=fix, stacklevel=3)
 
 
 def usable_cpus():

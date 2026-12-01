@@ -20,8 +20,10 @@ import pytest
 from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import strategies as st
 
+from stable_datasets import PerformanceWarning
 from stable_datasets.codecs import _jpeg_recode as numba_recode
 from stable_datasets.codecs import jpeg_restart as codec
+from stable_datasets.fallbacks import reset_fallbacks
 
 
 PIL = pytest.importorskip("PIL.Image")
@@ -231,14 +233,12 @@ def test_jpegtran_fallback_matches(blobs):
     from unittest import mock
 
     want = recode(blobs, fast=False)
+    reset_fallbacks()  # one warning per process: every example must see it again
 
     def unbuildable():
         raise OSError("no C compiler")
 
-    with mock.patch.object(codec, "_restart", unbuildable), pytest.warns(RuntimeWarning, match="jpegtran"):
-        from stable_datasets import _native
-
-        _native._warned.clear()
+    with mock.patch.object(codec, "_restart", unbuildable), pytest.warns(PerformanceWarning, match="jpegtran"):
         got = recode(blobs, fast=True)
     assert got == want
 

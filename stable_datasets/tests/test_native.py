@@ -6,7 +6,7 @@ import warnings
 
 import pytest
 
-from stable_datasets import _native
+from stable_datasets import PerformanceWarning, _native
 
 
 pytestmark = pytest.mark.skipif(shutil.which("cc") is None, reason="needs a C compiler")
@@ -88,8 +88,7 @@ def test_a_compile_error_raises_and_does_not_retry_in_the_temp_dir(tmp_path, mon
 
 
 def test_fallback_warns_once_per_what():
-    _native._warned.discard("test-what")
-    with pytest.warns(RuntimeWarning, match="test-what"):
+    with pytest.warns(PerformanceWarning, match="test-what"):
         _native.fallback("test-what", OSError("boom"))
     with warnings.catch_warnings():
         warnings.simplefilter("error")

@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from ...fallbacks import warn_once
 from ..trailing import apply_staged, run_trailing_ops, trailing_arrays
 from . import kernels
 from .kernels import PATCH, Views, view_frames, view_patches
@@ -770,8 +771,20 @@ def _run_sparse_cpu_or_torch(
     return toks
 
 
+def _triton_on(t: torch.Tensor) -> bool:
+    """True for a CUDA tensor with Triton installed; a CUDA tensor without Triton runs the PyTorch path (warns once)."""
+    if triton is None and t.is_cuda:
+        warn_once(
+            "triton:missing",
+            "CUDA view kernels run as plain PyTorch ops because Triton is not installed",
+            fix="pip install triton (it ships with CUDA builds of PyTorch)",
+            stacklevel=3,
+        )
+    return triton is not None and t.is_cuda
+
+
 def _can_use_triton_canvas(src_t: torch.Tensor, channels_ok: bool) -> bool:
-    return triton is not None and src_t.is_cuda and channels_ok and src_t.dtype in (torch.uint8, torch.float32)
+    return _triton_on(src_t) and channels_ok and src_t.dtype in (torch.uint8, torch.float32)
 
 
 def _execute_single_stream_branch(
@@ -860,7 +873,7 @@ def _paired_nearest_crop_flip(
     vh, vw = mask.shape[-2], mask.shape[-1]
     dev = mask.device
 
-    if triton is not None and mask.is_cuda and mask.ndim in (3, 4):
+    if _triton_on(mask) and mask.ndim in (3, 4):
         squeeze_c = mask.ndim == 3
         m4 = mask.unsqueeze(1) if squeeze_c else mask
         c = m4.shape[1]

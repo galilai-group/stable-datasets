@@ -26,6 +26,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from ..fallbacks import active_fallbacks
 from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
@@ -199,6 +200,8 @@ class LoaderExplainReport:
     prefetch: int = 2
     stage_note: str | None = None
     shm: ShmEstimate | None = None
+    fallbacks: tuple[tuple[str, str], ...] = ()
+    """``(key, message)`` of every ``PerformanceWarning`` fallback taken in this process (``stable_datasets.fallbacks``)."""
 
     def __str__(self) -> str:
         lines = [
@@ -239,6 +242,12 @@ class LoaderExplainReport:
         if self.transform_report is not None:
             for line in str(self.transform_report).splitlines():
                 lines.append(f"  {line}")
+        if self.fallbacks:
+            lines.append(
+                f"  fallbacks ({len(self.fallbacks)}): slower paths active in this process (PerformanceWarning)"
+            )
+            for key, message in self.fallbacks:
+                lines.append(f"    - [{key}] {message.removeprefix('stable_datasets: ')}")
         if self.analyze is not None:
             a = self.analyze
             dct_part = f", dct_scale={a.effective_dct_scale}" if a.effective_dct_scale is not None else ""
@@ -2118,6 +2127,7 @@ class PlanLoader:
             prefetch=self.prefetch,
             stage_note=stage_note,
             shm=self.shm_estimate(),
+            fallbacks=tuple(active_fallbacks().items()),
         )
 
     def _run_analyze(self, num_batches: int) -> AnalyzeStats:

@@ -22,6 +22,7 @@ pytest.importorskip("lz4")
 import stable_datasets.codecs.volume as volume_codec
 import stable_datasets.loading.engine as engine
 import stable_datasets.transforms as T
+from stable_datasets import PerformanceWarning
 from stable_datasets.cache import open_cache
 from stable_datasets.codecs import VolumeChunks, VolumeData, load_volume
 from stable_datasets.codecs.volume import decode_region, encode_volume, foreground_points
@@ -250,14 +251,13 @@ def test_foreground_points_are_per_class_and_inside_their_class():
 
 def test_nvcomp_missing_falls_back_to_the_cpu_with_one_warning(monkeypatch):
     monkeypatch.setattr(volume_codec, "nvcomp_available", lambda: False)
-    monkeypatch.setattr(volume_codec, "_warned", set())
     array = volume(0)
     blobs, meta = encode_volume(array[None], 8, "zstd")
     codec = VolumeChunks(("image",), gpu=True)
     row = {"shape": np.array(array.shape), "chunk": np.array([8, 8, 8]), "arrays": [meta]}
     box = np.array([0, 0, 0, 10, 10, 10])
     ids = np.arange(len(blobs))
-    with pytest.warns(RuntimeWarning, match="nvcomp"):
+    with pytest.warns(PerformanceWarning, match="nvcomp"):
         out = codec.decode_units(None, [blobs[i] for i in ids], ids, row, box)
     np.testing.assert_array_equal(out["image"][0], array[:10, :10, :10])
     with warnings.catch_warnings():

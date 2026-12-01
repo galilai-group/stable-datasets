@@ -13,7 +13,6 @@ Nothing here imports ``torch`` or ``jax`` until a callable is actually compiled.
 from __future__ import annotations
 
 import sys
-import warnings
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
@@ -35,9 +34,10 @@ def array_kind(x: Any) -> Kind | None:
 
 
 def _warn_fallback(message: str) -> None:
+    from ..fallbacks import warn_once
     from ..transforms.explain import CompileFallbackWarning
 
-    warnings.warn(message, CompileFallbackWarning, stacklevel=3)
+    warn_once(f"compile:{message}", message, category=CompileFallbackWarning, stacklevel=4)
 
 
 class TrailingCompiled:

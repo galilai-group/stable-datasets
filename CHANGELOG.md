@@ -12,6 +12,26 @@
   - `RecordIndex` and the `Records` built from it pickle as the index directory: spawned workers map the node's shared
     `MAP_SHARED` pages (`Pss` is about `Rss / N` in `/proc/<pid>/smaps_rollup`) instead of unpickling a private copy of
     every column
+- `PerformanceWarning`: every fallback to a slower path warns once per reason per process, with the fix
+  (`docs/source/introduction/fallbacks.rst`)
+  - `stable_datasets.PerformanceWarning` (a `UserWarning`) and `stable_datasets.fallbacks.warn_once(key, message,
+    fix=...)`, `active_fallbacks()`, `reset_fallbacks()`; fallbacks are recorded even when the warning is filtered.
+    `CompileFallbackWarning` is now a `PerformanceWarning` too. **The C-helper, `nvcomp` and `jpegtran` fallbacks
+    warn with `PerformanceWarning` instead of `RuntimeWarning`.**
+  - covered: the `pread_many` and `jpeg_restart` C helpers, `ImagePrep` JPEG encoding and re-coding, PyAV, Triton
+    (GPU views and `FAST` entries that are unavailable at selection), the Triton H.264 decoder handing a batch to the
+    CPU, `nvcomp`, and `torch.compile` / `jax.jit` of trailing ops
+  - `PlanLoader.explain()` ends with a `fallbacks (n)` section listing every one taken in the process
+    (`LoaderExplainReport.fallbacks`); `explain(analyze=True)` reads a batch first so read and decode fallbacks show
+- Zero-compile CPU paths, for clean nodes with no `gcc`, `libjpeg-turbo8-dev` or `jpegtran`
+  - without the `pread_many` helper, `LocalSource` reads with a bounded `ThreadPoolExecutor` of `os.preadv` calls (the
+    GIL is released inside each read) instead of one sequential loop; same bytes, tested against the C helper
+  - without the `jpeg_restart` helper, `jpeg_restart.encode(rgb, quality, interval)` encodes with Pillow's prebuilt
+    libjpeg (`restart_marker_blocks`), byte-identical to the C encoder (`simplejpeg` plus re-coding on an older
+    Pillow); `ImagePrep` with `restart_interval > 1` uses the same path instead of requiring `jpegtran`
+  - `to_restart` without the helper works with `numba` alone for baseline frames (also without `numba` it now says
+    so instead of failing on a missing symbol), and `ImagePrep` falls back to a lossy Pillow re-encode, warned, for a
+    frame that needs `jpegtran`/libjpeg instead of raising
 
 - End-to-end scenario tests (`stable_datasets/tests/scenarios/`): real `PlanLoader`, real Lance / `ResizedImageStorage`
   stores on `tmp_path`, spawned workers, no network, about 50 s on CPU. Multi-epoch training loops with DINO

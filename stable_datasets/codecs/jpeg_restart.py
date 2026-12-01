@@ -12,11 +12,12 @@ column, so batches go between lance, numba and C without copies.
     out, out_off, status = to_restart(buf, off)   lossless re-code: baseline, a restart marker after every MCU,
                                               standard Huffman tables, COM markers kept -- libjpeg in C, the same
                                               bytes as `jpegtran -restart 1B` (no GIL)
-    buf, off = encode(rgb, quality)           RGB frames -> JPEGs with a restart marker after every MCU, as encoded
+    buf, off = encode(rgb, quality, interval)  RGB frames -> JPEGs with a restart marker every `interval` MCUs, as encoded
     seg, seg_off, ok = segment_lengths(buf, off, info)   per-MCU entropy-segment lengths of restart-coded frames
     frames_of(buf, off)                       frame i as a numpy view
 
-Whole-frame decoders are in decoders.py.
+Whole-frame decoders are in decoders.py. Without the C helper (no compiler or libjpeg headers) to_restart runs the
+numba port and jpegtran, encode runs Pillow, and each warns once (``PerformanceWarning``).
 """
 
 import ctypes
@@ -259,28 +260,22 @@ def to_restart(buf, off, interval=1, fast=True):
     return _slow_ones(out, out_off, status, buf, off, lambda b, o: _many(lib.restart_many, b, o, interval))
 
 
-def encode(rgb, quality=90):
-    """RGB frames, (n, h, w, 3) uint8 -> (buf, off): baseline JPEGs, 4:2:0, with a restart marker after every MCU
-    written as libjpeg encodes them (Pillow's settings, so Pillow's pixels; no re-coding pass). Runs without the GIL.
-    Without the C helper: simplejpeg encodes, then to_restart re-codes."""
+def encode(rgb, quality=90, interval=1):
+    """RGB frames, (n, h, w, 3) uint8 -> (buf, off): baseline JPEGs, 4:2:0, with a restart marker every ``interval``
+    MCUs written as libjpeg encodes them (Pillow's settings, so Pillow's pixels; no re-coding pass). Runs without the GIL.
+    Without the C helper (no compiler or libjpeg headers): Pillow's prebuilt libjpeg encodes the same bytes, one frame
+    at a time (``PerformanceWarning``)."""
     rgb = np.ascontiguousarray(rgb, np.uint8)
     n, h, w, _ = rgb.shape
     off = np.zeros(n + 1, np.int64)
     try:
         lib = _restart()
-    except OSError:
-        import simplejpeg
-
-        parts = [np.frombuffer(simplejpeg.encode_jpeg(f, quality, colorsubsampling="420"), np.uint8) for f in rgb]
-        off[1:] = np.cumsum([len(p) for p in parts])
-        out, out_off, status = to_restart(np.concatenate(parts) if parts else np.zeros(0, np.uint8), off)
-        if (status < 0).any():
-            raise ValueError("re-coding encoded frames failed")
-        return out, out_off
+    except OSError as e:
+        return _encode_without_c(rgb, quality, interval, str(e).splitlines()[0])
     cap = n * (h * w // 2 + 4096)
     while True:
         out = np.empty(cap, np.uint8)
-        r = lib.encode_restart_many(rgb.ctypes.data, n, h, w, quality, 1, out.ctypes.data, cap, off.ctypes.data)
+        r = lib.encode_restart_many(rgb.ctypes.data, n, h, w, quality, interval, out.ctypes.data, cap, off.ctypes.data)
         if r >= 0:
             return out[:r], off
         if r == -1:
@@ -288,22 +283,87 @@ def encode(rgb, quality=90):
         cap *= 2
 
 
+def install_hint(*, jpegtran):
+    """What to install, for the JPEG warnings: prebuilt wheels and packages first, then the compiler route."""
+    from .._native import HOW
+
+    steps = []
+    if numba is None:
+        steps.append("pip install numba (a prebuilt wheel: no compiler needed)")
+    if jpegtran and shutil.which("jpegtran") is None:
+        steps.append("install jpegtran (apt install libjpeg-turbo-progs)")
+    return "; ".join([*steps, HOW]) if steps else HOW
+
+
+def _pillow_restart(rgb, quality, interval):
+    """Frames encoded by Pillow with a restart marker every ``interval`` MCUs, or None when this Pillow predates
+    ``restart_marker_blocks``."""
+    import io
+
+    from PIL import Image
+
+    parts = []
+    for frame in rgb:
+        b = io.BytesIO()
+        Image.fromarray(frame).save(b, "JPEG", quality=quality, subsampling=2, restart_marker_blocks=interval)
+        data = b.getvalue()
+        if not 0 <= data.find(b"\xff\xdd") < data.find(b"\xff\xda"):  # no DRI before the scan: option ignored
+            return None
+        parts.append(np.frombuffer(data, np.uint8))
+    return parts
+
+
+def _encode_without_c(rgb, quality, interval, err):
+    from .._native import fallback
+
+    fallback(
+        "encoding restart-marker JPEGs runs in Pillow, one frame at a time, because the C helper could not be built",
+        err,
+        key="native:jpeg_restart:encode",
+        fix=install_hint(jpegtran=False),
+    )
+    parts = _pillow_restart(rgb, quality, interval)
+    off = np.zeros(len(rgb) + 1, np.int64)
+    if parts is None:  # Pillow without restart_marker_blocks: plain encode, then re-code
+        import simplejpeg
+
+        parts = [np.frombuffer(simplejpeg.encode_jpeg(f, quality, colorsubsampling="420"), np.uint8) for f in rgb]
+        off[1:] = np.cumsum([len(p) for p in parts])
+        out, out_off, status = to_restart(np.concatenate(parts) if parts else np.zeros(0, np.uint8), off, interval)
+        if (status < 0).any():
+            raise ValueError("re-coding encoded frames failed")
+        return out, out_off
+    off[1:] = np.cumsum([len(p) for p in parts])
+    return (np.concatenate(parts) if parts else np.zeros(0, np.uint8)), off
+
+
 def _without_c(buf, off, interval, err):
-    """to_restart where the C re-coder could not be built: the fast path's numba port (_jpeg_recode.py, the same bytes),
-    and jpegtran (libjpeg, as restart_many) for the frames it does not handle."""
-    from .._native import HOW, fallback
+    """to_restart where the C re-coder could not be built: the fast path's numba port (_jpeg_recode.py, the same bytes,
+    interval 1 only), and jpegtran (libjpeg, as restart_many) for the frames it does not handle."""
+    from .._native import fallback
     from . import _jpeg_recode as recode
 
     have_jpegtran = shutil.which("jpegtran") is not None
-    if interval == 1:
-        fallback("re-coding runs the fast path in numba, and jpegtran (one process per frame) for the rest", err)
+    fix = install_hint(jpegtran=True)
+    fast = interval == 1 and recode.numba is not None
+    fallback(
+        "re-coding JPEGs runs "
+        + ("the fast path in numba" if fast else "without the C helper")
+        + (", and jpegtran (one process per frame) for the rest" if have_jpegtran else " (no jpegtran either)")
+        + " because the C helper could not be built",
+        err,
+        key="native:jpeg_restart:recode",
+        fix=fix,
+    )
+    if fast:
         out, out_off, status = recode.fast_restart_many(buf, off)
     else:
         out, out_off, status = np.zeros(0, np.uint8), np.zeros(len(off), np.int64), np.full(len(off) - 1, 2, np.int32)
     if (status == 2).any() and not have_jpegtran:
         raise OSError(
-            f"stable_datasets.codecs.jpeg_restart cannot re-code {int((status == 2).sum())} frames (progressive, non-standard Huffman tables, "
-            f"...): they need libjpeg, and its C re-coder could not be built ({err}) nor is jpegtran installed; {HOW}"
+            f"stable_datasets.codecs.jpeg_restart cannot re-code {int((status == 2).sum())} frames (progressive, "
+            f"non-standard Huffman tables, ...): they need libjpeg, and its C re-coder could not be built ({err}) "
+            f"nor is jpegtran installed; {fix}"
         )
     return _slow_ones(out, out_off, status, buf, off, lambda b, o: _jpegtran_many(b, o, interval))
 

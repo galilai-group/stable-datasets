@@ -3,8 +3,9 @@
     reader = PreadMany(threads=16)
     reader(fds, src, dst, n, buf)   # buf[dst[i]:dst[i] + n[i]] = file fds[i] bytes src[i]:src[i] + n[i]
 
-The C loop (csrc/pread_many.c) is compiled once (_native.py; needs a C compiler); without one, a Python loop does the
-same reads.
+The C loop (csrc/pread_many.c) is compiled once (_native.py; needs a C compiler). Without one (a clean node with no
+gcc), the same thread pool issues one ``os.preadv`` per range from Python: the GIL is released inside each syscall, so
+reads still overlap, and the pool bounds the concurrency. It reads the same bytes, and warns once (PerformanceWarning).
 """
 
 import ctypes
@@ -25,6 +26,18 @@ def _lib():
     return lib
 
 
+def _pread_py(fd, src, dst, n, buf, a, b):
+    """Reads ``a`` to ``b`` in Python: ``os.preadv`` straight into ``buf`` (no copy), looping over short reads."""
+    mv = memoryview(buf)
+    for i, f, p, d, size in zip(range(a, b), fd[a:b].tolist(), src[a:b].tolist(), dst[a:b].tolist(), n[a:b].tolist()):
+        end = d + size
+        while d < end:
+            k = os.preadv(f, [mv[d:end]], p)
+            if k <= 0:
+                raise OSError(f"pread ended early at read {i}")
+            d, p = d + k, p + k
+
+
 class PreadMany:
     def __init__(self, threads=16):
         try:
@@ -32,7 +45,14 @@ class PreadMany:
         except (OSError, subprocess.CalledProcessError) as e:
             from .._native import fallback
 
-            fallback("preads run in a Python loop, holding the GIL between reads", str(e).splitlines()[0])
+            fallback(
+                "batched reads run on a Python os.pread thread pool (the GIL is held between reads) because the C "
+                "helper could not be built",
+                str(e).splitlines()[0],
+                key="native:pread_many",
+                fix="for the fast path install a C compiler (apt install build-essential; conda install -c "
+                "conda-forge compilers), then run again",
+            )
             self.lib = None
         self.pool = ThreadPoolExecutor(threads)
         self.threads = threads
@@ -57,13 +77,6 @@ class PreadMany:
                 if r < 0:
                     raise OSError(f"pread failed or ended early at read {a - 1 - r}")
                 return
-            mv = memoryview(buf)
-            for i in range(a, b):
-                d, p, e = dst[i], src[i], dst[i] + n[i]
-                while d < e:
-                    k = os.preadv(int(fd[i]), [mv[d:e]], int(p))
-                    if k <= 0:
-                        raise OSError(f"pread ended early at read {i}")
-                    d, p = d + k, p + k
+            _pread_py(fd, src, dst, n, buf, a, b)
 
         list(self.pool.map(run, parts))

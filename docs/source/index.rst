@@ -48,6 +48,7 @@ If you would like to start testing or contribute to ``stable-datasets`` then ple
    introduction/materialize
    introduction/resume
    introduction/scaling
+   introduction/fallbacks
    introduction/tile_storage
    introduction/showcase
    introduction/contributing
