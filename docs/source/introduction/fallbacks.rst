@@ -64,8 +64,10 @@ What falls back, and what to install
      - Pillow's prebuilt libjpeg, one frame at a time, with ``restart_marker_blocks`` (identical bytes to the C
        encoder); ``simplejpeg`` plus re-coding on a Pillow that predates that option
      - a compiler and libjpeg headers
-   * - ``ImagePrep`` frame that needs libjpeg (progressive, custom Huffman tables) and no ``jpegtran``
-     - Pillow decodes and re-encodes it: valid restart JPEG, but **lossy** (warned separately)
+   * - ``ImagePrep`` baseline RGB frame that needs libjpeg to re-code (custom Huffman tables) and no ``jpegtran``
+     - Pillow decodes and re-encodes it: valid restart JPEG, but **lossy** (warned separately). Progressive, CMYK,
+       grayscale and EXIF-rotated frames never attempt a lossless re-code: ``ImagePrep`` decodes and encodes them on
+       every path, with no extra warning
      - ``apt install libjpeg-turbo-progs``
    * - ``av`` (PyAV)
      - Pure-Python reference H.264 decoder

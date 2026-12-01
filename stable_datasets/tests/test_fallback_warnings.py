@@ -18,7 +18,7 @@ from PIL import Image
 
 import stable_datasets
 from stable_datasets import PerformanceWarning, _native
-from stable_datasets.codecs import ImagePrep, jpeg_restart
+from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_restart, reset_image_prep_stats
 from stable_datasets.codecs import volume as volume_codec
 from stable_datasets.fallbacks import active_fallbacks, reset_fallbacks, warn_once
 from stable_datasets.fast import registry, trailing, video_decode
@@ -355,11 +355,12 @@ def test_recode_with_neither_a_compiler_nor_jpegtran_says_what_to_install(no_com
             jpeg_restart.to_restart(buf, off)
 
 
-def test_image_prep_recodes_baseline_and_re_encodes_progressive_without_a_compiler(no_compiler):
+def test_image_prep_recodes_baseline_and_decodes_progressive_without_a_compiler(no_compiler):
     pytest.importorskip("numba")
     baseline = jpeg_bytes(photo(4), quality=90)
     progressive = jpeg_bytes(photo(5), quality=90, progressive=True)
     no_compiler()
+    reset_image_prep_stats()
     prep = ImagePrep()
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
@@ -372,9 +373,10 @@ def test_image_prep_recodes_baseline_and_re_encodes_progressive_without_a_compil
     )
     assert np.asarray(Image.open(io.BytesIO(out_p))).shape == (48, 64, 3)
     keys = set(active_fallbacks())
-    assert {"native:jpeg_restart:recode", "imageprep:lossy-recode"} <= keys
-    lossy = [m for m in messages(rec) if "lossy" in m]
-    assert len(lossy) == 1 and "install a C compiler" in lossy[0]
+    assert {"native:jpeg_restart:recode", "native:jpeg_restart:encode"} <= keys
+    # the header pass sends a progressive frame straight to the decode path, so no lossless re-code is attempted
+    assert "imageprep:lossy-recode" not in keys and not [m for m in messages(rec) if "lossy" in m]
+    assert image_prep_stats() == {"passthrough": 0, "recode": 1, "decoded": 2}
 
 
 def test_image_prep_resizes_and_encodes_without_a_compiler(no_compiler):
