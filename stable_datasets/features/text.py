@@ -238,7 +238,7 @@ class Tokens(FeatureType):
         :class:`~stable_datasets.loading.PlanLoader`.
         """
         from ..loading.plan import Records
-        from ..sources import LocalSource
+        from ..sources import open_source
 
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -276,7 +276,7 @@ class Tokens(FeatureType):
             off,
             {"dtype": np.dtype(self.dtype).str, "compression": self.compression},
         )
-        return records, LocalSource(records.files)
+        return records, open_source(records.files)
 
     def __repr__(self) -> str:
         parts = [f"dtype={self.dtype!r}"]

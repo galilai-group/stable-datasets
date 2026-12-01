@@ -41,18 +41,33 @@ def pack_loader(
     world_size: int | None = None,
     drop_last: bool = False,
     dct_scale: str | None = None,
+    remote: str | None = None,
+    store=None,
+    storage_options: dict | None = None,
+    source_options: dict | None = None,
     **kwargs,
 ):
     """A :class:`~stable_datasets.loading.PlanLoader` over the restart-coded JPEG ``column`` through the planner
     (``Planner`` + ``RestartJpeg``), so the ``FAST`` decode and view paths and partial-MCU decoding apply. It samples
     ``rows`` (physical rows; default every row of the dataset's view) with their ``tissue`` fractions, if given.
     Batches hold the image (key ``column``), ``label`` (that column of the dataset, if it is numeric) and the physical
-    row, ``record``."""
+    row, ``record``.
+
+    ``remote``: where :func:`stage_pack` put the pack (``"s3://bucket/ds"``, or a key prefix inside ``store``). The
+    pack's bytes are then read with range GETs by an :class:`~stable_datasets.sources.ObjectSource`
+    (``source_options``: its arguments; ``store``, ``storage_options``: see there) instead of from local disk; the
+    node still reads the dataset's own (small) label columns."""
     from ..codecs import RestartJpeg
     from ..loading import PlanLoader, Planner, SamplingIndex, coerce_sampler
-    from ..sources import LocalSource
+    from ..sources import open_source
 
-    records = packed_records(dataset, column)
+    if remote is None:
+        records = packed_records(dataset, column)
+    else:
+        from ..loading import Records
+
+        index = RecordIndex.open_remote(remote, store=store, storage_options=storage_options)
+        records = Records.from_index(index, _META)
     physical = np.arange(len(records)) if dataset._indices is None else dataset._indices
     positions = np.arange(len(physical)) if rows is None else np.asarray(rows, np.int64)
     labels = None
@@ -77,9 +92,11 @@ def pack_loader(
     )
     chain = dataset._transform if transforms is None else transforms
     planner = Planner(RestartJpeg(dct_scale=dct_scale or "1/1"), records, chain, index=index, sampler=resolved)
+    remote_args = {} if remote is None else {"store": store, "storage_options": storage_options}
+    source = open_source(records.files, **remote_args, **(source_options or {}))
     return PlanLoader(
         planner,
-        LocalSource(records.files),
+        source,
         batch_size,
         seed=seed,
         epoch=epoch,
@@ -87,6 +104,16 @@ def pack_loader(
         drop_last=drop_last,
         **kwargs,
     )
+
+
+def stage_pack(dataset, column: str, dest: str, *, store=None, storage_options: dict | None = None, **options):
+    """Upload the restart-coded JPEG pack of ``column`` and its index to ``dest`` (``"s3://bucket/ds"``, ``"gs://..."``,
+    ``"az://..."``, or a key prefix inside an ``obstore`` ``store``), the index's ``meta.json`` last, and return what
+    was written (:class:`~stable_datasets.sources.Staged`). The pack is built first if the node has none. Read it back
+    with ``pack_loader(dataset, column, ..., remote=dest)``. ``options``: :func:`~stable_datasets.sources.stage_files`'
+    ``chunk_size``, ``max_concurrency``, ``retries`` ... ."""
+    records = packed_records(dataset, column)
+    return records.source[0].upload(dest, store=store, storage_options=storage_options, **options)
 
 
 def packed_records(dataset, column: str):

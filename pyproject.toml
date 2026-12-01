@@ -64,6 +64,9 @@ slides = ["tifffile", "imagecodecs"]
 # 3D volumes: zstd/lz4 chunks, NIfTI and DICOM readers (stable_datasets.storage.VolumeStorage)
 volumes = ["zstandard", "lz4", "nibabel", "pydicom"]
 
+# Remote object stores (S3, GCS, Azure, HTTP) through obstore: stable_datasets.sources.ObjectSource
+remote = ["obstore>=0.8"]
+
 # Benchmark dependencies (profiling + SSL evaluation suite)
 benchmarks = [
     "psutil",
@@ -83,6 +86,7 @@ dev = [
     "stable-datasets[all]",
     "stable-datasets[slides]",
     "stable-datasets[volumes]",
+    "stable-datasets[remote]",
     "pytest",
     "coverage",
     "pytest-cov",

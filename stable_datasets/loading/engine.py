@@ -31,6 +31,7 @@ from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
 from ..fast.volume import execute_regions
+from ..sources.stats import SourceStats
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
 from ..transforms._paths import get_path
@@ -128,6 +129,11 @@ def _select_site2_view(
     return select_view_fast(raw, device=device, modality=modality, reference=reference)
 
 
+def _describe_source(source: Any) -> str | None:
+    describe = getattr(source, "describe", None)
+    return describe() if callable(describe) else None
+
+
 @dataclass(frozen=True)
 class AnalyzeStats:
     """Live runtime profiling metrics collected by ``PlanLoader.explain(analyze=True)``."""
@@ -148,6 +154,9 @@ class AnalyzeStats:
     effective_dct_scale: str | None = None
     fast_decode_name: str | None = None
     fast_view_name: str | None = None
+    remote: SourceStats | None = None
+    """What the batches cost on the network (requests, useful vs fetched bytes, requests/s): set when the loader's source
+    keeps ``stats()`` (``ObjectSource``)."""
 
     @property
     def byte_ratio(self) -> float:
@@ -200,6 +209,8 @@ class LoaderExplainReport:
     prefetch: int = 2
     stage_note: str | None = None
     shm: ShmEstimate | None = None
+    source: str | None = None
+    """``describe()`` of the loader's byte source, when it has one (``ObjectSource``)."""
     fallbacks: tuple[tuple[str, str], ...] = ()
     """``(key, message)`` of every ``PerformanceWarning`` fallback taken in this process (``stable_datasets.fallbacks``)."""
 
@@ -230,6 +241,8 @@ class LoaderExplainReport:
         elif self.worker_stages:
             lines.append(f"  execution: all stages on {'jax' if self.array_backend == 'jax' else 'CPU'} in {where}")
             lines.append(f"    stages: {' -> '.join(self.worker_stages)}")
+        if self.source is not None:
+            lines.append(f"  source: {self.source}")
         if self.shm is not None:
             lines.append(f"  shared memory: {self.shm}" + (f"; to fit: {self.shm.advice()}" if self.shm.tight else ""))
         if self.decode_fast is not None:
@@ -258,6 +271,8 @@ class LoaderExplainReport:
                 f"pread_calls={a.pread_calls}, "
                 f"{unit_label}={a.decoded_units}/{a.total_units} ({a.unit_ratio * 100:.1f}%)"
             )
+            if a.remote is not None:
+                lines.append(f"  remote ({a.batches} batch(es)): {a.remote}")
             lines.append(
                 f"  timings (ms): plan={a.plan_ms:.2f}, io={a.io_ms:.2f}, decode={a.decode_ms:.2f}, "
                 f"transform={a.transform_ms:.2f}, collate={a.collate_ms:.2f}, total={a.total_ms:.2f} "
@@ -422,13 +437,24 @@ def fetch_batch_bytes(
     reference: bool = False,
     drop_last: bool = False,
     cursor: int = 0,
+    plan: Plan | None = None,
 ) -> tuple[Plan, np.ndarray, np.ndarray]:
-    """CPU stage of codec-plan mode: plan batch ``b`` and read its compressed bytes (no decode)."""
-    plan, _ = _plan_for_batch(
-        planner, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
-    )
+    """CPU stage of codec-plan mode: plan batch ``b`` (unless ``plan`` already is it) and read its compressed bytes
+    (no decode)."""
+    if plan is None:
+        plan, _ = _plan_for_batch(
+            planner, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
+        )
     buf, piece_start = fetch(plan, source)
     return plan, buf, piece_start
+
+
+def prefetch_plan(source, plan: Plan) -> int:
+    """Ask ``source`` (if it can prefetch) to start reading ``plan``'s bytes; how many requests it started."""
+    prefetch = getattr(source, "prefetch", None)
+    if prefetch is None or len(plan.reads.size) == 0:
+        return 0
+    return int(prefetch(plan.reads.fid, plan.reads.offset, plan.reads.size))
 
 
 def prepare_site2(plan: Plan, planner: Planner, prepared: Any, view_plan: Any) -> Any:
@@ -551,10 +577,20 @@ def build_batch(
     layout: Literal["NCHW", "NHWC"] | None = None,
     fused_views: bool = True,
     cursor: int = 0,
+    plan: Plan | None = None,
 ) -> dict:
     """Build batch ``b`` from a codec ``Planner`` and ``ByteSource``."""
     plan, buf, piece_start = fetch_batch_bytes(
-        planner, source, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
+        planner,
+        source,
+        batch_size,
+        seed,
+        b,
+        epoch=epoch,
+        reference=reference,
+        drop_last=drop_last,
+        cursor=cursor,
+        plan=plan,
     )
     return decode_batch_bytes(
         planner,
@@ -1224,6 +1260,7 @@ def stage_codec_hybrid(
     pad_value: float | int = 0,
     decode_fast: FastSelection | None = None,
     cursor: int = 0,
+    plan: Plan | None = None,
 ) -> StagedBatch:
     """CPU stage of hybrid codec mode: fetch, CPU-decode, run the CPU prefix per sample, pack a canvas for the stream.
 
@@ -1231,7 +1268,16 @@ def stage_codec_hybrid(
     the CPU instead and a ``"ready"`` batch is returned.
     """
     plan, buf, piece_start = fetch_batch_bytes(
-        planner, source, batch_size, seed, b, epoch=epoch, reference=False, drop_last=drop_last, cursor=cursor
+        planner,
+        source,
+        batch_size,
+        seed,
+        b,
+        epoch=epoch,
+        reference=False,
+        drop_last=drop_last,
+        cursor=cursor,
+        plan=plan,
     )
     canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
         plan, planner, buf, piece_start, decode_fast=decode_fast, device="cpu"
@@ -2127,6 +2173,7 @@ class PlanLoader:
             prefetch=self.prefetch,
             stage_note=stage_note,
             shm=self.shm_estimate(),
+            source=_describe_source(self.source) if self._dataset_spec is None else None,
             fallbacks=tuple(active_fallbacks().items()),
         )
 
@@ -2135,6 +2182,7 @@ class PlanLoader:
         if eff is not None:
             num_batches = min(num_batches, eff)
 
+        remote_before = None
         total_samples = 0
         bytes_read = 0
         full_record_bytes = 0
@@ -2230,6 +2278,8 @@ class PlanLoader:
             rec = planner.records
             codec = planner.codec
             has_dct = hasattr(codec, "dct_scale")
+            source_stats = getattr(self.source, "stats", None)
+            remote_before = source_stats() if callable(source_stats) else None
             for step in range(num_batches):
                 b = self.start + step
                 t0 = time.perf_counter()
@@ -2321,6 +2371,9 @@ class PlanLoader:
                 collate_s += t5 - t4
 
         total_s = time.perf_counter() - t_all0
+        remote = None
+        if remote_before is not None:
+            remote = self.source.stats() - remote_before
         return AnalyzeStats(
             batches=num_batches,
             samples=total_samples,
@@ -2338,4 +2391,5 @@ class PlanLoader:
             effective_dct_scale=_format_dct_scales(observed_dct_scales),
             fast_decode_name=None if self.decode_fast is None else self.decode_fast.name,
             fast_view_name=None if self.view_fast is None else self.view_fast.name,
+            remote=remote,
         )

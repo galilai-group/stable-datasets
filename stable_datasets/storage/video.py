@@ -145,7 +145,7 @@ class VideoStorage(Storage):
 
         from ..codecs import get
         from ..loading import ClipWindows, PlanLoader, Planner, SamplingIndex, coerce_sampler
-        from ..sources import LocalSource
+        from ..sources import open_source
         from ._video_records import clip_records
 
         backend = dataset._backend
@@ -183,7 +183,7 @@ class VideoStorage(Storage):
         )
         return PlanLoader(
             planner,
-            LocalSource(records.files),
+            open_source(records.files),
             batch_size,
             seed=seed,
             epoch=epoch,

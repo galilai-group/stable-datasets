@@ -15,6 +15,28 @@
     source fragment once converted, for a disk too small for both stores
   - `StableDatasetDict.reencode`, `convert(..., finish=False)`, `RowStorage.layout_meta`, `storage.rows.encoded_batches`
     and `cache_metadata`; the schema-fingerprint error of a cache that was re-encoded in place says so
+- `ObjectSource`: async remote range reads on `obstore` (`stable_datasets.sources`, `docs/source/introduction/remote.rst`,
+  `examples/remote.py`)
+  - a `ByteSource` over `s3://`, `gs://`, `az://`, `http(s)://` or any obstore store, driven by the planner's
+    `RecordIndex` offsets, so partial and selective-MCU reads fetch only the bytes they need; batches are bitwise
+    identical to `LocalSource`'s (`read_ranges` and `read_into` keep the same contract, so a cache can wrap it)
+  - coalescing (`coalesce_gap`, `max_merged_size`; larger reads split into parallel requests), a `max_concurrency`
+    semaphore, retries with exponential backoff for transient errors, a per-attempt timeout
+  - seeded prefetch (`prefetch_batches`, `prefetch_bytes`): `PlanLoader` plans the batches a worker builds next from the
+    same `(seed, epoch, batch, cursor)` and the source fetches them in the background, so network latency hides behind
+    the training step; a read two upcoming batches share is fetched once
+  - `SourceStats` (requests, useful and fetched bytes, wasted-byte ratio, requests/sec, retries, prefetch hits);
+    `explain()` names the source and `explain(analyze=True)` adds a `remote (...)` line
+  - lifecycle: one asyncio loop per process on a daemon thread; pickles as its files and options and reconnects in
+    spawned workers; **a process forked after its parent used obstore raises** (obstore's runtime does not survive
+    `fork()`), so use `spawn`/`forkserver` workers; `MemoryStore` instances cannot be pickled
+  - `stage_files`, `stage_tree`, `RecordIndex.upload` / `RecordIndex.open_remote`, `storage.packed.stage_pack` and
+    `pack_loader(..., remote=...)`: staged uploads (parallel, multipart, retried, size-verified) with the commit files
+    (`_versions/`, `meta.json`, `_metadata.json`, `_SUCCESS`) written last
+  - `open_source(files, store=..., storage_options=...)` picks `ObjectSource` for remote URIs and `LocalSource`
+    otherwise; the pack, volume, video and text readers use it
+  - optional: `pip install 'stable-datasets[remote]'` (obstore). Without it, `http(s)://` reads fall back to a
+    `requests` thread pool with a `PerformanceWarning`; `s3://`, `gs://` and `az://` raise an `ImportError` naming the extra
 - Multi-worker scaling guards (`docs/source/introduction/scaling.rst`), tested at 8 ranks x 8 workers on CPU
   (`stable_datasets/tests/test_scaling_guards.py`)
   - `/dev/shm` headroom: before its workers start, `PlanLoader` measures one batch and warns once

@@ -78,6 +78,10 @@ What falls back, and what to install
    * - the Triton H.264 decoder cannot take a batch
      - CPU decode of that batch
      - re-encode to one coded size and the supported subset
+   * - ``obstore`` for ``http(s)://`` remote reads
+     - One request per read on a ``requests`` thread pool: no coalescing across reads, no async fan-out, no
+       prefetch overlap. ``s3://``, ``gs://`` and ``az://`` have no fallback and raise ``ImportError``
+     - ``pip install 'stable-datasets[remote]'``
    * - ``nvcomp`` for ``VolumeChunks(gpu=True)``
      - CPU zstd / lz4 decompression
      - ``pip install nvidia-nvcomp-cu12``

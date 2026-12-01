@@ -133,7 +133,7 @@ class VolumeStorage(RowStorage):
         from ..codecs.volume import VolumeChunks
         from ..loading import Foreground, PlanLoader, Planner, SamplingIndex, coerce_sampler
         from ..loading.engine import _V2_TRANSFORM_TYPES
-        from ..sources import LocalSource
+        from ..sources import open_source
         from ..transforms.compiler import CompiledPipeline
         from ..transforms.random import fold_random_apply
         from ..transforms.sources import resolve_sources
@@ -174,7 +174,7 @@ class VolumeStorage(RowStorage):
         planner = Planner(VolumeChunks(columns, gpu=gpu_decode), records, chain, index=index, sampler=resolved)
         return PlanLoader(
             planner,
-            LocalSource(records.files),
+            open_source(records.files),
             batch_size,
             seed=seed,
             epoch=epoch,
