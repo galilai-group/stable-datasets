@@ -64,6 +64,21 @@
     cursor into it, so elastic resume across world sizes stays exact (2 to 4 and 4 to 2 ranks, with and without
     `drop_last`); `state_dict()` records `"order"` and `load_state_dict` refuses a state saved under another order.
     `windowed_epoch_order(...)` is a pure helper other shard readers can call
+- `auto_tune(pipeline, storage="auto" | "nvme" | "nfs" | "s3")` and the planner cost-model simulator
+  (`stable_datasets.tuning`, `docs/source/introduction/auto_tune.rst`, `examples/auto_tune.py`)
+  - `detect_storage(path_or_url)`: object-store URLs (`s3://`, `gs://`, `az://`, `http(s)://`) are `"s3"`; paths on
+    NFS, Lustre, GPFS, Ceph, BeeGFS, CIFS or sshfs mounts (Linux `/proc/mounts`) are `"nfs"`; the rest is `"nvme"`.
+    `storage=` takes one word, a `StorageProfile` (bandwidth, read latency, decode cost, coalescing gap) or
+    `$SDS_STORAGE`
+  - `derive(pipeline, storage=...)`: a pure function from the pipeline's backward `Regions`, crop, clip and `mpp`
+    parameters and the profile to a `VolumeStorage` chunk (`RandomCrop((128,)*3)`: 64 on NVMe, 128 on NFS and S3),
+    `TileStorage` tile and level, `VideoStorage` `keyint`, `codec` and `short_edge`, `ResizedImageStorage`
+    `max_side`. The settings are part of the cache key, so tuned variants coexist in one cache directory
+  - `auto_tune(...)` runs the real `Planner` over synthetic metadata (no payload bytes) for each candidate layout,
+    scores `bytes / bandwidth + reads * latency + work * decode_cost` and returns a `TuningReport` with every
+    candidate's score, the minimum cache size, the time to first batch and the network bytes per epoch
+  - `stable_datasets.auto_tune` is a lazy top-level export; the minimum cache size is what a `CachedSource` needs as
+    `cache_limit` for a second epoch that reads nothing remote
 - Multi-worker scaling guards (`docs/source/introduction/scaling.rst`), tested at 8 ranks x 8 workers on CPU
   (`stable_datasets/tests/test_scaling_guards.py`)
   - `/dev/shm` headroom: before its workers start, `PlanLoader` measures one batch and warns once

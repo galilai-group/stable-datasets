@@ -34,6 +34,15 @@ from .storage import ResizedImageStorage
 from .utils import BaseDatasetBuilder
 
 
+def __getattr__(name):
+    # The auto-tuner pulls in the planner; import it on first use so ``import stable_datasets`` stays light.
+    if name == "auto_tune":
+        from .tuning import auto_tune
+
+        return auto_tune
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "images",
     "features",
@@ -72,5 +81,6 @@ __all__ = [
     "VideoPrep",
     "VideoRef",
     "VideoStorage",
+    "auto_tune",
     "load_dataset",
 ]
