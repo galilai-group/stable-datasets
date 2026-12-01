@@ -109,6 +109,26 @@ class ObStore:
         _runtime_check()
         await self.ob.put_async(self.store, key, data, **kw)
 
+    # Blocking calls for readers that stream on the caller's thread (raw shard streams).
+
+    def get_range_sync(self, key: str, start: int, length: int) -> bytes:
+        _runtime_check()
+        return bytes(self.ob.get_range(self.store, key, start=start, length=length))
+
+    def head_sync(self, key: str) -> dict[str, Any]:
+        """``{"size": int, "etag": str | None}`` of an object."""
+        _runtime_check()
+        meta = self.ob.head(self.store, key)
+        return {"size": int(meta["size"]), "etag": meta.get("e_tag")}
+
+    def list_sync(self, prefix: str | None = None) -> list[dict[str, Any]]:
+        """``{"path", "size", "etag"}`` of every object under ``prefix``, in key order."""
+        _runtime_check()
+        out: list[dict[str, Any]] = []
+        for batch in self.ob.list(self.store, prefix or None):
+            out.extend({"path": m["path"], "size": int(m["size"]), "etag": m.get("e_tag")} for m in batch)
+        return sorted(out, key=lambda m: m["path"])
+
     def describe(self) -> str:
         return repr(self.store)
 
@@ -175,6 +195,19 @@ class HttpFallbackStore:
 
     async def put(self, key: str, data, **kw) -> None:
         raise NotImplementedError("writing to an object store needs obstore: " + INSTALL_HINT)
+
+    def get_range_sync(self, key: str, start: int, length: int) -> bytes:
+        return self._range(key, start, length)
+
+    def head_sync(self, key: str) -> dict[str, Any]:
+        r = self._session().head(f"{self.root}/{key}", headers=self._headers, timeout=60, allow_redirects=True)
+        if r.status_code == 404:
+            raise FileNotFoundError(f"{self.root}/{key}")
+        r.raise_for_status()
+        return {"size": int(r.headers["Content-Length"]), "etag": r.headers.get("ETag")}
+
+    def list_sync(self, prefix: str | None = None) -> list[dict[str, Any]]:
+        raise NotImplementedError("listing an http(s):// root needs obstore (and a store that lists): " + INSTALL_HINT)
 
     def describe(self) -> str:
         return f"HttpFallbackStore({self.root!r})"

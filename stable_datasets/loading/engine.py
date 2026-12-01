@@ -976,6 +976,14 @@ def _read_dataset_samples(spec: _DatasetBatchSpec, b: int) -> tuple[list[dict[st
 def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
     """Build batch ``b`` from a dataset via its ``Storage`` read layer, slot compiler, Site-2 FAST, and collator."""
     samples, rng = _read_dataset_samples(spec, b)
+    return build_samples_batch(samples, spec, rng)
+
+
+def build_samples_batch(
+    samples: list[dict[str, Any]], spec: _DatasetBatchSpec, rng: np.random.Generator
+) -> dict[str, Any]:
+    """Transform and collate formatted ``samples`` into one batch: the slot compiler, Site-2 FAST view (on
+    ``spec.device``) and collator of a dataset loader. ``rng`` draws the transform parameters (a ``SampleRngs``)."""
     fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
     if fast_batch is not None:
         return fast_batch
@@ -1020,10 +1028,17 @@ def build_dataset_batch_staged(spec: _DatasetBatchSpec, b: int) -> StagedBatch:
     With a ``cuda`` split, the CPU-only prefix runs here and the GPU suffix is left for the main-process CUDA stream;
     otherwise the whole pipeline (including its CPU Site-2 fast path) runs here and the stream only copies the batch.
     """
+    samples, rng = _read_dataset_samples(spec, b)
+    return stage_samples_batch(samples, spec, rng, b)
+
+
+def stage_samples_batch(
+    samples: list[dict[str, Any]], spec: _DatasetBatchSpec, rng: np.random.Generator, b: int
+) -> StagedBatch:
+    """CPU stage of a CUDA loader for formatted ``samples`` (the tail of :func:`build_dataset_batch_staged`)."""
     if spec.cuda is None:
-        staged = StagedBatch("ready", batch=torch_default_convert(build_dataset_batch(spec, b)))
+        staged = StagedBatch("ready", batch=torch_default_convert(build_samples_batch(samples, spec, rng)))
     else:
-        samples, rng = _read_dataset_samples(spec, b)
         staged = _stage_dataset_samples(samples, spec, rng)
         staged.batch = torch_default_convert(staged.batch)
     staged.index = b
@@ -1373,6 +1388,93 @@ def finish_codec_hybrid(staged: StagedBatch, hybrid: _HybridStage, key: str, dev
     return to_device(batch, device)
 
 
+@dataclass(frozen=True)
+class _DatasetPipeline:
+    """A transform bound to the columns a loader feeds it: what ``PlanLoader.from_dataset`` and the shard streams share."""
+
+    columns: tuple[str, ...] | None
+    transform: Any
+    compiled: CompiledPipeline | None
+    view_plan: Any
+    ragged_keys: tuple[str, ...]
+    pad_value: float | int | dict[str, float | int]
+    modality: str | None
+    cuda: _CudaStage | None
+
+
+def _dataset_pipeline(
+    view,
+    transforms: Any,
+    *,
+    columns: Sequence[str] | None,
+    optimization,
+    device: str,
+    backend: str,
+    layout: str,
+    pad_value: float | int | Mapping[str, float | int] | None,
+    workers: int,
+    warn_fusion_breaks: bool,
+) -> _DatasetPipeline:
+    """Resolve, fold and compile ``transforms`` against ``view.features`` and select its Site-2 view and CUDA split.
+
+    ``view`` is anything with ``features`` (a dataset, or the column description of a shard stream)."""
+    reference = not optimization.fused_views
+    col_tuple: tuple[str, ...] | None = None
+    if columns is not None:
+        col_list = list(columns)
+        missing = [c for c in col_list if c not in view.features]
+        if missing:
+            raise KeyError(f"Unknown columns {missing!r}; available: {list(view.features.keys())}")
+        col_tuple = tuple(col_list)
+
+    active_transform = transforms
+    if isinstance(active_transform, Mapping):
+        active_transform = Compose(active_transform)
+    if isinstance(active_transform, _V2_TRANSFORM_TYPES) and not isinstance(active_transform, CompiledPipeline):
+        active_transform = resolve_sources(
+            fold_random_apply(active_transform), features=view.features, columns=col_tuple
+        )
+        active_transform = optimization.apply_to_chain(active_transform)
+
+    input_keys = list(view.features.keys()) if col_tuple is None else list(col_tuple)
+    compiled: CompiledPipeline | None = None
+    if active_transform is not None and isinstance(active_transform, _V2_TRANSFORM_TYPES):
+        raw_tf = active_transform.transform if isinstance(active_transform, CompiledPipeline) else active_transform
+        missing_src = [s.split(".", 1)[0] for s in raw_tf.sources if s.split(".", 1)[0] not in input_keys]
+        if missing_src:
+            raise KeyError(
+                f"Transform requires columns {missing_src!r} which are not in selected columns {input_keys!r}"
+            )
+        if not reference:
+            if isinstance(active_transform, CompiledPipeline):
+                compiled = active_transform
+            else:
+                compiled = compile_pipeline(raw_tf, input_keys=input_keys, warn_fusion_breaks=warn_fusion_breaks)
+
+    ragged_keys = _detect_ragged_keys(view.features, col_tuple)
+    modality = _infer_loader_modality(None, view, active_transform)
+    _, _, view_plan = _select_site2_view(
+        active_transform, "jax" if backend == "jax" else "cpu", bool(reference), modality=modality
+    )
+    resolved_pad_value = _resolve_pad_value(view.features, col_tuple, pad_value)
+
+    cuda_stage = None
+    if normalize_device(device) == "cuda" and not reference:
+        cuda_stage = _plan_cuda_stage(
+            active_transform, device=device, input_keys=input_keys, modality=modality, workers=int(workers)
+        )
+    return _DatasetPipeline(
+        columns=col_tuple,
+        transform=active_transform,
+        compiled=compiled,
+        view_plan=view_plan,
+        ragged_keys=ragged_keys,
+        pad_value=resolved_pad_value,
+        modality=modality,
+        cuda=cuda_stage,
+    )
+
+
 class PlanLoader:
     """Unified batch loader for both codec-indexed ``Planner``/``ByteSource`` stores and ``Storage``-backed datasets.
 
@@ -1586,36 +1688,19 @@ class PlanLoader:
         # Prepare a torch-formatted view with transform detached so PlanLoader runs transforms once via slot compiler.
         base_ds = dataset._shallow_copy(_format_type="torch", _transform=None)
 
-        col_tuple: tuple[str, ...] | None = None
-        if columns is not None:
-            col_list = list(columns)
-            missing = [c for c in col_list if c not in base_ds.features]
-            if missing:
-                raise KeyError(f"Unknown columns {missing!r}; available: {list(base_ds.features.keys())}")
-            col_tuple = tuple(col_list)
-
-        if isinstance(active_transform, Mapping):
-            active_transform = Compose(active_transform)
-        if isinstance(active_transform, _V2_TRANSFORM_TYPES) and not isinstance(active_transform, CompiledPipeline):
-            active_transform = resolve_sources(
-                fold_random_apply(active_transform), features=base_ds.features, columns=col_tuple
-            )
-            active_transform = optimization.apply_to_chain(active_transform)
-
-        input_keys = list(base_ds.features.keys()) if col_tuple is None else list(col_tuple)
-        compiled: CompiledPipeline | None = None
-        if active_transform is not None and isinstance(active_transform, _V2_TRANSFORM_TYPES):
-            raw_tf = active_transform.transform if isinstance(active_transform, CompiledPipeline) else active_transform
-            missing_src = [s.split(".", 1)[0] for s in raw_tf.sources if s.split(".", 1)[0] not in input_keys]
-            if missing_src:
-                raise KeyError(
-                    f"Transform requires columns {missing_src!r} which are not in selected columns {input_keys!r}"
-                )
-            if not reference:
-                if isinstance(active_transform, CompiledPipeline):
-                    compiled = active_transform
-                else:
-                    compiled = compile_pipeline(raw_tf, input_keys=input_keys, warn_fusion_breaks=warn_fusion_breaks)
+        pipe = _dataset_pipeline(
+            base_ds,
+            active_transform,
+            columns=columns,
+            optimization=optimization,
+            device=dev,
+            backend=eff_backend,
+            layout=eff_layout,
+            pad_value=pad_value,
+            workers=int(workers),
+            warn_fusion_breaks=warn_fusion_breaks,
+        )
+        col_tuple, active_transform, compiled = pipe.columns, pipe.transform, pipe.compiled
 
         sampling_index = index if index is not None else SamplingIndex.whole(len(base_ds))
         shuffle_args = dict(shuffle_options or {})
@@ -1636,23 +1721,6 @@ class PlanLoader:
         )
         if isinstance(resolved_sampler, EpochSampler):
             resolved_sampler.set_epoch(epoch)
-        ragged_keys = _detect_ragged_keys(base_ds.features, col_tuple)
-        mod_for_view = _infer_loader_modality(None, base_ds, active_transform)
-        _, _, view_plan = _select_site2_view(
-            active_transform, "jax" if eff_backend == "jax" else "cpu", bool(reference), modality=mod_for_view
-        )
-        resolved_pad_value = _resolve_pad_value(base_ds.features, col_tuple, pad_value)
-
-        cuda_stage = None
-        if normalize_device(dev) == "cuda" and not reference:
-            cuda_stage = _plan_cuda_stage(
-                active_transform,
-                device=dev,
-                input_keys=input_keys,
-                modality=_infer_loader_modality(None, base_ds, active_transform),
-                workers=int(workers),
-            )
-
         spec = _DatasetBatchSpec(
             dataset=base_ds,
             index=sampling_index,
@@ -1660,19 +1728,19 @@ class PlanLoader:
             transform=active_transform,
             compiled=compiled,
             columns=col_tuple,
-            ragged_keys=ragged_keys,
+            ragged_keys=pipe.ragged_keys,
             batch_size=int(batch_size),
             seed=int(seed),
             epoch=int(epoch),
             reference=bool(reference),
             drop_last=bool(drop_last),
-            pad_value=resolved_pad_value,
+            pad_value=pipe.pad_value,
             device="cpu",
-            view_plan=view_plan,
+            view_plan=pipe.view_plan,
             backend=eff_backend,
             layout=eff_layout,
-            modality=mod_for_view,
-            cuda=cuda_stage,
+            modality=pipe.modality,
+            cuda=pipe.cuda,
         )
         return cls(
             None,
@@ -1689,7 +1757,7 @@ class PlanLoader:
             optimize=optimization.mode,
             disable=optimization.disable,
             drop_last=drop_last,
-            pad_value=resolved_pad_value,
+            pad_value=pipe.pad_value,
             device=dev,
             warn_fusion_breaks=warn_fusion_breaks,
             _dataset_spec=spec,
@@ -2066,7 +2134,10 @@ class PlanLoader:
         main: list[str] = []
         if self._dataset_spec is not None:
             spec = self._dataset_spec
-            worker = ["sample rows", "read rows (storage)", "format columns"]
+            worker = list(
+                getattr(spec.dataset, "stream_stages", None)
+                or ("sample rows", "read rows (storage)", "format columns")
+            )
             cs = spec.cuda
             if cs is not None:
                 if cs.prefix is not None:

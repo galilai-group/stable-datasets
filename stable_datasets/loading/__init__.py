@@ -22,6 +22,7 @@ from .sampling import (
     coerce_sampler,
 )
 from .scaling import ShmEstimate, ShmHeadroomWarning, estimate_shm
+from .shards import ParquetShardStream, ShardSamples, ShardStream, TarShardStream, stream_shards
 
 
 __all__ = [
@@ -34,12 +35,16 @@ __all__ = [
     "Plan",
     "PlanLoader",
     "Planner",
+    "ParquetShardStream",
     "Records",
     "Sampler",
     "SamplingIndex",
     "ShardLayout",
+    "ShardSamples",
+    "ShardStream",
     "ShmEstimate",
     "ShmHeadroomWarning",
+    "TarShardStream",
     "Tissue",
     "Uniform",
     "Weighted",
@@ -54,5 +59,6 @@ __all__ = [
     "fetch_and_decode",
     "rank_slot",
     "resolve_shuffle",
+    "stream_shards",
     "windowed_epoch_order",
 ]

@@ -79,6 +79,35 @@
     candidate's score, the minimum cache size, the time to first batch and the network bytes per epoch
   - `stable_datasets.auto_tune` is a lazy top-level export; the minimum cache size is what a `CachedSource` needs as
     `cache_limit` for a second epoch that reads nothing remote
+- Raw shard streaming and `write_lance` (`stable_datasets.stream_shards`, `stable_datasets.write_lance`,
+  `docs/source/introduction/shards.rst`, `examples/shards.py`)
+  - `stream_shards(shards, batch_size, fields=..., transforms=..., shuffle="windowed", ...)` streams WebDataset `.tar`
+    (also `.tar.gz`, `.tar.zst`) and HuggingFace Parquet shards straight from local paths or `s3://`, `gs://`, `az://`,
+    `http(s)://` URLs or `obstore` store instances: ranged reads, no download of the dataset, no Lance index, no
+    conversion. Brace patterns, globs, directories, store prefixes and lists of `ShardSpec` are accepted. The batches use
+    the `PlanLoader` pipeline (transforms, slot compiler, CPU and GPU `FAST` views, `device`, `backend`, `explain()`);
+    `engine.py` now builds that pipeline through `_dataset_pipeline` / `build_samples_batch` / `stage_samples_batch`,
+    which `PlanLoader.from_dataset` uses as well
+  - iterable only, on purpose: no `materialize()` / `to_map_style()`, no random access, `shuffle=True` / `"uniform"` raise.
+    `stream.take(N)` gives the next `N` stored samples, and `write_lance(stream.take(N), path)` writes that bounded piece
+    as a `StableDataset` Lance store
+  - Parquet reads footers only to size the epoch (rows per row group) and orders row groups exactly as `EpochSampler`
+    orders Lance fragments (`windowed_epoch_order`), so `samples_consumed` is a global cursor and resume is exact across
+    `batch_size` and `world_size` changes; a bounded cache of decoded row groups serves the interleaving. tar orders whole
+    shards (no sample counts without reading them) with a per-rank `{shard, sample, offset}` state: a plain `.tar` resumes
+    with one ranged read from the byte offset, a compressed or hashed shard skips the samples already served
+  - `state_dict()` / `load_state_dict()`, `set_epoch()`, `rank` / `world_size` (shards dealt to ranks for tar, rows
+    interleaved for Parquet) and transform randomness keyed on `(seed, epoch, position)`, so a resumed epoch applies the
+    same augmentation as an uninterrupted one
+  - integrity: `ShardSpec(path, size=, etag=, sha256=)` is checked when a shard is opened (size, ETag) and while it
+    streams (SHA-256); `ShardIntegrityError`; `verify=False`, `stream.verify()`
+  - `on_error="raise" | "skip" | "quarantine"` and `max_corrupt_ratio` are the dataset-build `ErrorPolicy` (corrupt members,
+    undecodable cells, truncated tars, unreadable row groups); `stream.quarantine_report()`
+  - `write_lance(iterable, path, features=None, overwrite=False, ...)`: any bounded iterable of sample dicts (or
+    `(key, dict)` pairs), consumed once in batches, features taken from the iterable, given, or inferred from the first
+    sample (image bytes become `Image`); returns the `StableDataset`. `stable_datasets.storage.parquet_shards` keeps
+    pyarrow inside the storage layer (`write_parquet_shard` makes small HuggingFace-style shards)
+  - obstore sync helpers `get_range_sync`, `head_sync`, `list_sync` on `ObStore` / `HttpFallbackStore`
 - Multi-worker scaling guards (`docs/source/introduction/scaling.rst`), tested at 8 ranks x 8 workers on CPU
   (`stable_datasets/tests/test_scaling_guards.py`)
   - `/dev/shm` headroom: before its workers start, `PlanLoader` measures one batch and warns once

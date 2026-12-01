@@ -136,6 +136,12 @@ Without obstore
 the install hint (see :doc:`fallbacks`). ``s3://``, ``gs://`` and ``az://`` raise an ``ImportError`` that names
 ``pip install 'stable-datasets[remote]'``.
 
+Raw shards
+----------
+
+Data that is already sharded as WebDataset ``.tar`` or HuggingFace Parquet needs no ``stage_pack``: ``stream_shards``
+reads those shards from the bucket with ranged requests and no index (:doc:`shards`).
+
 Example
 -------
 

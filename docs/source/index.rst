@@ -51,6 +51,7 @@ If you would like to start testing or contribute to ``stable-datasets`` then ple
    introduction/scaling
    introduction/remote
    introduction/cache
+   introduction/shards
    introduction/fallbacks
    introduction/tile_storage
    introduction/auto_tune

@@ -35,11 +35,20 @@ from .utils import BaseDatasetBuilder
 
 
 def __getattr__(name):
-    # The auto-tuner pulls in the planner; import it on first use so ``import stable_datasets`` stays light.
+    # Lazy exports: each pulls in the planner or loader machinery, so import it on first use and keep
+    # ``import stable_datasets`` light.
     if name == "auto_tune":
         from .tuning import auto_tune
 
         return auto_tune
+    if name == "stream_shards":
+        from .loading.shards import stream_shards
+
+        return stream_shards
+    if name == "write_lance":
+        from .storage.lance_writer import write_lance
+
+        return write_lance
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -83,4 +92,6 @@ __all__ = [
     "VideoStorage",
     "auto_tune",
     "load_dataset",
+    "stream_shards",
+    "write_lance",
 ]
