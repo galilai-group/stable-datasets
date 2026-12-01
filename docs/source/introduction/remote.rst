@@ -140,3 +140,10 @@ Example
 -------
 
 ``examples/remote.py`` runs the whole path offline against an obstore ``LocalStore`` standing in for a bucket.
+
+Caching
+-------
+
+Every epoch of a remote dataset re-pays the network unless a cache sits in front of it. ``CachedSource`` is a node-local
+block cache over any byte source (NVMe or ``/dev/shm``, shared by every process of the node, bounded by ``cache_limit``),
+and ``shuffle="windowed"`` keeps each node's share of a bigger-than-cache dataset warm across epochs: see :doc:`cache`.

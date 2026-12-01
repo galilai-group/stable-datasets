@@ -37,6 +37,33 @@
     otherwise; the pack, volume, video and text readers use it
   - optional: `pip install 'stable-datasets[remote]'` (obstore). Without it, `http(s)://` reads fall back to a
     `requests` thread pool with a `PerformanceWarning`; `s3://`, `gs://` and `az://` raise an `ImportError` naming the extra
+- `CachedSource` and the locality-aware `EpochSampler` (`stable_datasets.sources.CachedSource`,
+  `stable_datasets.loading.windowed_epoch_order`, `docs/source/introduction/cache.rst`, `examples/cached.py`)
+  - `CachedSource(upstream, cache_dir, cache_limit=..., block_size=..., mode=...)`: a node-local, immutable block cache
+    (NVMe or `/dev/shm`) over any `ByteSource`, usually an `ObjectSource`; bitwise-identical bytes, one upstream fetch per
+    block per node however many ranks, workers and threads want it, `PlanLoader` prefetch into the cache; the upstream is
+    read into a buffer the cache owns (`read_into`), so background fetchers never share `LocalSource`'s reused buffer. `mode="block"`
+    caches fixed blocks keyed by `(file, block)`; `mode="fragment"` copies whole files in the background (progressive warm-up)
+  - state lives on disk, with no `/dev/shm` coordination: a block is absent (`REMOTE`), a `.filling` file held by an `flock`
+    (`FILLING`, released by the kernel if the downloader dies) or a `.blk` file written under a temporary name and renamed
+    (`LOCAL`); downloads run outside every lock; least-recently-used eviction within `cache_limit`
+  - crash-safe: the first process to find no other user rebuilds the usage count and removes `.tmp` / unlocked `.filling`
+    files and blocks of the wrong length after a `SIGKILL` or `os._exit`; `rebuild()` does it on demand
+  - owned-data guard: a `cache_dir` that is or contains a local dataset file's directory, overlaps an obstore `LocalStore`
+    directory, or is a non-empty directory the cache did not make is refused; only `*.blk` files in directories it made are
+    ever counted or evicted, so eviction can never delete a local-only dataset
+  - `CacheStats` (hits, misses, hit ratio, cached vs upstream bytes, evictions); `explain(analyze=True)` prints `cache (...)`
+    and `upstream (...)` lines; `pack_loader(cache_dir=..., cache_options=...)`
+  - `shuffle: bool | "uniform" | "windowed" | "auto"` on `EpochSampler`, `coerce_sampler`, `ds.loader`, `pack_loader` and
+    the volume, video and tile loaders (`shuffle_options`: `shard_bytes` / `shard_rows`, `num_streams`, `window`,
+    `ranks_per_node`). `True` stays uniform and warns once (`PerformanceWarning`, key `shuffle:uniform-exceeds-cache`) when
+    a remote dataset exceeds `cache_limit` or a shared file system dataset exceeds each node's memory; `"uniform"` is the
+    same order, silent; `"windowed"` keeps each node to about `1 / nodes` of the shards (MosaicML `py1e` with canonical
+    nodes), the same ones every epoch; `"auto"` picks uniform when the data fits, else windowed
+  - the windowed order is one array of `(seed, epoch, shards, num_streams, window)` and `samples_consumed` is a global
+    cursor into it, so elastic resume across world sizes stays exact (2 to 4 and 4 to 2 ranks, with and without
+    `drop_last`); `state_dict()` records `"order"` and `load_state_dict` refuses a state saved under another order.
+    `windowed_epoch_order(...)` is a pure helper other shard readers can call
 - Multi-worker scaling guards (`docs/source/introduction/scaling.rst`), tested at 8 ranks x 8 workers on CPU
   (`stable_datasets/tests/test_scaling_guards.py`)
   - `/dev/shm` headroom: before its workers start, `PlanLoader` measures one batch and warns once

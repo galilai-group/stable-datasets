@@ -82,6 +82,12 @@ What falls back, and what to install
      - One request per read on a ``requests`` thread pool: no coalescing across reads, no async fan-out, no
        prefetch overlap. ``s3://``, ``gs://`` and ``az://`` have no fallback and raise ``ImportError``
      - ``pip install 'stable-datasets[remote]'``
+   * - ``shuffle=True`` over a remote dataset bigger than the ``CachedSource`` ``cache_limit`` (or a shared-file-system
+       dataset bigger than each node's memory, read by several nodes)
+     - A strictly uniform epoch order: every node touches every block each epoch, so the cache evicts what the next
+       epoch needs and the dataset is re-read. One warning per process (key ``shuffle:uniform-exceeds-cache``)
+     - ``shuffle="windowed"`` (or ``"auto"``) for the locality-aware order, or ``shuffle="uniform"`` to keep this order
+       and silence the warning: see :doc:`cache`
    * - ``nvcomp`` for ``VolumeChunks(gpu=True)``
      - CPU zstd / lz4 decompression
      - ``pip install nvidia-nvcomp-cu12``

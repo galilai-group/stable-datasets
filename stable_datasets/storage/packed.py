@@ -45,6 +45,9 @@ def pack_loader(
     store=None,
     storage_options: dict | None = None,
     source_options: dict | None = None,
+    cache_dir: str | None = None,
+    cache_options: dict | None = None,
+    shuffle_options: dict | None = None,
     **kwargs,
 ):
     """A :class:`~stable_datasets.loading.PlanLoader` over the restart-coded JPEG ``column`` through the planner
@@ -56,10 +59,18 @@ def pack_loader(
     ``remote``: where :func:`stage_pack` put the pack (``"s3://bucket/ds"``, or a key prefix inside ``store``). The
     pack's bytes are then read with range GETs by an :class:`~stable_datasets.sources.ObjectSource`
     (``source_options``: its arguments; ``store``, ``storage_options``: see there) instead of from local disk; the
-    node still reads the dataset's own (small) label columns."""
+    node still reads the dataset's own (small) label columns.
+
+    ``cache_dir``: a node-local directory (NVMe, ``/dev/shm``) for a :class:`~stable_datasets.sources.CachedSource` block
+    cache between the loader and the pack (``cache_options``: its arguments, e.g. ``cache_limit``, ``block_size``,
+    ``mode``); every process of the node shares it. ``shuffle`` is ``False``, ``True`` / ``"uniform"`` (a uniform
+    permutation of each epoch), ``"windowed"`` (locality-aware: each node reads about ``1 / nodes`` of the pack and a few
+    shards at a time) or ``"auto"`` (windowed when the pack is bigger than the cache); ``shuffle_options``: ``shard_bytes``
+    (the pack's byte range one shard covers), ``num_streams``, ``window``, ``ranks_per_node``."""
     from ..codecs import RestartJpeg
     from ..loading import PlanLoader, Planner, SamplingIndex, coerce_sampler
-    from ..sources import open_source
+    from ..loading.locality import layout_from_records, source_bytes
+    from ..sources import CachedSource, open_source
 
     if remote is None:
         records = packed_records(dataset, column)
@@ -80,6 +91,22 @@ def pack_loader(
         label=None if labels is None else labels[positions],
         tissue=None if tissue is None else np.asarray(tissue, np.float32)[positions],
     )
+    remote_args = {} if remote is None else {"store": store, "storage_options": storage_options}
+    source = open_source(records.files, **remote_args, **(source_options or {}))
+    if cache_dir is not None:
+        source = CachedSource(source, cache_dir, **(cache_options or {}))
+    elif cache_options:
+        raise TypeError("cache_options needs cache_dir")
+    options = dict(shuffle_options or {})
+    shard_bytes = options.pop("shard_bytes", None)
+    if shard_bytes is None:
+        shard_bytes = (
+            1 << 62
+            if getattr(source, "mode", None) == "fragment"
+            else 8 * getattr(source, "block_size", 8 << 20)
+            if isinstance(source, CachedSource)
+            else 64 << 20
+        )
     resolved = coerce_sampler(
         sampler,
         num_samples=len(index),
@@ -89,11 +116,13 @@ def pack_loader(
         rank=rank,
         world_size=world_size,
         drop_last=drop_last,
+        shards=lambda: layout_from_records(records, index.record, shard_bytes),
+        source=source,
+        dataset_bytes=lambda: source_bytes(source),
+        **options,
     )
     chain = dataset._transform if transforms is None else transforms
     planner = Planner(RestartJpeg(dct_scale=dct_scale or "1/1"), records, chain, index=index, sampler=resolved)
-    remote_args = {} if remote is None else {"store": store, "storage_options": storage_options}
-    source = open_source(records.files, **remote_args, **(source_options or {}))
     return PlanLoader(
         planner,
         source,

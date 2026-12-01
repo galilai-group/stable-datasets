@@ -11,7 +11,7 @@ disk, NFS, an object store, a node cache) is one implementation of this interfac
 A source may also offer what a remote one can use, and ``PlanLoader`` calls it when it is there: ``read_into(fid, offset,
 size, buf, dst)`` (read straight into the caller's buffer), ``prefetch(fid, offset, size)`` and ``clear_prefetch()``,
 ``stats() -> SourceStats`` (``explain(analyze=True)`` prints its change over the batches it read) and ``describe()``.
-A wrapper such as the block cache of M4.3 implements the same methods on top of the source it wraps.
+A wrapper such as :class:`CachedSource` (a node-wide block cache) implements the same methods on top of the source it wraps.
 """
 
 from __future__ import annotations
@@ -23,11 +23,12 @@ from urllib.parse import unquote, urlparse
 import numpy as np
 
 from ._store import is_remote_uri
+from .cached import CachedSource
 from .local import LocalSource
 from .object import ObjectSource
 from .ranges import Coalesced, coalesce, coalesce_capped
 from .stage import Staged, stage_files, stage_tree
-from .stats import SourceStats
+from .stats import CacheStats, SourceStats
 
 
 @runtime_checkable
@@ -62,6 +63,8 @@ def _local(path: str) -> str:
 
 __all__ = [
     "ByteSource",
+    "CacheStats",
+    "CachedSource",
     "Coalesced",
     "LocalSource",
     "ObjectSource",

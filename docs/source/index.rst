@@ -50,6 +50,7 @@ If you would like to start testing or contribute to ``stable-datasets`` then ple
    introduction/resume
    introduction/scaling
    introduction/remote
+   introduction/cache
    introduction/fallbacks
    introduction/tile_storage
    introduction/showcase

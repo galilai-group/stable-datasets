@@ -31,7 +31,7 @@ from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
 from ..fast.volume import execute_regions
-from ..sources.stats import SourceStats
+from ..sources.stats import CacheStats, SourceStats
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
 from ..transforms._paths import get_path
@@ -43,6 +43,7 @@ from ..transforms.random import fold_random_apply
 from ..transforms.sources import resolve_sources
 from ._rng import SampleRngs, draw_params
 from .collate import _is_audio_mapping, collate_samples, collate_values
+from .locality import PathSource, ShardLayout, directory_bytes, layout_from_fragments
 from .optimize import OptimizeMode, resolve_optimization
 from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch, rescale_params_for_dct
 from .sampling import EpochSampler, Sampler, SamplingIndex, coerce_sampler
@@ -129,6 +130,16 @@ def _select_site2_view(
     return select_view_fast(raw, device=device, modality=modality, reference=reference)
 
 
+def _dataset_shards(dataset, index: SamplingIndex, shard_rows: int | None) -> ShardLayout:
+    """Shards of a dataset's sampling index for a windowed order: its Lance fragments, else runs of ``shard_rows`` rows."""
+    layout = layout_from_fragments(dataset, index.record) if shard_rows is None else None
+    if layout is not None:
+        return layout
+    n = len(index)
+    per = int(shard_rows) if shard_rows else max(1, n // 32)
+    return ShardLayout.from_ids(np.arange(n, dtype=np.int64) // per)
+
+
 def _describe_source(source: Any) -> str | None:
     describe = getattr(source, "describe", None)
     return describe() if callable(describe) else None
@@ -154,7 +165,7 @@ class AnalyzeStats:
     effective_dct_scale: str | None = None
     fast_decode_name: str | None = None
     fast_view_name: str | None = None
-    remote: SourceStats | None = None
+    remote: SourceStats | CacheStats | None = None
     """What the batches cost on the network (requests, useful vs fetched bytes, requests/s): set when the loader's source
     keeps ``stats()`` (``ObjectSource``)."""
 
@@ -271,7 +282,11 @@ class LoaderExplainReport:
                 f"pread_calls={a.pread_calls}, "
                 f"{unit_label}={a.decoded_units}/{a.total_units} ({a.unit_ratio * 100:.1f}%)"
             )
-            if a.remote is not None:
+            if isinstance(a.remote, CacheStats):
+                lines.append(f"  cache ({a.batches} batch(es)): {a.remote}")
+                if a.remote.upstream is not None:
+                    lines.append(f"  upstream ({a.batches} batch(es)): {a.remote.upstream}")
+            elif a.remote is not None:
                 lines.append(f"  remote ({a.batches} batch(es)): {a.remote}")
             lines.append(
                 f"  timings (ms): plan={a.plan_ms:.2f}, io={a.io_ms:.2f}, decode={a.decode_ms:.2f}, "
@@ -1511,7 +1526,7 @@ class PlanLoader:
         *,
         transforms: Any = None,
         sampler: Sampler | str | None = None,
-        shuffle: bool = False,
+        shuffle: bool | str = False,
         seed: int = 0,
         epoch: int = 0,
         batches: int | None = None,
@@ -1524,6 +1539,7 @@ class PlanLoader:
         rank: int | None = None,
         world_size: int | None = None,
         drop_last: bool = False,
+        shuffle_options: Mapping[str, Any] | None = None,
         columns: Sequence[str] | None = None,
         reference: bool = False,
         optimize: OptimizeMode | None = None,
@@ -1545,6 +1561,11 @@ class PlanLoader:
         non-blocking) and runs the Site-2 fused views one batch ahead of your training step. See :meth:`explain`.
         ``pin_memory`` defaults to ``True`` for CUDA, and ``persistent_workers`` to ``workers > 0``; ``prefetch`` is
         the DataLoader's ``prefetch_factor``.
+
+        ``shuffle`` is ``False`` (sequential), ``True`` / ``"uniform"`` (a uniform permutation per epoch),
+        ``"windowed"`` (locality-aware: the shuffle stays inside windows of Lance fragments, so each node reads about
+        ``1 / nodes`` of them) or ``"auto"``; ``shuffle_options``: ``num_streams``, ``window``, ``ranks_per_node``,
+        ``shard_rows`` (rows per shard when the dataset has no fragments). See :mod:`stable_datasets.loading.locality`.
 
         ``optimize`` (``"exact"`` default, ``"approx"``, ``"off"``) and ``disable`` select the optimization level; see
         :mod:`stable_datasets.loading.optimize`. ``reference=True`` is ``optimize="off"``. A dataset loader has no
@@ -1597,6 +1618,8 @@ class PlanLoader:
                     compiled = compile_pipeline(raw_tf, input_keys=input_keys, warn_fusion_breaks=warn_fusion_breaks)
 
         sampling_index = index if index is not None else SamplingIndex.whole(len(base_ds))
+        shuffle_args = dict(shuffle_options or {})
+        shard_rows = shuffle_args.pop("shard_rows", None)
         resolved_sampler = coerce_sampler(
             sampler,
             num_samples=len(sampling_index),
@@ -1606,6 +1629,10 @@ class PlanLoader:
             rank=rank,
             world_size=world_size,
             drop_last=drop_last,
+            shards=lambda: _dataset_shards(base_ds, sampling_index, shard_rows),
+            source=PathSource([base_ds._cache_dir]) if getattr(base_ds, "_cache_dir", None) else None,
+            dataset_bytes=lambda: directory_bytes(base_ds._cache_dir),
+            **shuffle_args,
         )
         if isinstance(resolved_sampler, EpochSampler):
             resolved_sampler.set_epoch(epoch)
@@ -1736,6 +1763,7 @@ class PlanLoader:
             "batch_size": int(self.batch_size),
             "num_samples": int(self._num_samples),
             "shuffle": None if sampler is None else bool(sampler.shuffle),
+            "order": None if sampler is None else sampler.order_key,
             "sampler_seed": None if sampler is None else int(sampler.seed),
             "drop_last": bool(self.drop_last),
             "workers": int(self.workers),
@@ -1769,6 +1797,11 @@ class PlanLoader:
         sampler = self._epoch_sampler
         if sampler is not None and state.get("shuffle") is not None and bool(state["shuffle"]) != sampler.shuffle:
             raise ValueError(f"state was saved with shuffle={state['shuffle']}, this loader has {sampler.shuffle}")
+        if sampler is not None and state.get("order") is not None and state["order"] != sampler.order_key:
+            raise ValueError(
+                f"state was saved with the epoch order {state['order']!r}, this loader's is {sampler.order_key!r}: "
+                "samples_consumed is a position in that order (same shuffle mode, shards, num_streams and window)"
+            )
         if (
             sampler is not None
             and state.get("sampler_seed") is not None

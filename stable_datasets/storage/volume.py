@@ -108,13 +108,14 @@ class VolumeStorage(RowStorage):
         batch_size: int,
         *,
         transforms=None,
-        shuffle: bool = False,
+        shuffle: bool | str = False,
         seed: int = 0,
         epoch: int = 0,
         sampler=None,
         rank: int | None = None,
         world_size: int | None = None,
         drop_last: bool = False,
+        shuffle_options: dict | None = None,
         columns=None,
         label: str | None = "label",
         gpu_decode: bool = False,
@@ -133,6 +134,7 @@ class VolumeStorage(RowStorage):
         from ..codecs.volume import VolumeChunks
         from ..loading import Foreground, PlanLoader, Planner, SamplingIndex, coerce_sampler
         from ..loading.engine import _V2_TRANSFORM_TYPES
+        from ..loading.locality import layout_from_records, source_bytes
         from ..sources import open_source
         from ..transforms.compiler import CompiledPipeline
         from ..transforms.random import fold_random_apply
@@ -161,6 +163,9 @@ class VolumeStorage(RowStorage):
                 if labels.dtype.kind not in "iuf":
                     labels = None
             index = SamplingIndex(np.asarray(record, np.int64), label=labels)
+        options = dict(shuffle_options or {})
+        shard_bytes = options.pop("shard_bytes", 64 << 20)
+        source = open_source(records.files)
         resolved = coerce_sampler(
             sampler,
             num_samples=len(index),
@@ -170,11 +175,15 @@ class VolumeStorage(RowStorage):
             rank=rank,
             world_size=world_size,
             drop_last=drop_last,
+            shards=lambda: layout_from_records(records, index.record, shard_bytes),
+            source=source,
+            dataset_bytes=lambda: source_bytes(source),
+            **options,
         )
         planner = Planner(VolumeChunks(columns, gpu=gpu_decode), records, chain, index=index, sampler=resolved)
         return PlanLoader(
             planner,
-            open_source(records.files),
+            source,
             batch_size,
             seed=seed,
             epoch=epoch,

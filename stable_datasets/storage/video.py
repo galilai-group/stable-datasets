@@ -124,13 +124,14 @@ class VideoStorage(Storage):
         stride: int = 1,
         windows=None,
         transforms=None,
-        shuffle: bool = False,
+        shuffle: bool | str = False,
         seed: int = 0,
         epoch: int = 0,
         sampler=None,
         rank: int | None = None,
         world_size: int | None = None,
         drop_last: bool = False,
+        shuffle_options: dict | None = None,
         label: str | None = "label",
         **kwargs,
     ):
@@ -145,6 +146,7 @@ class VideoStorage(Storage):
 
         from ..codecs import get
         from ..loading import ClipWindows, PlanLoader, Planner, SamplingIndex, coerce_sampler
+        from ..loading.locality import layout_from_records, source_bytes
         from ..sources import open_source
         from ._video_records import clip_records
 
@@ -162,6 +164,9 @@ class VideoStorage(Storage):
         windows = windows or ClipWindows(frames, stride)
         drawn = windows.index(records.meta["T"][videos], label=None if labels is None else labels[videos])
         index = SamplingIndex(videos[drawn.record], box=drawn.box, label=drawn.label, weight=drawn.weight)
+        options = dict(shuffle_options or {})
+        shard_bytes = options.pop("shard_bytes", 64 << 20)
+        source = open_source(records.files)
         resolved = coerce_sampler(
             sampler,
             num_samples=len(index),
@@ -171,6 +176,10 @@ class VideoStorage(Storage):
             rank=rank,
             world_size=world_size,
             drop_last=drop_last,
+            shards=lambda: layout_from_records(records, index.record, shard_bytes),
+            source=source,
+            dataset_bytes=lambda: source_bytes(source),
+            **options,
         )
         chain = dataset._transform if transforms is None else transforms
         planner = Planner(
@@ -183,7 +192,7 @@ class VideoStorage(Storage):
         )
         return PlanLoader(
             planner,
-            open_source(records.files),
+            source,
             batch_size,
             seed=seed,
             epoch=epoch,

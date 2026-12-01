@@ -220,7 +220,7 @@ class TileStorage(RowStorage):
         full_tiles: bool = True,
         label: str | None = "label",
         sampler=None,
-        shuffle: bool = False,
+        shuffle: bool | str = False,
         seed: int = 0,
         epoch: int = 0,
         rank: int | None = None,

@@ -5,7 +5,7 @@
     print(source.stats() - before)      # requests, bytes asked for vs fetched, wasted-byte ratio, requests/s
 
 ``PlanLoader.explain(analyze=True)`` prints this difference for any source that has a ``stats()`` method
-(``ObjectSource`` today, the block cache of M4.3 next).
+(``ObjectSource``; ``CachedSource`` returns a :class:`CacheStats`, which carries its upstream's ``SourceStats``).
 """
 
 from __future__ import annotations
@@ -65,4 +65,78 @@ class SourceStats:
             text += f", retries={self.retries}"
         if self.prefetch_requests or self.prefetch_hits:
             text += f", prefetch_hits={self.prefetch_hits}"
+        return text
+
+
+@dataclass(frozen=True)
+class CacheStats:
+    """What a ``CachedSource`` did in this process since it was made (or ``reset_stats()``); ``a - b`` is the difference
+    of two snapshots.
+
+    ``hits``: blocks (or fragments) already on local disk when a read wanted them; ``misses``: the others, of which
+    ``coalesced`` were fetched by another thread or process while this one waited (one upstream fetch served both) and
+    ``fills`` this process fetched. ``requested_bytes``: bytes the callers asked for; ``cached_bytes``: of those, bytes
+    read from blocks that were already local; ``upstream_bytes``: bytes fetched from the upstream (whole blocks, so more
+    than was asked for on a cold read). ``evictions`` / ``evicted_bytes``: blocks this process removed to stay in budget.
+    ``passthrough_bytes``: bytes read straight from the upstream without caching (fragment mode before a fragment is
+    warm, a block larger than the budget). ``resident_bytes`` / ``cache_limit`` are the cache's size on disk (node-wide) and
+    budget when the snapshot was taken (not differenced). ``upstream``: the upstream's own ``SourceStats``, if it keeps them.
+    """
+
+    hits: int = 0
+    misses: int = 0
+    coalesced: int = 0
+    fills: int = 0
+    requested_bytes: int = 0
+    cached_bytes: int = 0
+    upstream_bytes: int = 0
+    passthrough_bytes: int = 0
+    evictions: int = 0
+    evicted_bytes: int = 0
+    fill_seconds: float = 0.0
+    prefetch_blocks: int = 0
+    resident_bytes: int = 0
+    cache_limit: int = 0
+    upstream: SourceStats | None = None
+
+    _GAUGES = ("resident_bytes", "cache_limit")
+
+    @property
+    def lookups(self) -> int:
+        return self.hits + self.misses
+
+    @property
+    def hit_ratio(self) -> float:
+        """Fraction of block lookups served from local disk (0 when nothing was read)."""
+        return self.hits / self.lookups if self.lookups else 0.0
+
+    @property
+    def cached_ratio(self) -> float:
+        """Fraction of the requested bytes read from blocks that were already local."""
+        return self.cached_bytes / self.requested_bytes if self.requested_bytes else 0.0
+
+    def __sub__(self, other: CacheStats) -> CacheStats:
+        values = {}
+        for f in fields(self):
+            a, b = getattr(self, f.name), getattr(other, f.name)
+            if f.name in self._GAUGES:
+                values[f.name] = a
+            elif f.name == "upstream":
+                values[f.name] = a - b if a is not None and b is not None else a
+            else:
+                values[f.name] = a - b
+        return CacheStats(**values)
+
+    def __str__(self) -> str:
+        text = (
+            f"hits={self.hits} misses={self.misses} (hit ratio {self.hit_ratio * 100:.1f}%), "
+            f"requested={_mb(self.requested_bytes)}, from cache={_mb(self.cached_bytes)}, "
+            f"upstream={_mb(self.upstream_bytes)}, evictions={self.evictions}"
+        )
+        if self.coalesced:
+            text += f", coalesced={self.coalesced}"
+        if self.passthrough_bytes:
+            text += f", uncached={_mb(self.passthrough_bytes)}"
+        if self.cache_limit:
+            text += f"; on disk {_mb(self.resident_bytes)} of {_mb(self.cache_limit)}"
         return text
