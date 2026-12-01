@@ -204,7 +204,9 @@ class ErrorPolicy:
                 f"{self.stage}: {self.failed} of {self.seen} items failed and were dropped ({self.on_error})"
             )
         if self.on_error == "quarantine":
-            write_entries(directory, self.entries, storage_options)
+            # worker threads record failures as they finish: the sidecar lists them in row order
+            ordered = sorted(self.entries, key=lambda e: (e["row"] is None, e["row"] or 0))
+            write_entries(directory, ordered, storage_options)
 
 
 def _now() -> str:

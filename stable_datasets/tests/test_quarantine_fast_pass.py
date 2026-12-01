@@ -491,6 +491,14 @@ def test_max_corrupt_ratio_stops_materialize(kw, monkeypatch, tmp_path, small_sa
     assert not (tmp_path / "m").exists() and not (tmp_path / "m.tmp").exists()
 
 
+def test_the_sidecar_lists_failures_in_row_order_whatever_order_threads_finish(tmp_path):
+    policy = ErrorPolicy("quarantine", stage="materialize")
+    for row in (4, 1, 3):  # worker threads record failures as they finish
+        policy.guard(lambda: 1 / 0, key=row, row=row, example={"label": row})
+    policy.flush(tmp_path)
+    assert [json.loads(line)["row"] for line in (tmp_path / QUARANTINE_FILE).read_text().splitlines()] == [1, 3, 4]
+
+
 def test_the_policy_is_reusable_for_streams(small_sample):
     policy = ErrorPolicy("quarantine", 0.25, stage="stream")
     seen = 0
