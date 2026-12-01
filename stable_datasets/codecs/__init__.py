@@ -13,7 +13,7 @@ calls; fast paths (GPU decoders, fused kernels) are checked against them.
 from .audio import AudioPrep
 from .base import Codec, Units, cover_grid_or_regions, grid_cover, grid_cover_regions
 from .chunks import Chunks
-from .image import ImagePrep
+from .image import ImagePrep, image_prep_stats, reset_image_prep_stats
 from .jpeg import (
     DCT_SCALE_DENOM,
     VALID_DCT_SCALES,
@@ -22,6 +22,7 @@ from .jpeg import (
     normalize_dct_scale,
     select_dct_scales,
 )
+from .jpeg_header import JpegHeader, jpeg_header
 from .prepare import Prep, prep_class, prep_classes
 from .series import SeriesPrep
 from .text import TextPrep
@@ -47,6 +48,7 @@ __all__ = [
     "H264",
     "ImagePrep",
     "JpegFrames",
+    "JpegHeader",
     "Prep",
     "RestartJpeg",
     "SeriesPrep",
@@ -60,12 +62,15 @@ __all__ = [
     "choose_dct_scale",
     "cover_grid_or_regions",
     "get",
+    "image_prep_stats",
+    "jpeg_header",
     "grid_cover",
     "grid_cover_regions",
     "load_volume",
     "normalize_dct_scale",
     "prep_class",
     "prep_classes",
+    "reset_image_prep_stats",
     "select_dct_scales",
     "yuv420_to_rgb",
 ]

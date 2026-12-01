@@ -75,13 +75,15 @@ class ResizedImageStorage(RowStorage):
             raise ValueError(f"ResizedImageStorage needs Image columns; {bad or 'the dataset has none'} are not")
         return columns
 
-    def write(self, generator, features, cache_dir, *, lineage=None, storage_options=None):
+    def write(self, generator, features, cache_dir, *, lineage=None, storage_options=None, errors=None, append=False):
+        """``errors``: an :class:`~stable_datasets.quarantine.ErrorPolicy` for the images that cannot be converted.
+        ``append``: add the rows to the store at ``cache_dir`` instead of replacing it."""
         from ..materialize import convert
 
         prep = self.prep
         settings = {k: v for k, v in self.__dict__.items() if v is not None}
         columns = self._columns(features)
-        converted = convert(generator, features, dict.fromkeys(columns, prep))
+        converted = convert(generator, features, dict.fromkeys(columns, prep), policy=errors)
         return write_lance_cache(
             converted,
             features,
@@ -91,6 +93,7 @@ class ResizedImageStorage(RowStorage):
             storage_options=storage_options,
             layout=self.layout,
             layout_meta={**settings, "columns": list(columns)},
+            append=append,
         )
 
     @classmethod

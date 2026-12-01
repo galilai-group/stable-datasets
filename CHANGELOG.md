@@ -32,6 +32,25 @@
   - `to_restart` without the helper works with `numba` alone for baseline frames (also without `numba` it now says
     so instead of failing on a missing symbol), and `ImagePrep` falls back to a lossy Pillow re-encode, warned, for a
     frame that needs `jpegtran`/libjpeg instead of raising
+- Production hardening H.3: JPEG header fast pass and the quarantine queue (`docs/source/introduction/materialize.rst`)
+  - `stable_datasets.codecs.jpeg_header(data)` reads a JPEG's marker segments (size, precision, components, SOF type,
+    restart interval, EXIF orientation, closing marker) without decoding. `ImagePrep` uses it: a baseline 8-bit RGB
+    JPEG that fits and is already coded with the asked `restart_interval` passes through byte for byte with no decode
+    or encode; one with another restart interval is re-coded losslessly (no decode); progressive, CMYK / grayscale,
+    oversized, EXIF-rotated (the orientation is now applied to the pixels) and `quality=` images are decoded.
+    `image_prep_stats()` / `reset_image_prep_stats()` count `passthrough` / `recode` / `decoded`
+  - `on_error="raise" | "skip" | "quarantine"` and `max_corrupt_ratio` on `load_dataset(...)` builds and
+    `materialize` (`ds.materialize(...)`, `load_dataset(..., materialize=...)`). `"quarantine"` writes
+    `quarantine.jsonl` (key, row, column, retryable / permanent category, error, message, source, kept plain columns,
+    attempts, time) into the dataset directory instead of aborting; failures are classified (HTTP 429 / 5xx, timeouts,
+    connection resets and transient I/O are retryable; corrupt or truncated bytes, unreadable formats and schema errors
+    are permanent). `max_corrupt_ratio` raises `CorruptRatioExceeded` once 32 items are seen and at the end of the
+    stream, before the build commits. Default `"raise"` is unchanged. A build's `Image` values may now be zero-argument
+    callables (fetched per item); with a keep-going policy, image bytes are checked without decoding
+  - `ds.quarantine_report()` (`QuarantineReport`: totals, retryable / permanent, top error classes, sidecar path) and
+    `ds.retry_quarantined(fetch=None)` (retries the retryable entries, appends the recovered rows to the row store,
+    rewrites the sidecar). `stable_datasets.quarantine.ErrorPolicy` is reusable by streaming ingest
+  - tests: `stable_datasets/tests/test_quarantine_fast_pass.py`
 
 - End-to-end scenario tests (`stable_datasets/tests/scenarios/`): real `PlanLoader`, real Lance / `ResizedImageStorage`
   stores on `tmp_path`, spawned workers, no network, about 50 s on CPU. Multi-epoch training loops with DINO

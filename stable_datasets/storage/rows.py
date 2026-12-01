@@ -22,11 +22,15 @@ from ..cache import (
     _check_schema_fingerprint,
     _encode_gen,
     _features_fingerprint,
+    _read_metadata,
     _writer_lock,
     lance_cache_meta,
 )
 from ..schema import Features
 from .base import Storage, register_layout
+
+
+_COUNTS = ("num_rows", "shard_row_counts", "version")
 
 
 @register_layout
@@ -42,9 +46,18 @@ class RowStorage(Storage):
     def from_features(cls, features: Features) -> RowStorage:
         return cls()
 
-    def write(self, generator, features, cache_dir, *, lineage=None, storage_options=None) -> LanceCacheMeta:
+    def write(
+        self, generator, features, cache_dir, *, lineage=None, storage_options=None, append=False
+    ) -> LanceCacheMeta:
+        """``append``: add the rows to the store at ``cache_dir`` instead of replacing it."""
         return write_lance_cache(
-            generator, features, cache_dir, num_encode_workers=4, lineage=lineage, storage_options=storage_options
+            generator,
+            features,
+            cache_dir,
+            num_encode_workers=4,
+            lineage=lineage,
+            storage_options=storage_options,
+            append=append,
         )
 
     @classmethod
@@ -86,6 +99,7 @@ def write_lance_cache(
     storage_options: dict | None = None,
     layout: str = "lance-rows",
     layout_meta: dict | None = None,
+    append: bool = False,
 ) -> LanceCacheMeta:
     """Consume a generator and write directly to a Lance dataset.
 
@@ -123,6 +137,9 @@ def write_lance_cache(
     layout, layout_meta : optional
         The layout name written to ``_metadata.json`` (a layout that is rows underneath names itself) and the
         settings it keeps there.
+    append : bool
+        Add the rows to the Lance dataset at ``cache_dir`` (a new version; its ``_metadata.json`` keeps its layout
+        and lineage and gets the new counts) instead of replacing it.
     """
     cache_dir = os.fspath(cache_dir)
     schema = features.to_arrow_schema()
@@ -158,6 +175,7 @@ def write_lance_cache(
         storage_options=storage_options,
         layout=layout,
         layout_meta=layout_meta,
+        append=append,
     )
 
 
@@ -193,6 +211,7 @@ def _write_lance_batches(
     storage_options: dict | None = None,
     layout: str = "lance-rows",
     layout_meta: dict | None = None,
+    append: bool = False,
 ) -> LanceCacheMeta:
     """Write record batches as the Lance dataset at ``cache_dir``, then its ``_metadata.json``."""
     import lance
@@ -210,7 +229,7 @@ def _write_lance_batches(
         dataset = lance.write_dataset(
             rbr,
             cache_dir,
-            mode="overwrite",
+            mode="append" if append else "overwrite",
             max_rows_per_file=rows_per_file,
             max_bytes_per_file=max_bytes_per_file,
             storage_options=storage_options,
@@ -225,10 +244,13 @@ def _write_lance_batches(
             "shard_row_counts": [fragment.count_rows() for fragment in dataset.get_fragments()],
             "version": dataset.version,
         }
-        if lineage:
-            meta["lineage"] = lineage
-        if layout_meta:
-            meta[layout] = layout_meta
+        if append:
+            meta = {**_read_metadata(cache_dir, storage_options), **{k: meta[k] for k in _COUNTS}}
+        else:
+            if lineage:
+                meta["lineage"] = lineage
+            if layout_meta:
+                meta[layout] = layout_meta
         _uri.write_text(_uri.join(cache_dir, _METADATA_FILE), json.dumps(meta, indent=2), storage_options)
 
     logging.info(f"Cached {rows} examples in Lance format to {cache_dir}")

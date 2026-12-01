@@ -5,22 +5,53 @@
     ImagePrep.prepare(jpeg_bytes)                                # no resize: a lossless restart re-code
 
 Images are only ever made smaller: one that already fits is left as it is. A baseline JPEG that needs no resize and
-no explicit ``quality`` is re-coded bit for bit (restart markers added, pixels untouched); anything else is decoded,
-resized (Lanczos) and encoded as RGB at ``quality`` (90 unless set).
+no explicit ``quality`` is never decoded; its header (:mod:`~stable_datasets.codecs.jpeg_header`) decides:
+
+- baseline 8-bit RGB / YCbCr, upright, already coded with the asked ``restart_interval``: the bytes pass through as they
+  are ("passthrough");
+- the same with another restart interval: re-coded bit for bit, restart markers changed, pixels untouched ("recode");
+- anything else (progressive, CMYK / grayscale, too large, an EXIF orientation that rotates the pixels, ``quality``
+  set, not a JPEG): decoded (EXIF orientation applied), resized (Lanczos) and encoded as RGB at ``quality`` (90 unless
+  set) ("decoded").
+
+``image_prep_stats()`` counts the three outcomes of this process.
 """
 
 from __future__ import annotations
 
 import io
+import threading
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+from .jpeg_header import jpeg_header
 from .prepare import Prep
 
 
 _DEFAULT_QUALITY = 90
+
+_stats: Counter = Counter()
+_stats_lock = threading.Lock()
+
+
+def _count(outcome: str) -> None:
+    with _stats_lock:
+        _stats[outcome] += 1
+
+
+def image_prep_stats() -> dict[str, int]:
+    """How many images ``ImagePrep`` passed through untouched, re-coded losslessly or decoded since the last
+    :func:`reset_image_prep_stats`."""
+    with _stats_lock:
+        return {k: _stats[k] for k in ("passthrough", "recode", "decoded")}
+
+
+def reset_image_prep_stats() -> None:
+    with _stats_lock:
+        _stats.clear()
 
 
 @dataclass(frozen=True)
@@ -62,26 +93,35 @@ class ImagePrep(Prep):
 
     def __call__(self, raw) -> bytes:
         from PIL import Image as PILImage
+        from PIL import ImageOps
 
-        data = None
         if isinstance(raw, np.ndarray):
             img = PILImage.fromarray(raw)
         elif isinstance(raw, PILImage.Image):
             img = raw
         else:
             data = _as_bytes(raw)
+            header = jpeg_header(data)
+            if header is not None and header.plain_rgb and self.quality is None:
+                if self._target(header.height, header.width) is None:
+                    if header.restart_interval == self.restart_interval:
+                        _count("passthrough")
+                        return data
+                    out = self.recode(data)
+                    if out is not None:
+                        _count("recode")
+                        return out
             img = PILImage.open(io.BytesIO(data))
+            if header is not None and not header.upright:
+                img = ImageOps.exif_transpose(img)
         width, height = img.size
         target = self._target(height, width)
-        if data is not None and target is None and self.quality is None and img.format == "JPEG" and img.mode == "RGB":
-            out = self.recode(data)
-            if out is not None:
-                return out
         if target is not None:
             img.draft("RGB", (target[1], target[0]))  # JPEG: decode at a reduced DCT scale, still >= the target
         img = img.convert("RGB")
         if target is not None and img.size != (target[1], target[0]):
             img = img.resize((target[1], target[0]), PILImage.LANCZOS)
+        _count("decoded")
         return self._encode(img)
 
     def _target(self, height: int, width: int) -> tuple[int, int] | None:

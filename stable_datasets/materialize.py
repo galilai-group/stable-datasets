@@ -9,6 +9,10 @@ Options are the fields of the codec's prep (``stable_datasets.codecs``): ``max_s
 ``sample_rate`` / ``mono`` for audio, ``window`` / ``lowpass`` for 1D series, ``tokenizer`` for text, ``short_edge`` /
 ``keyint`` for video. Plain ``load_dataset`` (no ``materialize``) is never changed by any of this.
 
+A bad item (corrupt bytes, a transient read error) aborts the run unless ``on_error="skip"`` drops it or
+``on_error="quarantine"`` drops it and records it in the store's ``quarantine.jsonl`` (``max_corrupt_ratio`` stops a run
+that drops too many); see :mod:`stable_datasets.quarantine`.
+
 Three-step lookup, nothing is converted twice and nothing is downloaded when it can be avoided:
 
 1. the target exists with a matching ``materialize.json``: it is opened (a different source or options raise
@@ -41,6 +45,7 @@ from loguru import logger as logging
 from . import _uri
 from .cache import _writer_lock, open_cache
 from .codecs.prepare import Prep, prep_class
+from .quarantine import FAILED, ColumnError, ErrorPolicy
 from .schema import Features, Video
 
 
@@ -119,21 +124,44 @@ def ordered_map(fn: Callable, items: Iterable, *, workers: int | None = None) ->
 
 
 def convert(
-    examples: Iterable, features: Features, plan: Mapping[str, Prep], *, workers: int | None = None
+    examples: Iterable,
+    features: Features,
+    plan: Mapping[str, Prep],
+    *,
+    workers: int | None = None,
+    policy: ErrorPolicy | None = None,
+    count_ok: bool = True,
 ) -> Iterator:
-    """``(key, example)`` pairs with every column of ``plan`` prepared, in order, by ``workers`` threads."""
+    """``(key, example)`` pairs with every column of ``plan`` prepared, in order, by ``workers`` threads. With a
+    ``policy`` that keeps going, an item whose prep fails is left out (and recorded); ``count_ok=False`` leaves the
+    successes out of its ratio when another guard counts the same items."""
+    guarded = policy is not None and policy.active
 
-    def one(item):
-        key, example = item
+    def prepare(key, example):
         out = dict(example)
         for name, prep in plan.items():
             value = example.get(name)
             if value is not None:
-                stored = features[name].encode(value)
-                out[name] = prep(features[name].format(stored, format_type=prep.stored_format))
+                try:
+                    stored = features[name].encode(value)
+                    out[name] = prep(features[name].format(stored, format_type=prep.stored_format))
+                except Exception as error:
+                    if not guarded:
+                        raise
+                    raise ColumnError(name) from error
         return key, out
 
-    return ordered_map(one, examples, workers=workers)
+    def one(item):
+        row, (key, example) = item
+        if not guarded:
+            return prepare(key, example)
+        return policy.guard(prepare, key, example, key=key, row=row, example=example, count_ok=count_ok)
+
+    for result in ordered_map(one, enumerate(examples), workers=workers):
+        if result is not FAILED:
+            yield result
+    if guarded and count_ok:
+        policy.finish()
 
 
 def _stored_rows(ds) -> Iterator:
@@ -231,16 +259,26 @@ def materialize_split(
     canonical: Callable[[], object | None],
     stream: Callable[[], Iterable] | None,
     default_dir: Path,
+    on_error: str = "raise",
+    max_corrupt_ratio: float | None = None,
 ):
     """One split's materialized dataset by the three-step lookup (see the module docstring).
 
     ``source_id`` names the source (a canonical cache directory, or a materialized store's id); ``rows`` is a hash of
     a view's rows. ``canonical()`` is the dataset when it is cached locally, else None; ``stream()`` is the builder's
-    download-and-yield for the case where it is not. ``previous`` is the source's own ``materialize.json``.
+    download-and-yield for the case where it is not. ``previous`` is the source's own ``materialize.json``. ``on_error`` and ``max_corrupt_ratio`` are
+    :class:`~stable_datasets.quarantine.ErrorPolicy`'s.
     """
+    from .codecs.video import VideoPrep
     from .dataset import StableDataset
+    from .storage.resized import ResizedImageStorage
 
+    policy = ErrorPolicy(on_error, max_corrupt_ratio, stage="materialize")
     spec = resolve_spec(features, opts)
+    if policy.active and any(isinstance(p, VideoPrep) for p in spec.values()):
+        raise ValueError(
+            "on_error applies to image, audio, series and text columns: a video store is written in one pass"
+        )
     spec_json = _spec_json(spec)
     source = {"id": source_id, "rows": rows}
     storage, plan, out_features = _layout(features, spec)
@@ -277,8 +315,12 @@ def materialize_split(
         tmp = target.with_name(target.name + ".tmp")
         shutil.rmtree(tmp, ignore_errors=True)
         try:
-            examples = convert(examples, features, plan, workers=workers) if plan else examples
-            meta = storage.write(examples, out_features, str(tmp), lineage={"materialize": spec_json})
+            images = isinstance(storage, ResizedImageStorage)
+            if plan:
+                examples = convert(examples, features, plan, workers=workers, policy=policy, count_ok=not images)
+            extra = {"errors": policy} if images else {}
+            meta = storage.write(examples, out_features, str(tmp), lineage={"materialize": spec_json}, **extra)
+            policy.flush(tmp)
             doc = {
                 "format": _FORMAT,
                 "id": _digest(source, spec_json),
@@ -290,8 +332,10 @@ def materialize_split(
             }
             (tmp / MATERIALIZE_FILE).write_text(json.dumps(doc, indent=2))
             _publish(tmp, target)
-        except BaseException:
+        except BaseException as error:
             shutil.rmtree(tmp, ignore_errors=True)
+            if policy.tripped is not None and error is not policy.tripped:
+                raise policy.tripped from error
             raise
         finally:
             Path(f"{tmp}.lock").unlink(missing_ok=True)
@@ -315,7 +359,16 @@ def _warn_chain(previous: dict, spec: Mapping[str, Prep]) -> None:
                 warnings.warn(f"materialize of column {name!r}: {message}", MaterializeWarning, stacklevel=4)
 
 
-def materialize_dataset(ds, path, opts: Mapping, *, overwrite: bool = False, workers: int | None = None):
+def materialize_dataset(
+    ds,
+    path,
+    opts: Mapping,
+    *,
+    overwrite: bool = False,
+    workers: int | None = None,
+    on_error: str = "raise",
+    max_corrupt_ratio: float | None = None,
+):
     """``ds.materialize``: the dataset (or its selected rows) materialized at ``path`` (None: next to its cache)."""
     cache = ds._cache_dir
     if cache is None:
@@ -336,6 +389,8 @@ def materialize_dataset(ds, path, opts: Mapping, *, overwrite: bool = False, wor
         canonical=lambda: ds,
         stream=None,
         default_dir=Path(cache),
+        on_error=on_error,
+        max_corrupt_ratio=max_corrupt_ratio,
     )
 
 
@@ -353,6 +408,8 @@ def materialize_builder(
     is_built: Callable[[str], bool],
     open_split: Callable[[str], object],
     generators: Callable[[], list],
+    on_error: str = "raise",
+    max_corrupt_ratio: float | None = None,
 ) -> dict:
     """``{split name: dataset}`` for ``load_dataset(..., materialize=opts)``. ``path`` is the store of ``split``, or
     the directory of ``<split>`` stores when every split is wanted; None picks a directory next to the canonical
@@ -397,5 +454,7 @@ def materialize_builder(
             canonical=lambda name=name: open_split(name) if is_built(name) else None,
             stream=stream,
             default_dir=local or target,
+            on_error=on_error,
+            max_corrupt_ratio=max_corrupt_ratio,
         )
     return out

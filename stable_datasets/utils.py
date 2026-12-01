@@ -33,6 +33,7 @@ from .cache import (
 )
 from .dataset import StableDataset, StableDatasetDict
 from .materialize import materialize_builder
+from .quarantine import ErrorPolicy, screen
 from .schema import BuilderConfig, DatasetSource, DownloadInfo, Version
 from .splits import Split, SplitGenerator
 from .storage.base import Storage, storage_of
@@ -321,6 +322,8 @@ class BaseDatasetBuilder:
         path=None,
         overwrite=False,
         workers=None,
+        on_error="raise",
+        max_corrupt_ratio=None,
         **kwargs,
     ):
         """
@@ -348,6 +351,11 @@ class BaseDatasetBuilder:
                 to the canonical cache.
             overwrite: Replace a materialized store at ``path`` that holds different options instead of raising.
             workers: Converter threads for ``materialize`` (default: up to 8, by CPUs).
+            on_error: What an item that fails to build or materialize does: ``"raise"`` (default) aborts, ``"skip"``
+                drops it, ``"quarantine"`` drops it and records it (retryable or permanent) in ``quarantine.jsonl``
+                next to the store; see :mod:`stable_datasets.quarantine`.
+            max_corrupt_ratio: With ``"skip"`` / ``"quarantine"``, abort with ``CorruptRatioExceeded`` when more than
+                this fraction of the items failed.
             decode_video: Optional read-time video decode config or mapping.
                 This is applied after cache open/build and is not part of the
                 cache fingerprint.
@@ -385,6 +393,7 @@ class BaseDatasetBuilder:
             if materialize is not None:
                 raise TypeError("storage=ResizedImageStorage(...) is a materialize: pass one or the other")
             materialize, requested = requested.spec(features), None
+        ErrorPolicy(on_error, max_corrupt_ratio)  # a bad argument fails before any download
         if materialize is None and (path is not None or overwrite or workers is not None):
             raise TypeError("path, overwrite and workers are materialize options: pass materialize=")
         if requested is None:
@@ -457,6 +466,8 @@ class BaseDatasetBuilder:
                 is_built=_is_built,
                 open_split=_open_split,
                 generators=_generators,
+                on_error=on_error,
+                max_corrupt_ratio=max_corrupt_ratio,
             )
         elif wanted is not None and all(_is_built(name) for name in wanted):
             splits_data = {name: _open_split(name) for name in wanted}
@@ -485,7 +496,17 @@ class BaseDatasetBuilder:
                 with build_lock:
                     if not _is_built(sg.name):
                         generator = instance._iter_examples(**sg.gen_kwargs)
-                        layout.write(generator, features, shard_dir, storage_options=storage_options)
+                        policy = ErrorPolicy(on_error, max_corrupt_ratio)
+                        generator = screen(generator, features, policy)
+                        try:
+                            layout.write(generator, features, shard_dir, storage_options=storage_options)
+                        except BaseException as error:
+                            if policy.tripped is not None and error is not policy.tripped:
+                                raise policy.tripped from error
+                            raise
+                        finally:
+                            if policy.active:
+                                policy.flush(shard_dir, storage_options)
 
                 splits_data[sg.name] = _open_split(sg.name)
 

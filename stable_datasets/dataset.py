@@ -32,6 +32,9 @@ from .backends.protocol import StorageBackend
 from .backends.table import TableBackend
 from .features.video import decode_frame_blobs, decode_store_window
 from .formatting import get_formatter
+from .quarantine import QuarantineReport
+from .quarantine import report as quarantine_report
+from .quarantine import retry as retry_quarantined
 from .schema import (
     DatasetInfo,
     Features,
@@ -456,6 +459,8 @@ class StableDataset:
         *,
         overwrite: bool = False,
         workers: int | None = None,
+        on_error: str = "raise",
+        max_corrupt_ratio: float | None = None,
         **opts,
     ) -> StableDataset:
         """A lossy or task-specific copy of this dataset (or its selected rows) stored at ``path``, made once and reused.
@@ -466,13 +471,55 @@ class StableDataset:
         at ``path`` is reused when its source and options match, and raises ``ValueError`` when they do not unless
         ``overwrite=True``. The result is a dataset like any other, and can be materialized again (a warning says when
         that would upscale or re-encode lossily). See :mod:`stable_datasets.materialize`.
+
+        ``on_error="skip"`` / ``"quarantine"`` drop the rows that cannot be converted (the latter records them in the
+        store's ``quarantine.jsonl``; see :meth:`quarantine_report`); ``max_corrupt_ratio`` aborts when too many fail.
         """
         from .materialize import materialize_dataset
 
         if spec is not None and opts:
             raise TypeError("pass the options as spec= or as keywords, not both")
         return materialize_dataset(
-            self, path, spec if spec is not None else opts, overwrite=overwrite, workers=workers
+            self,
+            path,
+            spec if spec is not None else opts,
+            overwrite=overwrite,
+            workers=workers,
+            on_error=on_error,
+            max_corrupt_ratio=max_corrupt_ratio,
+        )
+
+    # -- Quarantine -----------------------------------------------------------
+
+    def quarantine_report(self, *, top: int = 5) -> QuarantineReport:
+        """What a build or materialize with ``on_error="quarantine"`` set aside: the number of items, how many are
+        retryable and how many permanent, the ``top`` most frequent error classes, and the path of the store's
+        ``quarantine.jsonl``. See :mod:`stable_datasets.quarantine`."""
+        if self._cache_dir is None:
+            raise ValueError("an in-memory dataset has no quarantine")
+        return quarantine_report(self._cache_dir, top=top)
+
+    def retry_quarantined(self, fetch: Callable[[dict], dict | None] | None = None) -> StableDataset:
+        """Try the retryable quarantined items again and return the dataset with those that now work appended (this
+        dataset does not change; row order is not kept). ``fetch(entry)`` returns an item's full example, or None to
+        leave it; without it an item is retried from its recorded file path. ``quarantine.jsonl`` keeps the ones that
+        still fail."""
+        from .cache import open_cache
+
+        if retry_quarantined(self, fetch) == 0:
+            return self
+        opened = open_cache(self._cache_dir, self._features)
+        return StableDataset(
+            features=self._features,
+            info=self._info,
+            backend=opened.backend,
+            num_rows=opened.num_rows,
+            storage=opened.storage,
+            _format_type=self._format_type,
+            _decode_images=self._decode_images,
+            _video_decode_config=self._video_decode_config,
+            _transform=self._transform,
+            _cache_dir=self._cache_dir,
         )
 
     # -- Column mutations -----------------------------------------------------
