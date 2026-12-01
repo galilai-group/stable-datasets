@@ -12,7 +12,7 @@ byte ranges; ranges of one file close together are merged into one read.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -227,9 +227,23 @@ class Records:
     ragged: np.ndarray
     ragged_off: np.ndarray
     static: dict
+    source: tuple | None = field(default=None, repr=False, compare=False)
 
     def __len__(self) -> int:
         return len(self.fid)
+
+    def __getstate__(self):
+        """Records built from a RecordIndex pickle as the index (its directory), so a spawned worker memory-maps the
+        node's pages instead of receiving a private copy of every column."""
+        if self.source is None:
+            return self.__dict__
+        return {"source": self.source, "static": self.static}
+
+    def __setstate__(self, state):
+        if "files" not in state:
+            index, meta_columns = state["source"]
+            state = Records.from_index(index, meta_columns, state["static"]).__dict__
+        self.__dict__.update(state)
 
     def row(self, r: int) -> dict:
         out = dict(self.static)
@@ -243,7 +257,8 @@ class Records:
         meta = {k: np.asarray(index.columns[k]) for k in meta_columns}
         return Records(list(index.files), np.asarray(index.columns["fid"], np.int64),
                        np.asarray(index.columns["pos"], np.int64), meta, np.asarray(index.ragged),
-                       np.asarray(index.ragged_off, np.int64), dict(static or {}))  # fmt: skip
+                       np.asarray(index.ragged_off, np.int64), dict(static or {}),
+                       (index, tuple(meta_columns)))  # fmt: skip
 
 
 @dataclass(frozen=True)

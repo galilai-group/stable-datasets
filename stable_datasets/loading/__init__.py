@@ -20,6 +20,7 @@ from .sampling import (
     Weighted,
     coerce_sampler,
 )
+from .scaling import ShmEstimate, ShmHeadroomWarning, estimate_shm
 
 
 __all__ = [
@@ -35,6 +36,8 @@ __all__ = [
     "Records",
     "Sampler",
     "SamplingIndex",
+    "ShmEstimate",
+    "ShmHeadroomWarning",
     "Tissue",
     "Uniform",
     "Weighted",
@@ -44,6 +47,7 @@ __all__ = [
     "collate_samples",
     "collate_values",
     "decode_sample",
+    "estimate_shm",
     "fetch",
     "fetch_and_decode",
 ]

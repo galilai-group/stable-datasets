@@ -1,5 +1,18 @@
 # Unreleased
 
+- Multi-worker scaling guards (`docs/source/introduction/scaling.rst`), tested at 8 ranks x 8 workers on CPU
+  (`stable_datasets/tests/test_scaling_guards.py`)
+  - `/dev/shm` headroom: before its workers start, `PlanLoader` measures one batch and warns once
+    (`ShmHeadroomWarning`, a `UserWarning`, local rank 0 only) when `local_ranks * workers * prefetch * batch_bytes`
+    exceeds 80 % of the free `/dev/shm`, naming `workers`, `prefetch` and the `/dev/shm` size as remedies.
+    `PlanLoader.shm_estimate()`, `stable_datasets.loading.estimate_shm` and `explain()` expose the figure
+  - `LocalSource(files, max_open_files=...)`: an LRU of open descriptors per process (default a quarter of the soft
+    `RLIMIT_NOFILE`, within 8 to 256), so any number of fragments or packs read by any number of workers keeps
+    descriptors flat. The old behaviour opened every file on first use
+  - `RecordIndex` and the `Records` built from it pickle as the index directory: spawned workers map the node's shared
+    `MAP_SHARED` pages (`Pss` is about `Rss / N` in `/proc/<pid>/smaps_rollup`) instead of unpickling a private copy of
+    every column
+
 - End-to-end scenario tests (`stable_datasets/tests/scenarios/`): real `PlanLoader`, real Lance / `ResizedImageStorage`
   stores on `tmp_path`, spawned workers, no network, about 50 s on CPU. Multi-epoch training loops with DINO
   `MultiView` and JEPA `PatchMask`; Slurm-style preemption and restart (identical topology, elastic `world_size` /

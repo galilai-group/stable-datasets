@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 
 import numpy as np
@@ -10,44 +13,123 @@ import numpy as np
 from .ranges import as_ranges, coalesce
 
 
+MAX_OPEN_FILES = 256
+
+
+def default_max_open_files() -> int:
+    """A quarter of the process's soft ``RLIMIT_NOFILE`` (the rest is for Lance, sockets, pipes and the other sources
+    of the same process), within [8, 256]."""
+    try:
+        import resource
+
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    except (ImportError, OSError, ValueError):
+        return MAX_OPEN_FILES
+    return MAX_OPEN_FILES if soft == resource.RLIM_INFINITY else max(8, min(MAX_OPEN_FILES, soft // 4))
+
+
 class LocalSource:
     """A ByteSource over local (or NFS-mounted) files.
 
     Each process opens its own descriptors on first use, so a source survives fork and pickling into DataLoader
-    workers. ``direct=True`` opens the files O_DIRECT: byte-exact reads that bypass the page cache on NFS (local
+    workers. At most ``max_open_files`` descriptors are open at once (default: :func:`default_max_open_files`): the
+    least recently used are closed to open others, so thousands of fragments or packs read by 64 worker processes
+    never exhaust ``RLIMIT_NOFILE``. A single call spanning more files than the cap reads them in groups of at most
+    the cap. ``direct=True`` opens the files O_DIRECT: byte-exact reads that bypass the page cache on NFS (local
     filesystems need aligned O_DIRECT reads, which this does not do).
+
+    Calls are serialized by a lock (a descriptor must not be closed under a pread in another thread); each call's
+    preads still run in parallel on ``threads`` threads.
     """
 
-    def __init__(self, files: Sequence[str | os.PathLike], *, threads: int = 16, direct: bool = False):
+    def __init__(
+        self,
+        files: Sequence[str | os.PathLike],
+        *,
+        threads: int = 16,
+        direct: bool = False,
+        max_open_files: int | None = None,
+    ):
         self.files = [os.fspath(f) for f in files]
         self.threads = int(threads)
         self.direct = bool(direct)
+        if max_open_files is not None and int(max_open_files) < 1:
+            raise ValueError(f"max_open_files must be at least 1, got {max_open_files}")
+        self._max_open_files = None if max_open_files is None else int(max_open_files)
+        self._lock = threading.RLock()
         self._pid = None
-        self._fds = None
+        self._cache: OrderedDict[int, int] = OrderedDict()  # file id -> descriptor, least recently used first
         self._preads = None
         self._buf = np.zeros(0, np.uint8)
 
+    @property
+    def max_open_files(self) -> int:
+        return self._max_open_files or default_max_open_files()
+
+    @property
+    def open_files(self) -> int:
+        """Descriptors this process holds open for the source right now."""
+        return len(self._cache) if self._pid == os.getpid() else 0
+
     def __getstate__(self):
-        return {"files": self.files, "threads": self.threads, "direct": self.direct}
+        return {
+            "files": self.files,
+            "threads": self.threads,
+            "direct": self.direct,
+            "max_open_files": self._max_open_files,
+        }
 
     def __setstate__(self, state):
-        self.__init__(state["files"], threads=state["threads"], direct=state["direct"])
+        self.__init__(**state)
 
-    def _open(self):
+    def _start(self):
         if self._pid != os.getpid():
             from .preads import PreadMany
 
-            flags = os.O_RDONLY | (os.O_DIRECT if self.direct else 0)
-            self._fds = np.array([os.open(f, flags) for f in self.files], np.int64)
+            for fd in self._cache.values():  # inherited through fork: this process's copies, not the parent's
+                os.close(fd)
+            self._cache.clear()
             self._preads = PreadMany(self.threads)
             self._pid = os.getpid()
-        return self._fds
+
+    def _open_group(self, fids: np.ndarray) -> np.ndarray:
+        """Descriptors of ``fids`` (at most ``max_open_files`` distinct), opening those not cached and closing the least
+        recently used descriptors of other files to stay under the cap."""
+        flags = os.O_RDONLY | (os.O_DIRECT if self.direct else 0)
+        cache, cap = self._cache, self.max_open_files
+        keep = set(fids.tolist())
+        out = []
+        for f in fids.tolist():
+            if f not in cache:
+                while len(cache) >= cap:
+                    self._evict(keep)
+                while True:
+                    try:
+                        cache[f] = os.open(self.files[f], flags)
+                        break
+                    except OSError as e:
+                        if e.errno not in (errno.EMFILE, errno.ENFILE) or not self._evict(keep, strict=False):
+                            raise
+            cache.move_to_end(f)
+            out.append(cache[f])
+        return np.array(out, np.int64)
+
+    def _evict(self, keep: set[int], strict: bool = True) -> bool:
+        victim = next((f for f in self._cache if f not in keep), None)
+        if victim is None:
+            if strict:
+                raise RuntimeError("LocalSource LRU has nothing to evict")  # unreachable: groups are at most the cap
+            return False
+        os.close(self._cache.pop(victim))
+        return True
 
     def close(self):
-        if self._pid == os.getpid() and self._fds is not None:
-            for fd in self._fds:
-                os.close(int(fd))
-        self._pid = self._fds = self._preads = None
+        with self._lock:
+            if self._pid == os.getpid():
+                for fd in self._cache.values():
+                    os.close(fd)
+            self._cache.clear()
+            self._pid = self._preads = None
 
     def __del__(self):
         try:
@@ -66,8 +148,15 @@ class LocalSource:
             return
         if dst.min() < 0 or int((dst + size).max()) > len(buf):
             raise ValueError("a range falls outside the buffer")
-        fds = self._open()
-        self._preads(fds[fid], offset, dst, size, buf)
+        with self._lock:
+            self._start()
+            files = np.unique(fid)
+            cap = self.max_open_files
+            for lo in range(0, len(files), cap):
+                group = files[lo : lo + cap]
+                sel = slice(None) if len(files) <= cap else np.isin(fid, group)
+                fds = self._open_group(group)
+                self._preads(fds[np.searchsorted(group, fid[sel])], offset[sel], dst[sel], size[sel], buf)
 
     def read_ranges(self, fid, offset, size, *, gap: int = 0) -> tuple[np.ndarray, np.ndarray]:
         """The ranges' bytes in one buffer, and where each range starts in it.

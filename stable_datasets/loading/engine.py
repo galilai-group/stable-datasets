@@ -44,6 +44,7 @@ from .collate import _is_audio_mapping, collate_samples, collate_values
 from .optimize import OptimizeMode, resolve_optimization
 from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch, rescale_params_for_dct
 from .sampling import EpochSampler, Sampler, SamplingIndex, coerce_sampler
+from .scaling import ShmEstimate, batch_nbytes, check_shm, estimate_shm, shm_free
 from .stages import (
     StagedBatch,
     check_prefix_cuda_free,
@@ -197,6 +198,7 @@ class LoaderExplainReport:
     persistent_workers: bool = False
     prefetch: int = 2
     stage_note: str | None = None
+    shm: ShmEstimate | None = None
 
     def __str__(self) -> str:
         lines = [
@@ -225,6 +227,8 @@ class LoaderExplainReport:
         elif self.worker_stages:
             lines.append(f"  execution: all stages on {'jax' if self.array_backend == 'jax' else 'CPU'} in {where}")
             lines.append(f"    stages: {' -> '.join(self.worker_stages)}")
+        if self.shm is not None:
+            lines.append(f"  shared memory: {self.shm}" + (f"; to fit: {self.shm.advice()}" if self.shm.tight else ""))
         if self.decode_fast is not None:
             lines.append(f"  site-1 decode: {self.decode_fast.summary()}")
         if self.view_fast is not None:
@@ -1389,6 +1393,7 @@ class PlanLoader:
         self._dataset_spec = _dataset_spec
         self._data_loader: Any = None
         self._ctrl: Any = None
+        self._batch_bytes: int | None = None
         self._cuda_streams: dict[str, Any] = {}
         # Resume state: ``_cursor`` is the global epoch-permutation position every ``iter()`` starts from (0 unless a
         # state was loaded), ``_consumed`` the live yielded progress, ``_complete`` whether the epoch ran to its end.
@@ -1796,32 +1801,61 @@ class PlanLoader:
             return "cuda" if self.cuda else "all"
         return self.codec_stage if self.cuda else "all"
 
+    def _batch_data(self, ctrl):
+        from ._batches import DatasetPlanBatches, PlanBatches
+
+        stage = self._worker_stage()
+        if self._dataset_spec is not None:
+            return DatasetPlanBatches(self._dataset_spec, ctrl, stage)
+        return PlanBatches(
+            self.planner,
+            self.source,
+            self.batch_size,
+            self.seed,
+            ctrl,
+            self.key,
+            self.reference,
+            self.drop_last,
+            self.pad_value,
+            self.array_backend,
+            self.layout,
+            stage,
+            self._hybrid,
+            self.fused_views,
+        )
+
+    def _probe_batch_bytes(self) -> int | None:
+        """Bytes of the first batch a worker would hand over, measured once in this process (``None`` if it cannot be)."""
+        from ._batches import make_control
+
+        if self._batch_bytes is None:
+            ctrl = make_control(self.epoch, self.start, None, shared=False, cursor=self._cursor)
+            batches = iter(self._batch_data(ctrl))
+            try:
+                self._batch_bytes = batch_nbytes(next(batches, None))
+            except Exception:  # the workers will raise it with their traceback
+                return None
+            finally:
+                batches.close()
+        return self._batch_bytes
+
+    def shm_estimate(self) -> ShmEstimate | None:
+        """The projected peak ``/dev/shm`` use of this loader's workers on this node (``None`` without workers or where
+        ``/dev/shm`` is not a shared-memory mount). Measures one batch the first time; see
+        :mod:`stable_datasets.loading.scaling`."""
+        if self.workers <= 0 or shm_free() is None:
+            return None
+        nbytes = self._probe_batch_bytes()
+        return None if nbytes is None else estimate_shm(self.workers, self.prefetch, nbytes)
+
     def _build_data_loader(self):
         import torch
 
-        from ._batches import DatasetPlanBatches, PlanBatches, make_control, worker_init
+        from ._batches import make_control, worker_init
 
+        check_shm(self.shm_estimate(), stacklevel=3)
         self._ctrl = make_control(self.epoch, self.start, None, shared=self.workers > 0, cursor=self._cursor)
-        stage = self._worker_stage()
-        if self._dataset_spec is not None:
-            data = DatasetPlanBatches(self._dataset_spec, self._ctrl, stage)
-        else:
-            data = PlanBatches(
-                self.planner,
-                self.source,
-                self.batch_size,
-                self.seed,
-                self._ctrl,
-                self.key,
-                self.reference,
-                self.drop_last,
-                self.pad_value,
-                self.array_backend,
-                self.layout,
-                stage,
-                self._hybrid,
-                self.fused_views,
-            )
+        data = self._batch_data(self._ctrl)
         kw: dict[str, Any] = {}
         if self.workers > 0:
             kw = {
@@ -2083,6 +2117,7 @@ class PlanLoader:
             persistent_workers=self.persistent_workers,
             prefetch=self.prefetch,
             stage_note=stage_note,
+            shm=self.shm_estimate(),
         )
 
     def _run_analyze(self, num_batches: int) -> AnalyzeStats:

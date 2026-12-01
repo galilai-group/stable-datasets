@@ -13,6 +13,11 @@ Layout (a directory):
 Where: $SDS_INDEX_DIR if set, else /dev/shm when the index takes at most half of both the
 free shared memory and the free memory (/dev/shm is RAM, and containers often mount only 64 MB of it), else local
 disk under ~/.cache/stable_datasets/index, where the page cache keeps what loaders read hot.
+
+Every column is a read-only ``MAP_SHARED`` mapping of the index files (``np.load(mmap_mode="r")``), so the pages are
+the page cache's (or tmpfs's), shared by every process that maps them: N workers cost one copy of the index in
+physical memory (``Pss`` in ``/proc/<pid>/smaps_rollup`` is ``1/N`` of ``Rss``). A RecordIndex pickles as its directory,
+and so does a ``Records`` built from it, so spawned workers map the pages too instead of unpickling private copies.
 """
 
 from __future__ import annotations
@@ -72,6 +77,12 @@ class RecordIndex:
                 if self.ragged_off[-1]
                 else np.zeros(0, dtype)
             )
+
+    def __getstate__(self):
+        return {"root": self.root}  # pickled by path: the receiving process memory-maps the same pages, no copy
+
+    def __setstate__(self, state):
+        self.__init__(state["root"])
 
     def __len__(self) -> int:
         return self.meta["rows"]
