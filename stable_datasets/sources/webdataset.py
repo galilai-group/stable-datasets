@@ -1,5 +1,7 @@
 """A streaming WebDataset ``.tar`` reader: samples are runs of members that share a key (``0001.jpg``, ``0001.cls``).
 
+::
+
     reader, plain = open_tar(shard, offset=0)                      # plain tars start anywhere: a byte offset resumes
     for sample in iter_tar_samples(reader, want=lambda ext: ext in {"jpg", "cls"}):
         sample.key, sample.fields, sample.offset                   # offset: where the next sample's first header starts

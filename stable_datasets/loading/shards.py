@@ -1,5 +1,7 @@
 """Raw shard streaming: batches straight from WebDataset ``.tar`` and Parquet shards, with no download and no Lance index.
 
+::
+
     stream = stream_shards("s3://bucket/train-{000000..000511}.tar", 256, fields={"image": "jpg", "label": "cls"},
                            transforms=T.Compose(T.RandomResizedCrop(224), T.Normalize()), shuffle="windowed", seed=0)
     stream = stream_shards("gs://bucket/data/", 256, format="parquet", transforms=..., shuffle="windowed")
