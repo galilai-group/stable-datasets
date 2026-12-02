@@ -91,6 +91,11 @@ def _allow_union_annotations():
 
 _allow_union_annotations()
 
+# A bare ``bytes`` / ``path`` in a type annotation is looked up by suffix, and ``VideoRef.bytes`` / ``Staged.bytes`` (or
+# several ``path`` fields) all match it. Those are attributes, not the builtin the annotation names, so the ambiguity
+# is not a documentation error.
+suppress_warnings = ["ref.python"]
+
 napoleon_google_docstring = True
 napoleon_numpy_docstring = True
 napoleon_include_init_with_doc = True
