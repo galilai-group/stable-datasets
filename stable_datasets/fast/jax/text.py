@@ -1,6 +1,7 @@
 """Pure ``jax.jit`` + ``jax.vmap`` Site-2 lowering for 1D token pipelines (``text.tokens_window_mask``).
 
 Implements exact JAX equivalents matching M2.5 PyTorch ops:
+
 - ``TokenWindow``: dynamic 1D window slice + left/right constant padding + boolean ``attention_mask``
 - ``TruncatePad1D``: left/right truncate + left/right constant padding + boolean ``attention_mask``
 - ``TokenMask``: BERT MLM 80/10/10 masking with special-token exclusion (bit-exact with M2.5 ``_token_mask_core``

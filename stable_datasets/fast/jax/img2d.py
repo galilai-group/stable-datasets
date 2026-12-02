@@ -1,6 +1,7 @@
 """Pure ``jax.jit`` + ``jax.vmap`` Site-2 view lowerings for 2D images and video clips.
 
 Covers:
+
 - ``img2d.dense_ssl``: padded ``DecodedCanvas`` or batched 4D tensor -> fused ``roi_align`` + ``Flip`` +
   ``ColorJitter`` (Rec.601 luma contrast + optional HSV hue) + ``Grayscale`` + ``Solarize`` + ``Normalize``
   + separable 1D ``GaussianBlur``.

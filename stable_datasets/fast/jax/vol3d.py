@@ -1,6 +1,7 @@
 """Pure ``jax.jit`` + ``jax.vmap`` Site-2 lowering for 3D volumes (``vol3d.chunk_crop_norm``).
 
 Supports:
+
 - 3D ``RandomCrop((D, H, W))`` / ``CenterCrop((D, H, W))`` with zero-padding when input is smaller than target
 - Optional 3D ``Flip`` along any spatial axis
 - Optional ``Normalize(mean, std)``, per-volume z-score, ``ZScoreScaler``, or ``PercentileScaler``
