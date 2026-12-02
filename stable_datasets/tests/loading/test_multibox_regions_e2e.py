@@ -116,7 +116,8 @@ def test_flip_then_rrc_selective_reads_match_reference(tmp_path):
     assert fast_rep.analyze.decoded_units < ref_rep.analyze.decoded_units
     assert fast_rep.analyze.bytes_read < ref_rep.analyze.bytes_read
     assert ref_rep.analyze.decoded_units == ref_rep.analyze.total_units
-    assert ref_rep.analyze.byte_ratio == pytest.approx(1.0)
+    # a full decode reads the whole record; the 2-byte restart markers between its units are read too (gap 16)
+    assert 1.0 <= ref_rep.analyze.byte_ratio < 1.05
 
 
 @pytest.mark.parametrize("named", [False, True])
