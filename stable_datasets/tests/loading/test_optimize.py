@@ -20,7 +20,13 @@ import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
 from stable_datasets.loading import PlanLoader, Planner
 from stable_datasets.loading.optimize import MODES, RULES, Optimization, resolve_optimization
-from stable_datasets.tests.loading.test_cuda_stages import _fused_tf, _image_ds, _jpeg_planner_with, _same, fake_cuda  # noqa: F401
+from stable_datasets.tests.loading.test_cuda_stages import (  # noqa: F401
+    _fused_tf,
+    _image_ds,
+    _jpeg_planner_with,
+    _same,
+    fake_cuda,
+)
 
 
 # --------------------------------------------------------------------------------------------------------------
