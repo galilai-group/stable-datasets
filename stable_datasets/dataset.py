@@ -350,7 +350,7 @@ class StableDataset:
             Output schema. If None, columns matching input features keep
             their types; new columns are inferred from Arrow types.
             Provide explicitly when the output schema is ambiguous.
-        cache_dir : path, optional
+        cache_dir : str or pathlib.Path, optional
             Where to write the output cache. If None, uses a temp directory.
         """
         from .cache import open_cache
