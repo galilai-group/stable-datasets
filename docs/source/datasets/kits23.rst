@@ -10,6 +10,13 @@ segmentations of kidneys, tumors and cysts. Scan shapes and voxel spacings
 vary from case to case. The challenge test labels are withheld, so the
 builder has a single ``train`` split.
 
+.. image:: teasers/kits23_teaser.png
+   :align: center
+   :width: 90%
+
+*The figure is a schematic drawn from a synthetic phantom, not KiTS23 data: three orthogonal slices with kidney (green)
+and tumor (red) labels, the chunk grid, and a foreground-centered crop that reads only the chunks it touches.*
+
 The data is not downloaded automatically. Clone
 `neheller/kits23 <https://github.com/neheller/kits23>`_, run
 ``kits23_download_data`` and place the resulting ``dataset`` folder

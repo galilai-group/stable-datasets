@@ -1,5 +1,7 @@
 """The volume layout (``volume-chunks``): 3D volumes as grids of compressed chunks, read back crop by crop.
 
+::
+
     ds = KiTS23(split="train", storage=VolumeStorage(chunk=64, spacing=1.5, compression="zstd"))
     loader = ds.loader(
         4, transforms=Compose(RandomCrop((96, 96, 96), source=["image", "mask"]), Normalize(...)), sampler=Foreground([2], p=0.33)
