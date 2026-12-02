@@ -1,5 +1,7 @@
 """The tiled-slide layout (``tiles``): whole-slide images (WSI) and other huge multi-level images as a grid of tiles.
 
+::
+
     from stable_datasets.loading import Tissue
     from stable_datasets.storage import TileStorage
 
