@@ -1,6 +1,7 @@
 """Composable, dict-in/dict-out transforms that draw random parameters before disk decode.
 
 Built from 7 small primitives:
+
 - ``Op`` (``draw``, ``regions``, ``apply``), ``Regions`` (multi-box CSR N-D boxes),
 - ``Compose`` (aliased as ``Chain``), ``MultiView``, ``RandomApply``, ``RandomChoice``,
 - ``PatchMask`` (sparse patch decoding via ``token_footprints``), ``FittedOp`` (``ZScoreScaler``,

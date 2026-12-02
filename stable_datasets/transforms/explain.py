@@ -1,6 +1,7 @@
 """Static pipeline analyzer (``explain()``) and ``FusionBreakWarning``.
 
 Inspects a transform tree without decoding any data, reporting:
+
 - Site-1 ``decode`` pushdown (partial crop, commuted ``Flip -> Crop/RRC``, sparse ``PatchMask`` footprints,
   or full-frame decode and why)
 - Site-2 ``view`` fusion eligibility (``view_patches``, ``view_frames``, ``paired_spatial``, or ``reference``)

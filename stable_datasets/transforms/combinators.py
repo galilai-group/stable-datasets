@@ -115,6 +115,7 @@ class Compose:
     """Sequential composition of ops and combinators (also aliased as ``Chain``).
 
     Supports both:
+
     - Dict-in / dict-out execution (``__call__(sample)``, ``apply(sample, params, i)``), with flat keys,
       dotted paths, list-valued shared keys, and optional ``record_params=True`` (writes ``_params``).
     - Raw tensor execution (``apply(tensor, params, i, origin=...)``) for ``Planner`` and reference tests.
@@ -519,6 +520,7 @@ class MultiView:
     """Fixed-arity fanout producing multiple transformed views from one decoded input.
 
     Accepts either:
+
     - a ``Sequence`` of branches (e.g. ``MultiView([global1, global2, local1, ...])``), returning
       ``{"views": [out_0, out_1, ...], ...}`` (so dotted paths like ``"views.0.image"`` address view 0), or
     - a ``Mapping`` of named branches (e.g. ``MultiView({"global": tf_g, "local": tf_l})``), returning
