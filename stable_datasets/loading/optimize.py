@@ -2,18 +2,18 @@
 
 ``optimize`` picks a preset and ``disable`` removes single rules from it:
 
-=========== ==========================================================================================================
-``"exact"`` (default) lossless speedups only: bitwise-equal decode (partial MCU decode included) and fused views
-            within one uint8 level of the reference. Nothing is approximated unless you asked for it by name
-            (``RestartJpeg(dct_scale=...)``, ``ColorJitter(contrast_pivot="view")``).
+============ ==========================================================================================================
+``"exact"``  (default) lossless speedups only: bitwise-equal decode (partial MCU decode included) and fused views
+             within one uint8 level of the reference. Nothing is approximated unless you asked for it by name
+             (``RestartJpeg(dct_scale=...)``, ``ColorJitter(contrast_pivot="view")``).
 ``"approx"`` ``"exact"`` plus the two documented approximations: reduced-size JPEG DCT decode (``dct_scale="auto"``
-            picks ``1/2``, ``1/4`` or ``1/8`` per sample) when the codec leaves ``dct_scale`` at ``"1/1"``, and the
-            C2 view-level contrast pivot (``ColorJitter(contrast_pivot="view")``) in front of a sparse
-            ``PatchMask``.
-``"off"``   the pure reference path (full-record decode, reference decode, ``Op.apply`` views): what
-            ``reference=True`` means. ``dct_scale="auto"`` becomes ``"1/1"``; a fixed ``dct_scale`` is a decode setting you
-            chose, so it is kept (use ``disable={"dct_downscale"}`` to force full resolution).
-=========== ==========================================================================================================
+             picks ``1/2``, ``1/4`` or ``1/8`` per sample) when the codec leaves ``dct_scale`` at ``"1/1"``, and the
+             C2 view-level contrast pivot (``ColorJitter(contrast_pivot="view")``) in front of a sparse
+             ``PatchMask``.
+``"off"``    the pure reference path (full-record decode, reference decode, ``Op.apply`` views): what
+             ``reference=True`` means. ``dct_scale="auto"`` becomes ``"1/1"``; a fixed ``dct_scale`` is a decode
+             setting you chose, so it is kept (use ``disable={"dct_downscale"}`` to force full resolution).
+============ ==========================================================================================================
 
 Rules for ``disable`` (each applies on top of ``"exact"`` or ``"approx"``):
 
