@@ -556,7 +556,7 @@ def test_it_works_inside_a_running_event_loop_and_from_many_threads(store, keys,
 def test_close_stops_the_loop_and_a_later_read_starts_it_again(store, keys, blobs):
     src = ObjectSource(keys, store)
     src.read_ranges([0], [0], [10])
-    (thread,) = [t for t in threading.enumerate() if t.name == "sds-object-source" and t is src._rt.thread]
+    (thread,) = (t for t in threading.enumerate() if t.name == "sds-object-source" and t is src._rt.thread)
     src.close()
     thread.join(5)
     assert not thread.is_alive()
