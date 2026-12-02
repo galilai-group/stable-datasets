@@ -235,7 +235,7 @@ def test_validation_loader_restarts_independently_of_the_train_state(image_ds, m
     resumed = train_loader(ckpt)
     fresh_val = val_loader(1)
     val_iter, train_iter = iter(fresh_val), iter(resumed)
-    val_got, train_got = [[b] for b in S.first_batches([val_iter, train_iter])]
+    val_got, train_got = ([b] for b in S.first_batches([val_iter, train_iter]))
     val_got.extend(val_iter)
     train_got.extend(train_iter)
     S.assert_batches_equal(val_got, val_want, "restarted validation loader reproduces the pass")
