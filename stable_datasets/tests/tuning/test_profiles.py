@@ -2,6 +2,7 @@
 
 import pytest
 
+from stable_datasets.loading.plan import COALESCE_GAP
 from stable_datasets.tuning import PROFILES, StorageProfile, detect_storage, resolve_profile
 
 
@@ -125,3 +126,11 @@ def test_profile_seconds_and_replace():
     assert "p" in p.describe()
     with pytest.raises(ValueError):
         StorageProfile("bad", bandwidth=0, latency=0)
+
+
+def test_local_profiles_model_the_planners_default_gap():
+    """The simulator plans with the profile's gap: a gap of 0 would model one read per restart segment of a crop."""
+    assert StorageProfile("p", bandwidth=1e9, latency=0).coalesce_gap == COALESCE_GAP
+    assert PROFILES["nvme"].coalesce_gap == COALESCE_GAP
+    assert "coalesce gap 16 B" in PROFILES["nvme"].describe()
+    assert "coalesce gap 1024 KiB" in PROFILES["s3"].describe()

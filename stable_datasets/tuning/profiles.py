@@ -19,6 +19,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from urllib.parse import urlparse
 
+from ..loading.plan import COALESCE_GAP
+
 
 STORAGES = ("nvme", "nfs", "s3")
 OBJECT_SCHEMES = frozenset({"s3", "s3a", "gs", "gcs", "az", "abfs", "abfss", "http", "https", "hf"})
@@ -31,6 +33,10 @@ MOUNTS = "/proc/mounts"
 
 # The latency x bandwidth product (bytes) of a local disk read: storage units are "x1" at or below it.
 _LOCAL_BREAK_EVEN = 250_000.0
+
+
+def _fmt_bytes(n: int) -> str:
+    return f"{n} B" if n < 1024 else f"{n // 1024} KiB"
 
 
 @dataclass(frozen=True)
@@ -50,7 +56,7 @@ class StorageProfile:
     bandwidth: float
     latency: float
     decode_cost: float = 1.5e-6
-    coalesce_gap: int = 0
+    coalesce_gap: int = COALESCE_GAP
     network: bool = False
     granularity: float | None = None
 
@@ -84,13 +90,13 @@ class StorageProfile:
     def describe(self) -> str:
         return (
             f"{self.name}: {self.bandwidth / 1e6:,.0f} MB/s, {self.latency * 1e3:g} ms/read, "
-            f"{self.decode_cost * 1e6:g} us/MCU, coalesce gap {self.coalesce_gap // 1024} KiB, "
+            f"{self.decode_cost * 1e6:g} us/MCU, coalesce gap {_fmt_bytes(self.coalesce_gap)}, "
             f"unit scale x{self.unit_scale:g}{', network' if self.network else ''}"
         )
 
 
 PROFILES: Mapping[str, StorageProfile] = {
-    "nvme": StorageProfile("nvme", bandwidth=2.5e9, latency=2e-5, coalesce_gap=0),
+    "nvme": StorageProfile("nvme", bandwidth=2.5e9, latency=2e-5, coalesce_gap=COALESCE_GAP),
     "nfs": StorageProfile("nfs", bandwidth=6e8, latency=1.5e-3, coalesce_gap=256 * 1024, network=True),
     "s3": StorageProfile("s3", bandwidth=2.5e8, latency=3e-2, coalesce_gap=1024 * 1024, network=True),
 }
