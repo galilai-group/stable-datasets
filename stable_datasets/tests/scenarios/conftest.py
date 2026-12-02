@@ -11,6 +11,21 @@ import stable_datasets.transforms as T
 from stable_datasets.tests.scenarios import _support as S
 
 
+@pytest.fixture(autouse=True)
+def one_intra_op_thread():
+    """Run the test process with one torch intra-op thread, as a spawned DataLoader worker does.
+
+    The scenarios compare in-process batches (``workers=0``) with worker batches bit for bit, and a float reduction
+    or matmul is not bitwise reproducible across intra-op thread counts, so a multi-core host would otherwise see
+    the in-process pass differ from the single-threaded worker (``audio-mel``).
+    """
+    torch = pytest.importorskip("torch")
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(threads)
+
+
 @pytest.fixture(scope="session")
 def image_ds(tmp_path_factory):
     """50 PNG images of 32x32 (not a multiple of the batch sizes used, so epochs end on a ragged batch)."""
