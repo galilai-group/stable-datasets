@@ -8,12 +8,12 @@ descriptor / index parts of the 8 x 8 node.
 
 from __future__ import annotations
 
+import gc
 import multiprocessing as mp
 import os
 import pickle
 import queue
 import resource
-import shutil
 import sys
 import threading
 import time
@@ -81,8 +81,33 @@ def _smaps(pid: str = "self") -> dict[str, int]:
     return out
 
 
-def _shm_used() -> int:
-    return shutil.disk_usage("/dev/shm").used
+def _shm_held() -> int:
+    """Bytes of ``/dev/shm`` files (live or already unlinked) held open by this process and its worker children.
+
+    ``/dev/shm`` is shared by everything on the node, and on a multi-tenant host other users' segments move its
+    ``used`` figure by hundreds of MB within seconds, so the guards count only what the test's own processes hold.
+    """
+    pids = [os.getpid(), *(p.pid for p in mp.active_children())]
+    held = {}
+    for pid in pids:
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except OSError:  # the process exited
+            continue
+        for fd in fds:
+            try:
+                if not os.readlink(f"/proc/{pid}/fd/{fd}").startswith("/dev/shm/"):
+                    continue
+                st = os.stat(f"/proc/{pid}/fd/{fd}")
+            except OSError:  # the descriptor closed meanwhile
+                continue
+            held[(st.st_dev, st.st_ino)] = st.st_blocks * 512
+    return sum(held.values())
+
+
+def _shm_leftovers(pids) -> list[str]:
+    """Torch shared-memory segments (``torch_<pid>_*``) still named in ``/dev/shm`` for processes of the test."""
+    return sorted(n for n in os.listdir("/dev/shm") if any(n.startswith(f"torch_{pid}_") for pid in pids))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -381,7 +406,7 @@ def test_node_scale_stress_bounded_descriptors_clean_teardown(tmp_path, ranks, w
     _write_index(idx_root, 200_000)
     ctx = mp.get_context("fork")
     barrier, q = ctx.Barrier(n_proc), ctx.Queue()
-    shm_before, fds_before = _shm_used(), _open_fds()
+    shm_before, fds_before = _shm_held(), _open_fds()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)  # fork of a multi-threaded pytest: children use numpy only
         procs = [
@@ -411,10 +436,12 @@ def test_node_scale_stress_bounded_descriptors_clean_teardown(tmp_path, ranks, w
         assert peak <= cap + 2, f"{peak} descriptors above the baseline with a cap of {cap}"
         assert left == 0, "close() left descriptors open"
     assert all(p.exitcode == 0 for p in procs), [p.exitcode for p in procs]
+    pids = [p.pid for p in procs]
     for p in procs:
         p.close()  # releases its sentinel descriptor
     assert mp.active_children() == [] and _open_fds() <= fds_before
-    assert abs(_shm_used() - shm_before) < (4 << 20), "the stress leaked /dev/shm"
+    assert abs(_shm_held() - shm_before) < (4 << 20), "the stress leaked /dev/shm"
+    assert _shm_leftovers(pids) == [], "the stress left shared-memory segments behind"
 
     big = estimate_shm(workers, 2, 160 << 20, ranks=ranks)  # 256x3x224x224 float32 batches
     assert big.batches_in_flight == n_proc * 2 and big.peak_bytes == n_proc * 2 * (160 << 20)
@@ -433,18 +460,19 @@ def test_two_ranks_two_workers_real_loaders_keep_dev_shm_inside_the_estimate(ima
     monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
     monkeypatch.setattr(scaling, "shm_free", lambda path="/dev/shm": 1 << 40)
     S.assert_no_children()
-    shm0, fds0 = _shm_used(), _open_fds()
+    shm0, fds0 = _shm_held(), _open_fds()
     loaders = [
         image_ds.loader(16, workers=2, prefetch=1, shuffle=True, rank=r, world_size=2, warn_fusion_breaks=False)
         for r in range(2)
     ]
     est = loaders[0].shm_estimate()
     assert est.local_ranks == 2 and est.batches_in_flight == 4
-    peak, stop = [0], threading.Event()
+    peak, stop, worker_pids = [0], threading.Event(), set()
 
     def sample():
         while not stop.is_set():
-            peak[0] = max(peak[0], _shm_used() - shm0)
+            peak[0] = max(peak[0], _shm_held() - shm0)
+            worker_pids.update(p.pid for p in mp.active_children())
             time.sleep(0.005)
 
     sampler = threading.Thread(target=sample, daemon=True)
@@ -468,8 +496,11 @@ def test_two_ranks_two_workers_real_loaders_keep_dev_shm_inside_the_estimate(ima
         f"/dev/shm peaked at {peak[0]} B, estimate {est.peak_bytes} B"
     )
     deadline = time.monotonic() + 15
-    while (S.live_children() or _shm_used() - shm0 > (1 << 20)) and time.monotonic() < deadline:
+    while (S.live_children() or _shm_held() - shm0 > (1 << 20)) and time.monotonic() < deadline:
         time.sleep(0.1)
     S.assert_no_children()
-    assert _shm_used() - shm0 <= (1 << 20), "worker shared memory was not released"
+    assert _shm_held() - shm0 <= (1 << 20), "worker shared memory was not released"
+    assert _shm_leftovers(worker_pids) == [], "worker shared-memory segments were left in /dev/shm"
+    loaders.clear()  # a loader keeps its last received batches (and their shared-memory descriptors) until collected
+    gc.collect()
     assert _open_fds() <= fds0 + 2
