@@ -16,6 +16,13 @@ third-party mirrors, so the builder reads a local tree and needs ``data_dir``:
 
 Class ids are the sorted class-folder names across all present splits.
 
+.. image:: teasers/kinetics_teaser.png
+   :align: center
+   :width: 90%
+
+*The figure is a schematic drawn from a synthetic clip, not Kinetics data: a clip window starts decoding at the
+preceding keyframe and keeps only the frames it asks for.*
+
 Usage
 -----
 

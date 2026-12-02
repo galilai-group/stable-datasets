@@ -2,6 +2,8 @@
 :class:`~stable_datasets.fast.gpu_jpeg.DecodedCanvas` of ``(B, frames, H, W, 3)`` pixels that the Site-2 video views
 read directly.
 
+::
+
     h264, cpu:   PyAV (libavcodec) decodes the planned GOPs from their raw packets; planes are bit-exact with the
                  reference decoder and become RGB by the shared ``yuv420_to_rgb``. Without PyAV: the reference decoder.
     h264, cuda:  ``gpu_h264`` (Triton) decodes the GOPs of the whole batch at once, RGB on the GPU.
