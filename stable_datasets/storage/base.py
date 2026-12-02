@@ -42,6 +42,9 @@ class Storage:
     aliases: ClassVar[Mapping[str, Mapping[str, Any]]] = {}
     # Order in which storage_of asks the layouts; the row layout answers last and always.
     priority: ClassVar[int] = 10
+    # False: the layout reads its ``Image`` columns itself, so the builder's values (a slide's path) reach ``write``
+    # as they are instead of being screened and turned into image bytes first.
+    screens_images: ClassVar[bool] = True
 
     @classmethod
     def from_features(cls, features: Features) -> Storage | None:

@@ -497,7 +497,7 @@ class BaseDatasetBuilder:
                     if not _is_built(sg.name):
                         generator = instance._iter_examples(**sg.gen_kwargs)
                         policy = ErrorPolicy(on_error, max_corrupt_ratio)
-                        generator = screen(generator, features, policy)
+                        generator = screen(generator, features, policy, images=layout.screens_images)
                         try:
                             layout.write(generator, features, shard_dir, storage_options=storage_options)
                         except BaseException as error:

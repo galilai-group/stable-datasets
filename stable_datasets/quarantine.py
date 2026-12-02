@@ -302,13 +302,14 @@ def report(directory: str | os.PathLike, *, top: int = 5, storage_options: dict 
 # -- screening a build ---------------------------------------------------------------------------------------------
 
 
-def screen(examples: Iterable, features, policy: ErrorPolicy) -> Iterator:
+def screen(examples: Iterable, features, policy: ErrorPolicy, images: bool = True) -> Iterator:
     """``(key, example)`` pairs whose ``Image`` columns are bytes (a callable value is called, a path is read). With a
     ``policy`` that keeps going, the bytes must also look intact (checked without decoding them) and an item that
-    fails goes to the policy. Ends with the policy's final ratio check, before the writer commits."""
+    fails goes to the policy. ``images=False`` leaves the ``Image`` columns as the builder yielded them (for a layout
+    that reads them itself). Ends with the policy's final ratio check, before the writer commits."""
     from .features.image import Image
 
-    images = [name for name, f in features.items() if isinstance(f, Image)]
+    images = [name for name, f in features.items() if images and isinstance(f, Image)]
     for row, (key, example) in enumerate(examples):
         out = policy.guard(_screen_one, example, features, images, policy.active, key=key, row=row, example=example)
         if out is not FAILED:

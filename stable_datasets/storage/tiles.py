@@ -67,6 +67,7 @@ class TileStorage(RowStorage):
     layout = "tiles"
     aliases = {}
     priority = 0
+    screens_images = False  # ``image`` and ``mask`` are slides: a path stays a path for the tile writer
 
     tile: int = 512
     levels: tuple[int, ...] | None = None
