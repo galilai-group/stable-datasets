@@ -146,6 +146,7 @@ class EpochSampler(Sampler):
     """Finite without-replacement sampler keyed by ``(seed, epoch)`` with exact DDP sharding.
 
     Across all ``world_size`` ranks:
+
     - With ``drop_last=False`` (default), rank ``r`` receives ``perm[r::world_size]`` so the disjoint union across
       all ranks covers every index ``0 .. N - 1`` **exactly once per epoch** (no duplicates, no omissions).
     - With ``drop_last=True``, ``perm`` is truncated to ``(N // world_size) * world_size`` before sharding so every
