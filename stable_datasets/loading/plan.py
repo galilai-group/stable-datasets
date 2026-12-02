@@ -87,9 +87,17 @@ class Plan:
         return self.boxes[:, :nd] - self.base[:, :nd]
 
 
+# Bytes two ranges of one file may lie apart and still be read as one. A restart-coded unit (a JPEG MCU segment) ends
+# 2 bytes before the next one starts (the RSTn marker between them), so a gap of 0 turns every neighbouring pair of a
+# crop into its own read (~170k preads for one 128-image multi-view batch, ~3k at 16). 16 bridges the marker (and an
+# odd skipped tiny unit), so the extra bytes read are about the markers themselves. Larger gaps are for storage whose
+# requests cost much more than bytes; ``gap=0`` merges only ranges that touch or overlap.
+COALESCE_GAP = 16
+
+
 class Planner:
     def __init__(self, codec, records: Records, chain: Chain, *, index: SamplingIndex | None = None,
-                 sampler: Sampler | None = None, gap: int = 0):  # fmt: skip
+                 sampler: Sampler | None = None, gap: int = COALESCE_GAP):  # fmt: skip
         self.codec, self.records, self.chain = codec, records, chain
         self.index = index if index is not None else SamplingIndex.whole(len(records))
         self.sampler = sampler or Uniform()

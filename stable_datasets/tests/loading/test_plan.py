@@ -15,6 +15,7 @@ from stable_datasets.loading import (  # noqa: E402
     Uniform,
     fetch_and_decode,
 )
+from stable_datasets.loading.plan import COALESCE_GAP  # noqa: E402
 from stable_datasets.sources import LocalSource  # noqa: E402
 from stable_datasets.transforms import Chain, Flip, Normalize, RandomCrop, RandomResizedCrop  # noqa: E402
 
@@ -96,6 +97,42 @@ def test_a_larger_gap_gives_fewer_reads(jpeg_store):
     b = Planner(RestartJpeg(), records, chain, gap=1 << 20).plan(np.random.default_rng(2), 32)
     assert len(b.reads.fid) <= len(a.reads.fid) and len(b.reads.fid) == 1
     assert np.array_equal(a.boxes, b.boxes)
+
+
+def _gaps_between_reads(plan):
+    """Bytes between each read and the next one in the same file."""
+    r = plan.reads
+    same_file = r.fid[1:] == r.fid[:-1]
+    return (r.offset[1:] - (r.offset[:-1] + r.size[:-1]))[same_file]
+
+
+def test_the_default_gap_merges_restart_markers(jpeg_store):
+    """Units of a restart-coded JPEG are 2 bytes apart (the marker between them): a default of 0 reads each alone."""
+    records, _ = jpeg_store
+    chain = Chain(RandomResizedCrop(32, scale=(0.05, 0.2)))
+    assert Planner(RestartJpeg(), records, chain).gap == COALESCE_GAP == 16
+    default = Planner(RestartJpeg(), records, chain).plan(np.random.default_rng(2), 32)
+    explicit = Planner(RestartJpeg(), records, chain, gap=16).plan(np.random.default_rng(2), 32)
+    off = Planner(RestartJpeg(), records, chain, gap=0).plan(np.random.default_rng(2), 32)
+    for a in ("fid", "offset", "size"):
+        assert np.array_equal(getattr(default.reads, a), getattr(explicit.reads, a))
+    assert len(default.reads.fid) * 4 < len(off.reads.fid)
+    assert (_gaps_between_reads(default) > COALESCE_GAP).all()
+    assert (_gaps_between_reads(off) == 2).any()
+
+
+def test_an_explicit_gap_of_zero_turns_coalescing_off(jpeg_store):
+    records, full = jpeg_store
+    chain = Chain(RandomResizedCrop(32, scale=(0.05, 0.2)))
+    reads, got = {}, {}
+    for gap in (None, 0):
+        planner = Planner(RestartJpeg(), records, chain, **({} if gap is None else {"gap": gap}))
+        plan = planner.plan(np.random.default_rng(5), 24)
+        source = CountingSource(records.files)
+        got[gap] = fetch_and_decode(plan, planner, source)
+        reads[gap] = source.reads
+    assert reads[0] > 4 * reads[None]
+    assert all(torch.equal(a, b) for a, b in zip(got[None], got[0]))
 
 
 def test_sampling_boxes_confine_the_chain(jpeg_store):
