@@ -3,6 +3,8 @@
 Frames travel as one byte buffer plus offsets (`buf[off[i]:off[i + 1]]` is frame i), the layout of an arrow binary
 column, so batches go between lance, numba and C without copies.
 
+::
+
     info = probe(buf, off)                    header facts per frame (numba, no GIL): SOF kind, precision,
                                               components and sampling, restart interval, quantization-table hash,
                                               size, MCU grid, end of the scan header

@@ -198,7 +198,7 @@ class _DeclaresJsonRows(JsonRows):
 def test_a_registered_layout_is_written_and_opened_by_the_builder(tmp_path, json_rows):
     ds = _Tiny(split="train", processed_cache_dir=tmp_path, storage=JsonRows())
     assert [ds[i]["x"] for i in range(5)] == list(range(5))
-    (cache_dir,) = [d for d in tmp_path.iterdir() if d.is_dir()]
+    (cache_dir,) = (d for d in tmp_path.iterdir() if d.is_dir())
     assert json.loads((cache_dir / _METADATA_FILE).read_text())["layout"] == "test-json-rows"
     reopened = open_cache(cache_dir, Features({"x": Value("int32")}))
     assert isinstance(reopened.backend, TableBackend) and reopened.num_rows == 5
@@ -207,7 +207,7 @@ def test_a_registered_layout_is_written_and_opened_by_the_builder(tmp_path, json
 def test_builder_storage_attribute_takes_an_alias(tmp_path, json_rows):
     ds = _JsonTiny(split="train", processed_cache_dir=tmp_path)
     assert len(ds) == 5
-    (cache_dir,) = [d for d in tmp_path.iterdir() if d.is_dir()]
+    (cache_dir,) = (d for d in tmp_path.iterdir() if d.is_dir())
     assert (cache_dir / "rows.json").exists()
 
 

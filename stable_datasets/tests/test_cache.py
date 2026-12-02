@@ -180,7 +180,7 @@ class TestBuilderIntegration:
 
     def test_builder_warm_cache_skips_rebuild(self, tmp_path):
         _TinyBuilder(split="train", processed_cache_dir=str(tmp_path))
-        (cache_dir,) = [d for d in tmp_path.iterdir() if d.is_dir()]
+        (cache_dir,) = (d for d in tmp_path.iterdir() if d.is_dir())
         mtimes = {f: f.stat().st_mtime for f in cache_dir.rglob("*") if f.is_file()}
         ds2 = _TinyBuilder(split="train", processed_cache_dir=str(tmp_path))
         assert all(f.stat().st_mtime == m for f, m in mtimes.items())

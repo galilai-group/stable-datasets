@@ -1,5 +1,7 @@
 """The plan loader: batches of decoded, transformed samples with their labels, from worker processes.
 
+::
+
     loader = PlanLoader(planner, LocalSource(records.files), batch_size=64, workers=8, seed=0)
     for batch in loader:            # {"image": (64, C, ...) tensor, "label": (64,), "record": (64,), "batch": int}
         ...

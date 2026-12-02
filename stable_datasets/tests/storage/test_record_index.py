@@ -69,7 +69,7 @@ def test_shared_is_built_once_by_concurrent_processes(tmp_path):
     assert [p.exitcode for p in procs] == [0] * 6
     assert sorted(q.get(timeout=5) for _ in procs) == [300] * 6
     assert open(counter).read() == "x"
-    (idx_dir,) = [d for d in os.listdir(base) if not d.endswith(".lock")]
+    (idx_dir,) = (d for d in os.listdir(base) if not d.endswith(".lock"))
     meta = json.load(open(f"{base}/{idx_dir}/meta.json"))
     assert meta["owner"] == "store" and "build_s" in meta
 

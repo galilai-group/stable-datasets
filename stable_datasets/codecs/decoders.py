@@ -1,9 +1,11 @@
 """JPEG decoders, and the spec that says which decode resources a loader uses.
 
-Decoder("nvjpeg" | "triton" | "cpu")(frames) (uint8 tensors, numpy arrays or bytes) -> (3, h, w) uint8 tensors
-Decoder("cpu", exact=True)                 libjpeg-turbo with per-MCU chroma upsampling, as nvJPEG and splicing need
-decoders("nvjpeg:2,cpu:4")                 -> {"nvjpeg": 2, "cpu": 4}: a loader's decode resources and their counts
-decode_resized(jpeg, h, w)                 one frame -> (h, w, 3) uint8, CPU decode + antialiased bilinear resize
+::
+
+    Decoder("nvjpeg" | "triton" | "cpu")(frames) (uint8 tensors, numpy arrays or bytes) -> (3, h, w) uint8 tensors
+    Decoder("cpu", exact=True)                 libjpeg-turbo with per-MCU chroma upsampling, as nvJPEG and splicing need
+    decoders("nvjpeg:2,cpu:4")                 -> {"nvjpeg": 2, "cpu": 4}: a loader's decode resources and their counts
+    decode_resized(jpeg, h, w)                 one frame -> (h, w, 3) uint8, CPU decode + antialiased bilinear resize
 
 The loaders decode on the GPU with "nvjpeg" and on the CPU cores with libjpeg-turbo. Where "nvjpeg" runs depends on
 the GPU: torchvision's batched nvJPEG decodes on the NVJPG engines where there are any (H100, measured: engines
@@ -21,12 +23,16 @@ import numpy as np
 class Decoder:
     """frames (uint8 tensors, numpy arrays or bytes) -> list of (3, h, w) uint8 tensors on the decoder's device.
 
-    "cpu"     libjpeg-turbo via simplejpeg (fancy upsampling), in the calling thread, GIL released
-    "nvjpeg"  torchvision decode_jpeg on CUDA: nvJPEG's batched decode, on the NVJPG engines where the GPU has them,
-              else on the CUDA cores with Huffman decoding on this process's CPU (per-MCU chroma upsampling, which the
-              splice needs); alias "tv"
-    "triton"  stable_datasets.fast.gpu_jpeg: the whole decode in Triton kernels on the CUDA cores, entropy decoding included (one lane per MCU),
-              for restart-coded frames (converted stores); libjpeg-turbo's pixels with plain upsampling, as nvJPEG
+    ``"cpu"``
+        libjpeg-turbo via simplejpeg (fancy upsampling), in the calling thread, GIL released
+    ``"nvjpeg"``
+        torchvision decode_jpeg on CUDA: nvJPEG's batched decode, on the NVJPG engines where the GPU has them, else on
+        the CUDA cores with Huffman decoding on this process's CPU (per-MCU chroma upsampling, which the splice
+        needs); alias "tv"
+    ``"triton"``
+        stable_datasets.fast.gpu_jpeg: the whole decode in Triton kernels on the CUDA cores, entropy decoding included
+        (one lane per MCU), for restart-coded frames (converted stores); libjpeg-turbo's pixels with plain upsampling,
+        as nvJPEG
     """
 
     def __init__(self, kind="nvjpeg", device="cuda", exact=False):

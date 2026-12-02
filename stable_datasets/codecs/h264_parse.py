@@ -3,7 +3,8 @@
 stage takes (fast.gpu_h264 on the GPU; codecs.h264.reconstruct_arrays on the CPU, for checking). Same
 results as codecs.h264's SliceParser (the reference), ~100x faster.
 
-Arrays of one frame (H x W macroblocks):
+Arrays of one frame (H x W macroblocks)::
+
     mbtype  int8 (H, W): 0 P_Skip, 1 inter, 2 intra 4x4, 3 intra 16x16
     qp      int8 (H, W): luma quantizer
     cbp     int8 (H, W): coded block pattern (luma bits 0-3, chroma 4-5)

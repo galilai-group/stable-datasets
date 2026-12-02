@@ -3,6 +3,8 @@ training), so a job takes a configured share of the node -- CPUs, memory, GPU me
 stays responsive; the container's limits (cgroup v1 or v2) count, not the machine's. The hard ceiling is the
 platform's (container or scheduler memory limit); this keeps a job under it instead of being killed at it.
 
+::
+
     r = Resources(cpu=0.8, memory="16GB", gpu_memory=0.8)  # fractions of what is free, or absolute amounts
     b = Budget("convert", r)                                # logs what it found and what it allows
     b.reserve("lance scan", nbytes)                         # a fixed need, from a measured or known size
