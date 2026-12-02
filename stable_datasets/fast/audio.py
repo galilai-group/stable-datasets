@@ -2,6 +2,7 @@
 
 Two Site-2 vectorized PyTorch fast paths (eager + optional ``torch.compile``, GPU-native cuFFT with CPU fallback and
 exact reference equivalence), registered into ``FAST`` for ``cpu`` and ``cuda``:
+
 - ``audio.waveform_to_mel``: batched waveform windowing -> ``RandomGain``/``PolarityInvert``/``GaussianNoise``
   -> pure-PyTorch ``LogMelSpectrogram`` (cuFFT STFT + cached mel filterbank) -> ``TimeMask``/``FreqMask``.
 - ``audio.raw_waveform``: batched waveform windowing -> fused ``RandomGain``/``PolarityInvert``/``GaussianNoise``

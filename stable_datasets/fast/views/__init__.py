@@ -5,6 +5,7 @@ and normalize run fused in one GPU Triton pass (two when contrast jitter is acti
 padded ``DecodedCanvas`` ``(B, H_max, W_max, C)`` or decoded video clip ``(B, T, H, W, 3)`` / ``(B, T, 3, H, W)``.
 
 Registered Site-2 ``FAST`` entries (looked up statically by ``(stage="view", codec, signature, device)``):
+
 - ``video.dense_clips``: fused ``view_frames`` Triton kernel (+ CPU vectorized path)
 - ``img2d.dense_ssl``: fused Triton view kernel reading directly from Site-1 padded ``DecodedCanvas``
 - ``img2d.sparse_patches`` & ``video.sparse_patches``: fused ``view_patches`` supporting both exact

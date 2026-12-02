@@ -61,6 +61,7 @@ class ColorJitter(Op):
     and optional hue; then optional grayscale with probability ``gray_p``. Input float in [0, 1].
 
     ``contrast_pivot`` controls how the Rec.601 luma contrast mean is computed:
+
     - ``"image"`` (default, exact): mean over each full image / frame ``(H, W)``.
     - ``"view"`` (C2 approximation for sparse patches / multi-frame clips): mean over the visible view
       (kept patches when combined with ``PatchMask``, or all frames ``(T, H, W)`` for dense clips), enabling

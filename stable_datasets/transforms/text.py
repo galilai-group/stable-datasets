@@ -322,6 +322,7 @@ class Tokenize(Op):
     """Clean wrapper around any callable or HuggingFace-style tokenizer.
 
     Accepts either:
+
     - a plain callable ``fn(text) -> Sequence[int] | np.ndarray | torch.Tensor``, or
     - a HuggingFace-style tokenizer object (callable returning ``{"input_ids": ...}`` or providing ``.encode``).
 
@@ -909,12 +910,14 @@ class PackSequences(Op):
 
     Emits packed ``tokens`` of fixed ``length`` alongside FlashAttention / FlexAttention causal
     document-boundary tensors:
+
     - ``doc_ids`` (``int64 (length,)``): document index per token, ``pad_doc_id`` (default ``-1``) on padding.
     - ``position_ids`` (``int64 (length,)``): resets to ``0`` at the start of every document.
     - ``cu_seqlens`` (``int32 (num_docs + 1,)``): cumulative document boundaries ``[0, L_0, L_0 + L_1, ...]``.
     - ``attention_mask`` (``bool (length,)``, optional): ``True`` on real tokens, ``False`` on padding.
 
     Supports:
+
     - Single-sample dict or tensor input (either a list of 1D document tensors to pack into one bin, or a 1D
       token stream containing ``eos_token_id`` boundaries — e.g. right after :class:`TokenWindow`).
     - Multi-bin stream packing via :meth:`pack` and :meth:`pack_batch` across an entire document stream.

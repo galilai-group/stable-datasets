@@ -17,6 +17,7 @@ class MultiView(Combinator):
     """Fixed-arity fanout producing multiple transformed views from one decoded input.
 
     Accepts either:
+
     - a ``Sequence`` of branches (e.g. ``MultiView([global1, global2, local1, ...])``), returning
       ``{"views": [out_0, out_1, ...], ...}`` (so dotted paths like ``"views.0.image"`` address view 0), or
     - a ``Mapping`` of named branches (e.g. ``MultiView({"global": tf_g, "local": tf_l})``), returning

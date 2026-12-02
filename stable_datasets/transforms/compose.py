@@ -93,6 +93,7 @@ class Compose(Combinator):
     """Sequential composition of ops and combinators.
 
     Supports both:
+
     - Dict-in / dict-out execution (``__call__(sample)``, ``apply(sample, params, i)``), with flat keys,
       dotted paths, list-valued shared keys, and optional ``record_params=True`` (writes ``_params``).
     - Raw tensor execution (``apply(tensor, params, i, origin=...)``) for ``Planner`` and reference tests.

@@ -1,6 +1,7 @@
 """Audio waveform and spectral / SpecAugment transform ops (pure PyTorch, GPU-ready, zero torchaudio dependency).
 
 Provides:
+
 - Waveform augmentations: ``RandomGain``, ``PolarityInvert`` (compose with ``RandomCrop1D``, ``Pad1D``,
   ``GaussianNoise`` from ``timeseries.py``).
 - Spectral & SpecAugment: ``LogMelSpectrogram`` (pure PyTorch STFT + cached mel filterbank),

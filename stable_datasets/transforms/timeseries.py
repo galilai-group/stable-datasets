@@ -1,6 +1,7 @@
 """Axis-explicit 1D time-series transform ops with aligned per-step label slicing and 1D partial-read pushdown.
 
 All ops follow the v2 applicative ``Op`` contract:
+
 - Draw random parameters in ``draw(rng, shapes)`` before disk decode.
 - Propagate 1D ``Regions`` backward (enabling partial chunk reads through ``Planner`` + ``Chunks``).
 - Support plain dicts (flat, dotted, shared list keys), raw tensors, numpy arrays, and ``Audio`` feature dicts.
@@ -326,6 +327,7 @@ class RandomCrop1D(Op):
     """Random 1D temporal crop of ``length`` samples with padding for short signals and backward 1D ``Regions``.
 
     Supports:
+
     - Axis-explicit layouts via ``time_axis`` (default ``0`` for ``(T, C)`` / ``(T,)``; use ``-1`` for ``(C, T)``,
       or a mapping ``{"signal": -1, "step_labels": 0}`` for mixed layouts).
     - Aligned per-step label/mask slicing when ``source`` lists paired fields (e.g.
