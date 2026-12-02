@@ -5,6 +5,7 @@ Drawing first lets a reader fetch and decode only the input regions the ops need
 fused GPU kernels take the exact same parameters as the reference ``apply``.
 
 A spatial tensor has shape ``(..., C, *spatial)`` (or ``(*spatial)`` for channel-less masks/volumes):
+
 - ``(C, H, W)`` for an image
 - ``(T, C, H, W)`` for a clip (every frame shares drawn parameters)
 - ``(C, D, H, W)`` for a 3D volume
@@ -115,6 +116,7 @@ class Op:
     """Base transform primitive.
 
     Every ``Op`` implements:
+
     - ``draw(rng, shapes)``: draw per-sample random parameters before decoding bytes from disk.
     - ``out_shape(params, shapes)``: output spatial shape for every sample.
     - ``regions(params, downstream, shapes) -> Regions``: backward CSR multi-box region propagation.
@@ -875,6 +877,7 @@ class ColorJitter(Op):
     and optional hue; then optional grayscale with probability ``gray_p``. Input float in [0, 1].
 
     ``contrast_pivot`` controls how the Rec.601 luma contrast mean is computed:
+
     - ``"image"`` (default, exact): mean over each full image / frame ``(H, W)``.
     - ``"view"`` (C2 approximation for sparse patches / multi-frame clips): mean over the visible view
       (kept patches when combined with ``PatchMask``, or all frames ``(T, H, W)`` for dense clips), enabling

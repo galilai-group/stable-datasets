@@ -11,6 +11,7 @@ Direct low-level video API (kept compatible with LeVJEPA v2)::
     x = view_patches(clip, p, idx)                  # (4 * B, S, 768): only kept patches
 
 Registered Site-2 ``FAST`` entries (looked up statically by ``(stage="view", codec, signature, device)``):
+
 - ``video.dense_clips``: fused ``view_frames`` Triton kernel (+ CPU vectorized path)
 - ``img2d.dense_ssl``: fused Triton view kernel reading directly from Site-1 padded ``DecodedCanvas``
 - ``img2d.sparse_patches`` & ``video.sparse_patches``: fused ``view_patches`` supporting both exact
