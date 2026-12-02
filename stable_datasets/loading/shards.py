@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import os
 import queue
 import threading
 import time
@@ -87,6 +88,12 @@ IMAGE_EXTS = frozenset({"jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff
 
 def _raise(error: BaseException):
     raise error
+
+
+def _auto_decode_threads() -> int:
+    """Decode threads of a CUDA stream that was not told: its transforms run on the GPU, so decoding the samples is what
+    the CPU has left to do (a CPU stream is bound by its transforms in the consumer and decodes in its prefetch thread)."""
+    return max(1, min(8, (os.cpu_count() or 2) // 2))
 
 
 @dataclass
@@ -277,7 +284,7 @@ class ShardStream:
         verify: bool = True,
         chunk_size: int = 8 * MiB,
         prefetch: int = 2,
-        decode_threads: int = 0,
+        decode_threads: int | None = None,
         retries: int = 3,
         _columns=None,
         _fields=None,
@@ -293,7 +300,7 @@ class ShardStream:
         if shuffle not in (False, None, "windowed", "auto"):
             raise ValueError(f"shuffle must be False, 'windowed' or 'auto' for a shard stream, got {shuffle!r}")
         self.shuffle = "windowed" if shuffle in ("windowed", "auto") else False
-        if int(prefetch) < 0 or int(decode_threads) < 0:
+        if int(prefetch) < 0 or (decode_threads is not None and int(decode_threads) < 0):
             raise ValueError("prefetch and decode_threads must be >= 0")
         self.batch_size = int(batch_size)
         self.seed = int(seed)
@@ -303,7 +310,6 @@ class ShardStream:
         self.window = int(window)
         self.chunk_size = int(chunk_size)
         self.prefetch = int(prefetch)
-        self.decode_threads = int(decode_threads)
         self.verify_shards = bool(verify)
         self.rank, self.world_size = _resolve_distributed(rank, world_size)
         self._ranks_per_node = ranks_per_node
@@ -375,6 +381,9 @@ class ShardStream:
         )
         self.device = self._plan.device
         self._cuda = self._plan.cuda
+        self.decode_threads = (
+            _auto_decode_threads() if decode_threads is None and self._cuda else int(decode_threads or 0)
+        )
         self._cuda_streams: dict[str, Any] = {}
         self._initial = self._initial_state()
         self._resume: Any = self._initial
@@ -478,21 +487,20 @@ class ShardStream:
 
     def _batches(self, epoch: int, resume: Any, policy: ErrorPolicy) -> Iterator[tuple[list, np.ndarray, Any]]:
         """``(samples, positions, cursor)`` of each batch: decoded samples, their positions in the epoch and the state
-        the stream resumes from once the batch has been consumed."""
+        the stream resumes from once the batch has been consumed. With ``decode_threads`` a sample is handed to the pool
+        as soon as it is read, so decoding overlaps reading and the pool's threads (``PIL`` / ``simplejpeg`` release the
+        GIL) decode the batch in parallel; results are taken in read order, so the order and the cursors do not change."""
         B = self.batch_size
         pool = ThreadPoolExecutor(self.decode_threads) if self.decode_threads > 0 else None
         pending: deque[tuple[dict, int, Any]] = deque()
         last: Any = resume
         raws = self._raw_iter(epoch, resume, policy)
-        group: list[_Raw] = []
+        group: list[tuple[_Raw, Any]] = []
 
         def flush(final: bool):
             nonlocal last
-            if pool is not None:
-                decoded = list(pool.map(lambda r: self._decode(r, policy), group))
-            else:
-                decoded = [self._decode(r, policy) for r in group]
-            for raw, out in zip(group, decoded):
+            for raw, work in group:
+                out = work.result() if pool is not None else self._decode(raw, policy)
                 last = raw.cursor
                 if out is not FAILED:
                     pending.append((out, raw.position, raw.cursor))
@@ -509,7 +517,7 @@ class ShardStream:
             t0 = time.perf_counter()
             for raw in raws:
                 self._io_s += time.perf_counter() - t0
-                group.append(raw)
+                group.append((raw, None if pool is None else pool.submit(self._decode, raw, policy)))
                 if len(group) >= B:
                     yield from flush(False)
                 t0 = time.perf_counter()
@@ -599,6 +607,8 @@ class ShardStream:
         self._begin_iteration()
         policy = self.policy = ErrorPolicy(*self._policy_args, stage="stream")
         inner = self._batches(self.epoch, self._resume, policy)
+        if self._cuda:
+            inner = self._staged_batches(inner, self.epoch)
         it = _Prefetch(inner, self.prefetch) if self.prefetch > 0 else inner
         try:
             yield from self._run(it)
@@ -614,6 +624,35 @@ class ShardStream:
         if self.quarantine_dir is not None and policy.on_error == "quarantine":
             policy.flush(self.quarantine_dir)
 
+    def _cuda_device(self):
+        import torch
+
+        device = torch.device(self.device)
+        if device.index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
+        return device
+
+    def _staged_batches(
+        self, batches: Iterator[tuple[list, np.ndarray, Any]], epoch: int
+    ) -> Iterator[tuple[Any, Any, int]]:
+        """``(staged, cursor, samples)`` of each batch: the CPU stage of the CUDA path (parameter draws, stacking or
+        padding the images, pinning) in place of the raw samples. It runs wherever the iterator is advanced, which is
+        the prefetch thread: the consumer thread is left with the host-to-device copy and the kernel launches."""
+        import torch
+
+        spec = self._spec
+        use_cuda = torch.cuda.is_available()
+        if use_cuda:
+            torch.cuda.set_device(self._cuda_device())
+        try:
+            for i, (samples, positions, cursor) in enumerate(batches):
+                staged = stage_samples_batch(samples, spec, SampleRngs(self.seed, epoch, positions), i)
+                yield (staged.pin_memory() if use_cuda else staged), cursor, len(samples)
+        finally:
+            close = getattr(batches, "close", None)
+            if close is not None:
+                close()
+
     def _run(self, it) -> Iterator[Any]:
         spec, epoch = self._spec, self.epoch
         if not self._cuda:
@@ -624,16 +663,13 @@ class ShardStream:
             return
         import torch
 
-        device = torch.device(self.device)
-        if device.index is None:
-            device = torch.device("cuda", torch.cuda.current_device())
+        device = self._cuda_device()
         done: deque[tuple[Any, int]] = deque()
 
         def staged() -> Iterator[Any]:
-            for i, (samples, positions, cursor) in enumerate(it):
-                s = stage_samples_batch(samples, spec, SampleRngs(self.seed, epoch, positions), i)
-                done.append((cursor, len(samples)))
-                yield s.pin_memory() if torch.cuda.is_available() else s
+            for s, cursor, n in it:
+                done.append((cursor, n))
+                yield s
 
         with torch.cuda.device(device):
             for batch in engine.prefetch_cuda(
@@ -1182,7 +1218,7 @@ def stream_shards(
     verify: bool = True,
     chunk_size: int = 8 * MiB,
     prefetch: int = 2,
-    decode_threads: int = 0,
+    decode_threads: int | None = None,
     retries: int = 3,
     cache_row_groups: int | None = None,
 ) -> ShardStream:
@@ -1208,7 +1244,9 @@ def stream_shards(
     ``torch.distributed``. ``on_error`` / ``max_corrupt_ratio`` / ``quarantine_dir``: see the module doc.
 
     ``chunk_size``: bytes per ranged read of a tar. ``prefetch``: batches a background thread reads and decodes ahead
-    (0: none). ``decode_threads``: threads decoding the samples of a batch. ``cache_row_groups``: decoded Parquet row
+    (0: none). ``decode_threads``: threads decoding the samples of a batch, each handed to the pool as it is read (default:
+    none for ``device="cpu"``, whose transforms run in the consumer; about half the cores, at most 8, for ``"cuda"``,
+    whose decode is then all the CPU has left to do; 0 turns it off). ``cache_row_groups``: decoded Parquet row
     groups kept (default ``num_streams * (window + 1)``).
     """
     resolver = ShardResolver(store, storage_options, retries=retries)

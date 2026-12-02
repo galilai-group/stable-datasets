@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from ..fallbacks import active_fallbacks
+from ..fallbacks import active_fallbacks, warn_once
 from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
@@ -768,6 +768,22 @@ def _as_tensor(value: Any) -> Any:
     return None
 
 
+def _ragged_canvas(xs: list[Any], view_plan: Any) -> Any:
+    """``(C, h_i, w_i)`` images of different sizes padded into one ``DecodedCanvas``, or ``None`` when a fused view cannot
+    read them: not 3-D tensors of one dtype and channel count, a video or whole-batch branch, or a branch that leaves
+    its source in the batch under another name (the canvas is not a batch column)."""
+    import torch
+
+    branches = [bp for bp in view_plan.branches if bp is not None]
+    if not branches or any(bp.whole_batch or bp.codec != "img2d" for bp in branches):
+        return None
+    if view_plan.kind == "single" and any(bp.targets[0] != bp.sources[0] for bp in branches):
+        return None
+    n = len(xs)
+    pin = torch.utils.data.get_worker_info() is None and torch.cuda.is_available()
+    return _pack_canvas(xs, np.zeros((n, 2), np.int64), np.zeros((n, 4), np.int64), np.ones(n, np.int32), pin=pin)
+
+
 def _prepare_site2(
     samples: list[dict[str, Any]],
     transform: Any,
@@ -776,11 +792,14 @@ def _prepare_site2(
     rng: np.random.Generator,
     *,
     reference: bool,
+    ragged: bool = False,
 ) -> tuple[dict[str, Any], Any, Any] | None:
     """Stack the batch's source tensors and draw Site-2 parameters, on the CPU.
 
     Returns ``(src_batch, params, raw_transform)``, or ``None`` (before ``rng`` is touched) when the batch cannot use a
     fused view: a reference run, an unmatched pipeline, or source tensors that are not uniform across the batch.
+    ``ragged`` lets images of different sizes (the usual raw JPEG / PNG rows) through: they are padded into one
+    ``DecodedCanvas`` that the view kernels read with each sample's own bounds, as the codec-planned loaders do.
     """
     import torch
 
@@ -821,7 +840,11 @@ def _prepare_site2(
         shape0 = first.shape
         dtype0 = first.dtype
         if not all(isinstance(v, torch.Tensor) and v.shape == shape0 and v.dtype == dtype0 for v in vals[1:]):
-            return None
+            canvas = _ragged_canvas(vals, view_plan) if ragged and not whole else None
+            if canvas is None:
+                return None
+            stacked_src[src] = canvas
+            continue
         stacked_src[src] = torch.stack(vals, dim=0)
 
     shapes = _shapes_for_samples(transform, samples)
@@ -1009,8 +1032,14 @@ def _stage_dataset_samples(samples: list[dict[str, Any]], spec: _DatasetBatchSpe
     assert cs is not None
     if cs.prefix is not None:
         samples = _apply_dataset_transform(samples, cs.prefix, cs.prefix_compiled, rng, reference=False)
-    prepared = _prepare_site2(samples, cs.suffix, cs.suffix_compiled, cs.view_plan, rng, reference=False)
+    prepared = _prepare_site2(samples, cs.suffix, cs.suffix_compiled, cs.view_plan, rng, reference=False, ragged=True)
     if prepared is None:
+        warn_once(
+            "cuda-stage:per-sample-views",
+            "a batch of the CUDA loader ran its transforms per sample on the CPU because its images cannot be stacked "
+            "or padded into one fused view (different channel counts or dtypes, or a view the batch does not allow)",
+            fix="store the images with one channel count (e.g. convert grayscale to RGB) so the views run on the GPU",
+        )
         samples = _apply_dataset_transform(samples, cs.suffix, cs.suffix_compiled, rng, reference=False)
         collated = collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
         batch = _finalize_batch_backend(
@@ -1245,8 +1274,10 @@ def _plan_hybrid(planner: Planner, device: str, modality: str | None, workers: i
     )
 
 
-def _pack_canvas(xs: list[Any], origin: np.ndarray, base: np.ndarray, scales: np.ndarray):
-    """Pad per-sample ``(C, h, w)`` tensors into one CPU ``DecodedCanvas`` (``None`` unless they share dtype and channels)."""
+def _pack_canvas(xs: list[Any], origin: np.ndarray, base: np.ndarray, scales: np.ndarray, *, pin: bool = False):
+    """Pad per-sample ``(C, h, w)`` tensors into one CPU ``DecodedCanvas`` (``None`` unless they share dtype and channels).
+
+    ``pin`` allocates the canvas in pinned host memory, so the host-to-device copy needs no staging copy."""
     import torch
 
     from ..fast.gpu_jpeg import DecodedCanvas
@@ -1259,7 +1290,7 @@ def _pack_canvas(xs: list[Any], origin: np.ndarray, base: np.ndarray, scales: np
     n, c = len(xs), chans.pop()
     hs = np.array([x.shape[1] for x in xs], dtype=np.int64)
     ws = np.array([x.shape[2] for x in xs], dtype=np.int64)
-    canvas = torch.zeros((n, int(hs.max()), int(ws.max()), c), dtype=xs[0].dtype)
+    canvas = torch.zeros((n, int(hs.max()), int(ws.max()), c), dtype=xs[0].dtype, pin_memory=pin)
     for i, x in enumerate(xs):
         canvas[i, : hs[i], : ws[i]] = x.permute(1, 2, 0)
     base = np.asarray(base, dtype=np.int64)

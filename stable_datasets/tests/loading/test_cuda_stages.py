@@ -120,6 +120,7 @@ def fake_cuda(monkeypatch):
     monkeypatch.setattr(engine, "prefetch_cuda", functools.partial(prefetch_cuda, runtime=runtime))
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
     return runtime
 
 

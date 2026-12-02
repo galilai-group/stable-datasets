@@ -66,8 +66,10 @@ Reading
   ``000123.cls``) form one sample; ``fields`` picks the columns, and without it every member of the first sample is one.
   ``.tar.gz`` and ``.tar.zst`` are decompressed as they stream.
 - ``prefetch`` batches are read and decoded on a background thread (threads, not processes: obstore does not survive
-  ``fork``), ``decode_threads`` decodes the samples of a batch in parallel, and transforms run in the consumer exactly
-  as in ``PlanLoader(workers=0)``.
+  ``fork``), ``decode_threads`` decodes the samples of a batch in parallel (each is submitted as it is read, so reading and
+  decoding overlap), and CPU transforms run in the consumer exactly as in ``PlanLoader(workers=0)``. With
+  ``device="cuda"`` the transforms run on the GPU instead and ``decode_threads`` defaults to about half the cores:
+  decoding is the CPU's whole job, so it runs in the prefetch thread.
 
 ``stream.stats()`` is the requests and bytes fetched so far, and ``explain(analyze=True)`` prints them next to the stage
 timings. ``stream.total_bytes()`` is the size of every shard (a HEAD each).
@@ -176,7 +178,10 @@ Limits
 
 - A tar stream shuffles shards, not samples; WebDataset shards are usually already shuffled at write time. Sample-level
   shuffling needs an offset index of the members, which is not built (a sidecar index is future work).
-- The CUDA path is the same code as ``PlanLoader``'s (staging on the CPU thread, the ``FAST`` views and decode on the
-  device); with ``device="cuda"`` the state still counts batches handed to you, not batches staged ahead.
+- The CUDA path is the same code as ``PlanLoader``'s (staging on the prefetch thread, the ``FAST`` views on the device).
+  Images of different sizes are padded into one canvas that the view kernels read with each sample's own bounds, so a
+  raw shard of unequal images crops, resizes and augments on the GPU like a uniform one (a batch that mixes channel
+  counts runs its transforms per sample on the CPU and warns once). With ``device="cuda"`` the state still counts
+  batches handed to you, not batches staged ahead.
 - Streams read in the main process (a thread feeds it). ``workers=`` of ``PlanLoader`` is not offered; raise
   ``decode_threads`` and ``prefetch`` instead.
