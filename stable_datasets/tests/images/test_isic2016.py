@@ -80,7 +80,7 @@ def test_isic2016_real_dataset(real_isic2016, split, size, counts, prefix):
     ds = datasets[split]
     assert len(ds) == size
     assert ds.features["label"].names == ["benign", "malignant"]
-    labels = ds.column("label")
+    labels = ds.column("label").tolist()
     ids = ds.column("image_id")
     assert Counter(labels) == dict(enumerate(counts))
     assert len(set(ids)) == size and ids == sorted(ids)

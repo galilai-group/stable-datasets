@@ -19,7 +19,7 @@ def test_scene8_real_dataset(tmp_path):
     ds = data["train"]
     assert len(ds) == 2688
     assert ds.features["label"].names == list(Scene8.CLASS_NAMES)
-    labels = ds.column("label")
+    labels = ds.column("label").tolist()
     assert Counter(labels) == dict(enumerate([360, 328, 260, 308, 374, 410, 292, 356]))
     ids = ds.column("image_id")
     assert len(set(ids)) == len(ds) and ids == sorted(ids)

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import urllib3
 from PIL import Image as PILImage
 
 from stable_datasets import StableDataset, StableDatasetDict, utils
@@ -239,8 +240,9 @@ def test_public_source_uses_real_downloader_checksum(monkeypatch, tmp_path, rele
         response = utils.requests.Response()
         response.status_code = 200
         response.headers["content-length"] = str(len(content))
-        response._content = content
-        response._content_consumed = True
+        response.raw = urllib3.response.HTTPResponse(
+            body=io.BytesIO(content), status=200, preload_content=False, decode_content=False
+        )
         response.url = url
         return response
 

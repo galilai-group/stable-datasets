@@ -283,19 +283,20 @@ class BaseDatasetBuilder:
 
         split_to_path = dict(zip(split_names, local_paths))
 
-        name_map = {
-            "train": Split.TRAIN,
-            "test": Split.TEST,
-            "val": Split.VALIDATION,
-        }
-
         return [
             SplitGenerator(
-                name=name_map.get(split_name, split_name),
+                name=self._SPLIT_NAMES.get(split_name, split_name),
                 gen_kwargs={"data_path": split_to_path[split_name], "split": split_name},
             )
             for split_name in split_names
         ]
+
+    _SPLIT_NAMES = MappingProxyType({"train": Split.TRAIN, "test": Split.TEST, "val": Split.VALIDATION})
+
+    def _candidate_splits(self) -> list:
+        """The split names the default ``_split_generators`` yields, read from ``SOURCE["assets"]`` without any
+        download."""
+        return [self._SPLIT_NAMES.get(name, name) for name in self._source()["assets"]]
 
     def _info(self):
         """Return a DatasetInfo describing this dataset's schema. Must be overridden."""
