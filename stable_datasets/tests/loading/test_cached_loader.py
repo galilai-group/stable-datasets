@@ -408,3 +408,30 @@ def test_a_layout_of_the_wrong_size_is_refused_by_the_loader(store, cached):
     with pytest.raises(ValueError, match="rows"):
         EpochSampler(N + 1, shuffle="windowed", shards=layout_of(records))
     assert isinstance(layout_of(records), ShardLayout) and layout_of(records).num_rows == N
+
+
+# ---- the public loaders coalesce the reads of a crop -----------------------------------------------------------------
+
+
+def _read_calls(loader) -> int:
+    return loader.explain(analyze=True, batches=2).analyze.read_calls
+
+
+def test_pack_loader_and_dataset_loader_coalesce_reads_by_default(tmp_path, monkeypatch):
+    from stable_datasets.storage import ResizedImageStorage
+    from stable_datasets.storage.packed import pack_loader
+    from stable_datasets.tests.storage.test_resized_storage import build
+
+    monkeypatch.setenv("SDS_INDEX_DIR", str(tmp_path / "indexes"))
+    ds = build(tmp_path / "ds", ResizedImageStorage(max_side=128), size=(128, 96), n=16)
+    tf = T.Compose(T.RandomResizedCrop(24, scale=(0.1, 0.4)), T.Normalize())
+    cached = pack_loader(ds, "image", 8, transforms=tf, seed=3, cache_dir=str(tmp_path / "cache"))
+    plain = ds.loader(8, transforms=tf, seed=3)
+    off = ds.loader(8, transforms=tf, seed=3)
+    off.planner.gap = 0
+    assert isinstance(cached.source, CachedSource)
+    assert cached.planner.gap == plain.planner.gap == 16 and off.planner.gap == 0
+    wide = _read_calls(off)
+    assert _read_calls(plain) * 3 < wide
+    assert _read_calls(cached) * 3 < wide
+    assert flat(list(plain)) == flat(list(off))
