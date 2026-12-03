@@ -158,8 +158,13 @@ if numba is not None:
     @numba.njit(cache=True, nogil=True)
     def _yuv420_to_rgb_nb(out, y, u, v, y0, x0, c0, c1, fx, fx1):
         """yuv420_to_rgb's arithmetic, float32 in the same order, for the box whose top left is (y0, x0) and whose size
-        is that of ``out`` (a (h, w, 3) view of any strides); c0, c1, fx, fx1: the box's chroma column taps."""
+        is that of ``out`` (a (h, w, 3) view of any strides); c0, c1 (unsigned), fx, fx1: the box's chroma column taps.
+
+        The chroma rows two luma rows blend are blended horizontally once and kept for the next row (two consecutive
+        luma rows share them), so the per-pixel loop reads only contiguous float rows and the luma plane, and writes the
+        three channels into row buffers first: the interleaved store to a strided ``out`` is a separate short loop."""
         nh = u.shape[0]
+        ow = out.shape[1]
         one, half, two = np.float32(1.0), np.float32(0.5), np.float32(2.0)
         zero, top = np.float32(0.0), np.float32(255.0)
         k16, k128 = np.float32(16.0), np.float32(128.0)
@@ -170,6 +175,11 @@ if numba is not None:
             np.float32(0.813),
             np.float32(2.017),
         )
+        u0, u1 = np.empty(ow, np.float32), np.empty(ow, np.float32)
+        v0, v1 = np.empty(ow, np.float32), np.empty(ow, np.float32)
+        tr, tg, tb = np.empty(ow, np.uint8), np.empty(ow, np.uint8), np.empty(ow, np.uint8)
+        have0 = -1
+        have1 = -1
         for i in range(out.shape[0]):
             cy = y0 + i
             py = (np.float32(cy) + half) / two - half
@@ -178,20 +188,38 @@ if numba is not None:
             fy1 = one - fy
             r0 = min(max(iy, 0), nh - 1)
             r1 = min(max(iy + 1, 0), nh - 1)
-            for j in range(out.shape[1]):
-                a, b, g0, g1 = c0[j], c1[j], fx1[j], fx[j]
-                cb = (
-                    (np.float32(u[r0, a]) * g0 + np.float32(u[r0, b]) * g1) * fy1
-                    + (np.float32(u[r1, a]) * g0 + np.float32(u[r1, b]) * g1) * fy
-                ) - k128
-                cr = (
-                    (np.float32(v[r0, a]) * g0 + np.float32(v[r0, b]) * g1) * fy1
-                    + (np.float32(v[r1, a]) * g0 + np.float32(v[r1, b]) * g1) * fy
-                ) - k128
-                luma = (np.float32(y[cy, x0 + j]) - k16) * kl
-                out[i, j, 0] = min(max(luma + kr * cr + half, zero), top)
-                out[i, j, 1] = min(max(luma - kg1 * cb - kg2 * cr + half, zero), top)
-                out[i, j, 2] = min(max(luma + kb * cb + half, zero), top)
+            if r0 != have0:
+                if r0 == have1:
+                    u0, u1 = u1, u0
+                    v0, v1 = v1, v0
+                    have0 = have1
+                    have1 = -1
+                else:
+                    ur, vr = u[r0], v[r0]
+                    for j in range(ow):
+                        a, b, g0, g1 = c0[j], c1[j], fx1[j], fx[j]
+                        u0[j] = np.float32(ur[a]) * g0 + np.float32(ur[b]) * g1
+                        v0[j] = np.float32(vr[a]) * g0 + np.float32(vr[b]) * g1
+                    have0 = r0
+            if r1 != have1:
+                ur, vr = u[r1], v[r1]
+                for j in range(ow):
+                    a, b, g0, g1 = c0[j], c1[j], fx1[j], fx[j]
+                    u1[j] = np.float32(ur[a]) * g0 + np.float32(ur[b]) * g1
+                    v1[j] = np.float32(vr[a]) * g0 + np.float32(vr[b]) * g1
+                have1 = r1
+            yr = y[cy][x0 : x0 + ow]
+            for j in range(ow):
+                cb = (u0[j] * fy1 + u1[j] * fy) - k128
+                cr = (v0[j] * fy1 + v1[j] * fy) - k128
+                luma = (np.float32(yr[j]) - k16) * kl
+                tr[j] = np.uint8(min(max(luma + kr * cr + half, zero), top))
+                tg[j] = np.uint8(min(max(luma - kg1 * cb - kg2 * cr + half, zero), top))
+                tb[j] = np.uint8(min(max(luma + kb * cb + half, zero), top))
+            for j in range(ow):
+                out[i, j, 0] = tr[j]
+                out[i, j, 1] = tg[j]
+                out[i, j, 2] = tb[j]
 
 
 def yuv420_to_rgb_into(out: np.ndarray, y: np.ndarray, u: np.ndarray, v: np.ndarray, origin) -> None:
@@ -203,7 +231,7 @@ def yuv420_to_rgb_into(out: np.ndarray, y: np.ndarray, u: np.ndarray, v: np.ndar
         out[...] = yuv420_to_rgb(y, u, v, (y0, x0, y0 + out.shape[0], x0 + out.shape[1]))
     else:
         c0, c1, fx = _chroma_taps(x0, x0 + out.shape[1], u.shape[1])
-        _yuv420_to_rgb_nb(out, y, u, v, y0, x0, c0, c1, fx, np.float32(1) - fx)
+        _yuv420_to_rgb_nb(out, y, u, v, y0, x0, c0.astype(np.uint64), c1.astype(np.uint64), fx, np.float32(1) - fx)
 
 
 def decode_gops(header, pieces, ids, want=None):
