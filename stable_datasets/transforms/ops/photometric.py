@@ -408,6 +408,13 @@ class GaussianBlur(Op):
         c, h, w = xs.shape[-3:]
         t = xs.float() if xs.is_floating_point() else xs.float().div(255)
 
+        if xs.device.type == "cpu":
+            from ...fast.views.cpu import gaussian_blur
+
+            y = gaussian_blur(t.reshape(-1, c, h, w), np.repeat(sigmas, frames_per_sample), (kh, kw))
+            if y is not None:
+                return y.reshape(xs.shape)
+
         all_active = bool(np.all(active))
         sig_all = device_param("sigma", sigmas, device=xs.device, dtype=t.dtype)
         if all_active:

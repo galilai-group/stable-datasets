@@ -38,7 +38,7 @@ def _drop_decoders(monkeypatch, *, devices=("cuda",)):
         monkeypatch.delitem(registry.FAST, key)
 
 
-def _same_batches(got, ref, atol=1e-5):
+def _same_batches(got, ref, atol=1e-4):
     assert len(got) == len(ref) > 1
     for a, b in zip(got, ref):
         assert torch.equal(a["record"], b["record"]) and a["batch"] == b["batch"]

@@ -24,6 +24,8 @@ from typing import Any
 
 import numpy as np
 
+from ..codecs.jpeg_restart import decode_mcus as decode_mcus_native
+
 
 ZIGZAG = np.array(  # zigzag index -> natural index
     [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21,
@@ -1244,9 +1246,10 @@ class DecodedCanvas:
 class CanvasGroup:
     """The MCUs of a batch that share JPEG tables and a DCT scale, so one kernel launch decodes them together.
 
-    ``buf_off``: where each MCU's entropy data starts in the fetched byte buffer; ``out_off``: where its first pixel
-    goes in the flat ``(B, H_max, W_max, C)`` canvas. Both are int64 arrays or, after the batch crosses a process
-    boundary, tensors. ``header`` is the JPEG header of the group's first sample (parsed once per process, by ``key``).
+    ``buf_off`` / ``buf_len``: where each MCU's entropy data starts in the fetched byte buffer and how long it is;
+    ``out_off``: where its first pixel goes in the flat ``(B, H_max, W_max, C)`` canvas. All int64 arrays or, after the
+    batch crosses a process boundary, tensors. ``header`` is the JPEG header of the group's first sample (parsed once
+    per process, by ``key``).
     """
 
     key: bytes
@@ -1256,6 +1259,7 @@ class CanvasGroup:
     mw_s: int
     ch: int
     buf_off: Any
+    buf_len: Any
     out_off: Any
 
 
@@ -1284,7 +1288,12 @@ class CanvasPlan:
         return replace(
             self,
             groups=tuple(
-                replace(g, buf_off=torch.from_numpy(g.buf_off), out_off=torch.from_numpy(g.out_off))
+                replace(
+                    g,
+                    buf_off=torch.from_numpy(g.buf_off),
+                    buf_len=torch.from_numpy(g.buf_len),
+                    out_off=torch.from_numpy(g.out_off),
+                )
                 for g in self.groups
             ),
         )
@@ -1419,6 +1428,7 @@ def prepare_canvas(
             + (unit_col - c0[unit_sample]) * (mw_s[unit_sample] * stride_x)
         )
         buf_off_all = piece_start[unit_pieces]
+        buf_len_all = piece_size[unit_pieces]
         every_unit = len(group_first) == 1 and bool(active.all())
         for g, i in enumerate(group_first):
             sel = slice(None) if every_unit else np.flatnonzero(unit_group == g)
@@ -1431,6 +1441,7 @@ def prepare_canvas(
                     mw_s=int(mw_s[i]),
                     ch=int(channels[i]),
                     buf_off=np.ascontiguousarray(buf_off_all[sel]),
+                    buf_len=np.ascontiguousarray(buf_len_all[sel]),
                     out_off=np.ascontiguousarray(out_off_all[sel]),
                 )
             )
@@ -1462,6 +1473,11 @@ def decode_canvas_np(
     for grp in cp.groups:
         hdr = group_header(grp)
         out_off = np.asarray(grp.out_off)
+        if grp.scale == 1 and decode_mcus_native(
+            buf, np.frombuffer(grp.header, np.uint8), np.asarray(grp.buf_off), np.asarray(grp.buf_len), out_off,
+            canvas, stride_y, canvas_c,
+        ):  # fmt: skip
+            continue
         coefs = decode_mcus_np(buf, np.asarray(grp.buf_off), hdr)
         tiles = pixels_scaled_np(coefs, hdr, scale=grp.scale)
         sample, rem = np.divmod(out_off, stride_b)

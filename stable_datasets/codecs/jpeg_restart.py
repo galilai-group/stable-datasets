@@ -222,6 +222,18 @@ def _restart():
                 ctypes.c_int64,
                 ctypes.c_void_p,
             ]
+            lib.decode_mcus_many.restype = ctypes.c_int64
+            lib.decode_mcus_many.argtypes = (
+                [ctypes.c_void_p] * 2
+                + [ctypes.c_int64]
+                + [ctypes.c_void_p] * 3
+                + [
+                    ctypes.c_int64,
+                    ctypes.c_void_p,
+                    ctypes.c_int64,
+                    ctypes.c_int32,
+                ]
+            )
             lib.fast_init()
             _restart_lib = lib
     return _restart_lib
@@ -281,6 +293,50 @@ def encode(rgb, quality=90, interval=1):
         if r == -1:
             raise ValueError(f"libjpeg could not encode {n} frames of {h}x{w}")
         cap *= 2
+
+
+def decode_mcus(buf, head, seg_off, seg_len, out_off, canvas, stride_y, stride_x):
+    """Decode MCUs of restart-coded frames that share the header ``head`` (bytes up to the end of the SOS header)
+    straight into ``canvas`` (a C-contiguous uint8 array): MCU k's entropy segment is ``buf[seg_off[k]:seg_off[k] +
+    seg_len[k]]``, its mcu_h x mcu_w pixels go to byte ``out_off[k]`` of the canvas, rows ``stride_y`` and pixels
+    ``stride_x`` bytes apart. libjpeg-turbo does the whole decode (SIMD), without the GIL; plain chroma upsampling and
+    the accurate integer IDCT make the pixels identical to the numpy / Triton decoders' in ``fast.gpu_jpeg`` (full
+    resolution only: reduced DCT scales round differently). Returns False, writing nothing, when the helper is
+    unavailable or libjpeg rejects the frames (the caller decodes them in numpy)."""
+    try:
+        lib = _restart()
+    except OSError as e:
+        from .._native import fallback
+
+        fallback(
+            "decoding restart-coded JPEGs on the CPU runs in numpy, about 20x slower, because the C helper could not "
+            "be built",
+            str(e).splitlines()[0],
+            key="native:jpeg_restart:decode",
+            fix=install_hint(jpegtran=False),
+        )
+        return False
+    buf = np.ascontiguousarray(buf, np.uint8)
+    head = np.ascontiguousarray(head, np.uint8)
+    seg_off, seg_len, out_off = (np.ascontiguousarray(a, np.int64) for a in (seg_off, seg_len, out_off))
+    n = len(seg_off)
+    if n == 0:
+        return True
+    return (
+        lib.decode_mcus_many(
+            buf.ctypes.data,
+            head.ctypes.data,
+            len(head),
+            seg_off.ctypes.data,
+            seg_len.ctypes.data,
+            out_off.ctypes.data,
+            n,
+            canvas.ctypes.data,
+            stride_y,
+            stride_x,
+        )
+        == n
+    )
 
 
 def install_hint(*, jpegtran):

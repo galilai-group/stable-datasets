@@ -170,6 +170,17 @@ def test_pread_fallback_matches_the_c_helper_byte_for_byte(blobs, no_compiler):
     src.close()
 
 
+def test_cpu_canvas_decode_falls_back_to_numpy_with_a_warning(no_compiler):
+    no_compiler()
+    canvas = np.zeros((8, 8, 3), np.uint8)
+    one = np.zeros(1, np.int64)
+    with pytest.warns(PerformanceWarning, match="about 20x slower") as rec:
+        assert not jpeg_restart.decode_mcus(np.zeros(4, np.uint8), np.zeros(4, np.uint8), one, one, one, canvas, 24, 3)
+    assert "install a C compiler" in messages(rec)[0]
+    assert "native:jpeg_restart:decode" in active_fallbacks()
+    assert not canvas.any()
+
+
 def test_pread_fallback_warns_once_per_process_not_per_source(blobs, no_compiler):
     files, data = blobs
     no_compiler()
@@ -532,11 +543,16 @@ def test_explain_lists_the_fallbacks_active_in_one_place(records, no_compiler):
             fix="pip install triton",
         )
         report = loader.explain(analyze=True)
-    assert [k for k, _ in report.fallbacks] == ["fast:demo.gpu_view", "native:pread_many"]
+    assert [k for k, _ in report.fallbacks] == [
+        "fast:demo.gpu_view",
+        "native:pread_many",
+        "native:jpeg_restart:decode",
+    ]
     text = str(report)
-    assert "fallbacks (2): slower paths active in this process (PerformanceWarning)" in text
+    assert "fallbacks (3): slower paths active in this process (PerformanceWarning)" in text
     assert "- [fast:demo.gpu_view] FAST path 'demo.gpu_view' is unavailable" in text
     assert "- [native:pread_many] batched reads run on a Python os.pread thread pool" in text
+    assert "- [native:jpeg_restart:decode] decoding restart-coded JPEGs on the CPU runs in numpy" in text
     assert "install a C compiler" in text
     assert "stable_datasets: " not in text
     assert report.analyze is not None and report.analyze.pread_calls > 0

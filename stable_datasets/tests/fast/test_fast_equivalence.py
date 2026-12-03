@@ -155,6 +155,34 @@ def test_padded_canvas_cpu_matches_reference_bitwise_on_heterogeneous_images(het
         assert torch.equal(got, want), f"bitwise mismatch on {chain_name} sample {i}"
 
 
+@pytest.mark.parametrize("dct_scale", ["1/1", "1/2"])
+@pytest.mark.parametrize("chain_name", ["dense_rrc", "multiview_union", "sparse_patch_mask"])
+def test_native_canvas_decode_matches_numpy_decoder(hetero_store_with_gray, chain_name, dct_scale, monkeypatch):
+    """The libjpeg-turbo MCU-column decode of the CPU canvas is pixel-identical to the numpy lane-parallel decoder
+    (and so to the GPU kernels) over 4:2:0 / 4:4:4 / gray images; reduced DCT scales stay on the numpy decoder."""
+    import stable_datasets.fast.gpu_jpeg as gj
+
+    records, source = hetero_store_with_gray
+    n = len(records)
+    codec = RestartJpeg(dct_scale=dct_scale)
+    planner = Planner(codec, records, REGION_CHAINS[chain_name], sampler=EpochSampler(n, shuffle=False), gap=0)
+    plan = planner.plan(np.random.default_rng(5), n, rows=np.arange(n))
+    buf, piece_start = fetch(plan, source)
+    scales = np.full(n, codec.dct_denom, dtype=np.int32)
+
+    calls = []
+    real = gj.decode_mcus_native
+    monkeypatch.setattr(gj, "decode_mcus_native", lambda *a, **k: calls.append(1) or real(*a, **k))
+    native = decode_canvas_np(plan, records, buf, piece_start, dct_scales=scales)
+    if dct_scale != "1/1":
+        assert not calls
+    elif not calls:
+        pytest.skip("no C compiler / libjpeg headers")
+    monkeypatch.setattr(gj, "decode_mcus_native", lambda *a, **k: False)
+    ref = decode_canvas_np(plan, records, buf, piece_start, dct_scales=scales)
+    assert np.array_equal(native.canvas, ref.canvas)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # 2. Reusable parametrized equivalence harness over ALL registered Site-1 FAST entries
 # ---------------------------------------------------------------------------------------------------------------

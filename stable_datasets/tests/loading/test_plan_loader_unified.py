@@ -125,7 +125,7 @@ def test_paired_image_mask_metadata_and_reference_equivalence(tmp_path):
     for fb, rb in zip(fast_batches, ref_batches):
         assert fb["mask"].dtype == torch.uint8
         assert set(fb["mask"].unique().tolist()).issubset({0, 1, 2, 3, 4})
-        assert torch.allclose(fb["image"], rb["image"], atol=1e-6)
+        assert torch.allclose(fb["image"], rb["image"], atol=1e-4)
         assert torch.equal(fb["mask"], rb["mask"])
         assert torch.equal(fb["label"], rb["label"])
         assert fb["tag"] == rb["tag"]

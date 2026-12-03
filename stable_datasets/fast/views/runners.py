@@ -10,7 +10,7 @@ import torch
 
 from ...fallbacks import warn_once
 from ..trailing import apply_staged, run_trailing_ops, trailing_arrays
-from . import kernels
+from . import cpu, kernels
 from .kernels import PATCH, Views, view_frames, view_patches
 from .launch import ViewLaunch, launch_arrays, launch_meta, pack_launches, trailing_key
 from .plan import BranchViewPlan
@@ -566,6 +566,11 @@ def _run_dense_cpu_or_torch(
     """Vectorized PyTorch dense view path (CPU or CUDA fallback) reading directly from ``DecodedCanvas`` or tensor."""
     from torchvision.ops import roi_align
 
+    if not is_video:
+        fast = cpu.dense_views(src_t, (ly0, lx0, vh, vw), ch_last, info)
+        if fast is not None:
+            return fast
+
     b = info["B"]
     out_h, out_w = info["out_h"], info["out_w"]
     boxes = info["boxes"]
@@ -680,6 +685,11 @@ def _run_sparse_cpu_or_torch(
         view_shape = (b, *([1] * (len(lead) - 1)), s, 1)
         kept = torch.gather(patches, dim=len(lead), index=idx_t.view(*view_shape).expand(*lead, s, c * ph * pw))
         return kept if info["patch_flatten"] else kept.reshape(*lead, s, c, ph, pw)
+
+    if not is_video:
+        fast = cpu.sparse_views(src_t, (ly0, lx0, vh, vw), ch_last, info)
+        if fast is not None:
+            return fast.reshape(b, s, -1) if info["patch_flatten"] else fast
 
     # True sparse path: compute ONLY the S kept patch footprints (never touches unkept pixels!)
     boxes = info["boxes"]
