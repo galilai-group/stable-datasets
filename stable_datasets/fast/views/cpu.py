@@ -547,6 +547,20 @@ if numba is not None:
                 _taps_pass(flat, gy, padv, w)
 
 
+def _empty_out(shape):
+    """``(tensor, array)``: an uninitialised float32 tensor and its numpy view. Inside a ``DataLoader`` worker the tensor
+    is allocated directly in shared memory, so the batch crosses to the main process by file descriptor instead of being
+    copied into shared memory when it is queued (a dense video batch is hundreds of megabytes)."""
+    import torch
+
+    if torch.utils.data.get_worker_info() is None:
+        out = torch.empty(shape, dtype=torch.float32)
+    else:
+        n = int(np.prod(shape))
+        out = torch.empty(0, dtype=torch.float32).set_(torch.UntypedStorage._new_shared(4 * n), 0, tuple(shape))
+    return out, out.numpy()
+
+
 def _canvas_array(src, ch_last: bool):
     """``src`` (B, H, W, 3) / (B, 3, H, W), uint8 or float32, on the CPU, as a contiguous channels-last numpy array;
     ``None`` for anything else (video clips, other dtypes or channel counts, CUDA)."""
@@ -595,21 +609,19 @@ def _view_args(canvas, info, geometry):
 def dense_views(src, geometry, ch_last: bool, info):
     """Dense views of every image of ``src`` as a (B, 3, out_h, out_w) float32 tensor, or ``None`` when the numba
     kernel does not cover this input (the torch path then runs)."""
-    import torch
 
     canvas = _canvas_array(src, ch_last)
     if canvas is None:
         return None
     per_sample, (scale, thresh, norm, mean, std) = _view_args(canvas, info, geometry)
     out_h, out_w = info["out_h"], info["out_w"]
-    out = np.empty((canvas.shape[0], 3, out_h, out_w), np.float32)
-    view_dense(canvas, *per_sample, out_h, out_w, scale, thresh, norm, mean, std, out)
-    return torch.from_numpy(out)
+    out, arr = _empty_out((canvas.shape[0], 3, out_h, out_w))
+    view_dense(canvas, *per_sample, out_h, out_w, scale, thresh, norm, mean, std, arr)
+    return out
 
 
 def sparse_views(src, geometry, ch_last: bool, info):
     """The kept patches of every image of ``src`` as (B, S, 3, ph, pw) float32, or ``None`` (see ``dense_views``)."""
-    import torch
 
     canvas = _canvas_array(src, ch_last)
     if canvas is None:
@@ -617,9 +629,9 @@ def sparse_views(src, geometry, ch_last: bool, info):
     per_sample, (scale, thresh, norm, mean, std) = _view_args(canvas, info, geometry)
     ph, pw = info["patch_hw"]
     idx = np.ascontiguousarray(info["patch_idx"], np.int64)
-    out = np.empty((canvas.shape[0], idx.shape[1], 3, ph, pw), np.float32)
-    view_sparse(canvas, *per_sample, idx, info["out_h"], info["out_w"], ph, pw, scale, thresh, norm, mean, std, out)
-    return torch.from_numpy(out)
+    out, arr = _empty_out((canvas.shape[0], idx.shape[1], 3, ph, pw))
+    view_sparse(canvas, *per_sample, idx, info["out_h"], info["out_w"], ph, pw, scale, thresh, norm, mean, std, arr)
+    return out
 
 
 def _clip_array(src, ch_last: bool):
@@ -644,22 +656,20 @@ def _clip_array(src, ch_last: bool):
 def dense_clips(src, geometry, ch_last: bool, info):
     """Dense views of every clip of ``src`` as a (B, T, 3, out_h, out_w) float32 tensor, or ``None`` when the numba
     kernel does not cover this input (the torch path then runs)."""
-    import torch
 
     canvas = _clip_array(src, ch_last)
     if canvas is None:
         return None
     per_sample, (scale, thresh, norm, mean, std) = _view_args(canvas, info, geometry)
     out_h, out_w = info["out_h"], info["out_w"]
-    out = np.empty((*canvas.shape[:2], 3, out_h, out_w), np.float32)
+    out, arr = _empty_out((*canvas.shape[:2], 3, out_h, out_w))
     clip_pivot = info["contrast_pivot"] == "view"
-    view_dense_clips(canvas, *per_sample, out_h, out_w, scale, thresh, norm, mean, std, clip_pivot, out)
-    return torch.from_numpy(out)
+    view_dense_clips(canvas, *per_sample, out_h, out_w, scale, thresh, norm, mean, std, clip_pivot, arr)
+    return out
 
 
 def sparse_clips(src, geometry, ch_last: bool, info):
     """The kept patches of every frame of every clip of ``src`` as (B, T, S, 3, ph, pw) float32, or ``None``."""
-    import torch
 
     canvas = _clip_array(src, ch_last)
     if canvas is None:
@@ -667,16 +677,17 @@ def sparse_clips(src, geometry, ch_last: bool, info):
     per_sample, (scale, thresh, norm, mean, std) = _view_args(canvas, info, geometry)
     ph, pw = info["patch_hw"]
     idx = np.ascontiguousarray(info["patch_idx"], np.int64)
-    out = np.empty((*canvas.shape[:2], idx.shape[1], 3, ph, pw), np.float32)
-    view_sparse_clips(canvas, *per_sample, idx, info["out_h"], info["out_w"], ph, pw, scale, thresh, norm, mean, std, out)
-    return torch.from_numpy(out)
+    out, arr = _empty_out((*canvas.shape[:2], idx.shape[1], 3, ph, pw))
+    view_sparse_clips(
+        canvas, *per_sample, idx, info["out_h"], info["out_w"], ph, pw, scale, thresh, norm, mean, std, arr
+    )
+    return out
 
 
 def tubelet_tokens(src, geometry, ch_last: bool, info, tube_idx, tubelet_size: int):
     """The kept tubelets ``tube_idx`` (B, S) of every clip of ``src`` as (B, S, 3, tt, ph, pw) float32 in one pass
     (see ``view_tubelets``), or ``None`` when the kernel does not cover this input or the jitter's contrast is
     active (it pivots on whole frames)."""
-    import torch
 
     if info["has_contrast"]:
         return None
@@ -686,11 +697,11 @@ def tubelet_tokens(src, geometry, ch_last: bool, info, tube_idx, tubelet_size: i
     per_sample, (scale, thresh, norm, mean, std) = _view_args(canvas, info, geometry)
     ph, pw = info["patch_hw"]
     idx = np.ascontiguousarray(tube_idx, np.int64)
-    out = np.empty((canvas.shape[0], idx.shape[1], 3, tubelet_size, ph, pw), np.float32)
+    out, arr = _empty_out((canvas.shape[0], idx.shape[1], 3, tubelet_size, ph, pw))
     view_tubelets(
-        canvas, *per_sample, idx, tubelet_size, info["out_h"], info["out_w"], ph, pw, scale, thresh, norm, mean, std, out
+        canvas, *per_sample, idx, tubelet_size, info["out_h"], info["out_w"], ph, pw, scale, thresh, norm, mean, std, arr
     )  # fmt: skip
-    return torch.from_numpy(out)
+    return out
 
 
 def gaussian_blur(x, sigma, kernel_hw):
