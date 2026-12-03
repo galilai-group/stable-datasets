@@ -271,6 +271,19 @@ def pack_staged(staged: StagedBatch, *, threshold: int = COALESCE_BYTES) -> Stag
     return PackedStaged(skeleton, buf)
 
 
+def empty_bytes(n: int, *, pinned: bool) -> Any:
+    """An uninitialised ``uint8`` tensor of ``n`` bytes for a fetch to read into, so the bytes need no further copy: shared
+    memory when not ``pinned`` (a worker's batch then crosses to the main process by file descriptor), else pinned host
+    memory when CUDA is there (the host-to-device copy then needs no staging copy; torch's pinned allocator keeps the
+    block for the next batch once the copies out of it are done, so after warm-up this allocates nothing)."""
+    import torch
+
+    if pinned:
+        return torch.empty(n, dtype=torch.uint8, pin_memory=torch.cuda.is_available())
+    storage = torch.UntypedStorage._new_shared(n)
+    return torch.empty(0, dtype=torch.uint8).set_(storage, 0, (n,))
+
+
 def unpack_staged(batch: Any) -> Any:
     """``batch`` as a :class:`StagedBatch` (a no-op unless it is still a :class:`PackedStaged`)."""
     return batch.unpack() if isinstance(batch, PackedStaged) else batch

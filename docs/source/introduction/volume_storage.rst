@@ -66,12 +66,16 @@ it gathers the crop out of the decoded chunks and normalizes in one fused kernel
 ``torch.compile`` when requested), equal to ``reference=True`` within 1e-5. On CUDA tensors the crop indices are built
 on the device from one packed, pinned upload (no host index tensors, no synchronisation).
 
-``device="cuda"`` loaders keep the decode in the CPU workers, which send finished batches (for a masked pipeline only the
-kept cubelets) to the stream: the host-to-device copy moves exactly the tokens the model consumes. ``gpu_decode=True``
-(``workers=0``) moves the whole batch to the GPU instead: the batch's compressed bytes cross once, ``nvcomp`` decompresses
-every chunk of an array in one call, and one Triton launch per array (``fast/volume_triton.py``) gathers all samples' crops
-or cubelets, with ``Normalize`` fused, into device tensors, with no per-chunk host round trip. It falls back to the CPU
-decompressors with a warning when ``nvcomp`` or Triton is missing.
+``device="cuda"`` loaders (any ``workers``, ``0`` included) do the whole decode on the GPU when Triton is available and the
+chunks are raw or zstd with ``nvcomp`` installed. The CPU workers only read the batch's chunk bytes, straight into shared
+memory (``workers=0``: pinned memory), plus the small per-batch plan. The CUDA stream copies those bytes once, ``nvcomp``
+decompresses every zstd chunk of an array in one call into one device arena (plain frames, nvcomp 5.x and 6.x), and one
+Triton launch per array (``fast/volume_triton.py``) gathers all samples' crops or kept cubelets, with flips and
+``Normalize`` fused, into device tensors, with no per-chunk host round trip and no synchronisation. No ``gpu_decode``
+flag is needed. A batch the kernel cannot take (a dtype outside float32/float16/int8/uint8/int16/int32, lz4 or zlib
+chunks, zstd chunks without ``nvcomp``, a pipeline it does not fuse) keeps the old route: the workers decode on the CPU and
+send finished batches (for a masked pipeline only the kept cubelets) to the stream. A failed ``nvcomp`` call falls back to
+the CPU decompressors with a ``PerformanceWarning`` that names the exception. ``loader.explain()`` shows which route runs.
 
 Choosing ``chunk``: an unaligned random crop touches ``ceil(crop / chunk) + 1`` chunks per axis, so a 96-voxel crop reads
 ``7^3`` chunks of 16 voxels (1.6x its own bytes) but ``5^3`` chunks of 32 voxels (4.5x). Small chunks (16) are

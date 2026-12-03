@@ -23,7 +23,7 @@ from .engine import (
     torch_default_convert,
 )
 from .plan import prepare_decode
-from .stages import StagedBatch, check_worker_stage_cpu, pack_staged
+from .stages import StagedBatch, check_worker_stage_cpu, empty_bytes, pack_staged
 
 
 def make_control(epoch: int, start: int, stop: int | None, *, shared: bool, cursor: int = 0) -> torch.Tensor:
@@ -196,6 +196,12 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     )
                 )
             elif self.stage == "bytes":
+                volume = getattr(self.planner.codec, "name", None) == "volume-chunks"
+                held = None
+                if volume:
+                    if plan is None:
+                        plan = lookahead._make(b)
+                    held = empty_bytes(int(plan.reads.size.sum()), pinned=info is None)
                 plan, buf, piece_start = fetch_batch_bytes(
                     self.planner,
                     self.source,
@@ -207,6 +213,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     reference=self.reference,
                     drop_last=self.drop_last,
                     plan=plan,
+                    out=None if held is None else held.numpy(),
                 )
                 prepared = prepare_decode(plan, self.planner, buf, piece_start, bytes_decode)
                 if prepared is None:
@@ -214,7 +221,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         "codec",
                         index=b,
                         plan=plan,
-                        buf=torch.from_numpy(buf),
+                        buf=held if held is not None else torch.from_numpy(buf),
                         piece_start=torch.from_numpy(piece_start),
                     )
                 else:
@@ -222,7 +229,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         "codec",
                         index=b,
                         plan=plan.slim(),
-                        buf=torch.from_numpy(buf),
+                        buf=held if held is not None else torch.from_numpy(buf),
                         piece_start=torch.zeros(0, dtype=torch.int64),
                         canvas=prepared.to_tensors() if hasattr(prepared, "to_tensors") else prepared,
                         views=prepare_site2(plan, self.planner, prepared, bytes_views),
@@ -250,7 +257,6 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     layout=self.layout,
                     fused_views=self.fused_views,
                     plan=plan,
-                    gpu_output=self.stage == "ready",
                 )
                 if self.stage == "ready":
                     staged = StagedBatch("ready", index=b, batch=torch_default_convert(batch))

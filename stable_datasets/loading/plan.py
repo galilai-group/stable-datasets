@@ -499,14 +499,18 @@ def _scratch_buffer(n: int) -> np.ndarray:
     return buf[:n]
 
 
-def fetch(plan: Plan, source, *, reuse: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def fetch(plan: Plan, source, *, reuse: bool = False, out: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Every piece's bytes in one buffer and each piece's start in it, from the plan's coalesced reads.
 
     ``reuse=True`` reads into a buffer the calling thread keeps between calls: the caller must be done with the bytes
-    (and hold no view of them) before it fetches again."""
+    (and hold no view of them) before it fetches again. ``out`` is a buffer of at least ``plan.reads.size.sum()`` bytes
+    to read into instead (shared or pinned memory, so the bytes need no further copy)."""
     r = plan.reads
     at = np.concatenate(([0], np.cumsum(r.size)))
-    buf = _scratch_buffer(int(at[-1])) if reuse else np.empty(int(at[-1]), np.uint8)
+    if out is not None:
+        buf = out[: int(at[-1])]
+    else:
+        buf = _scratch_buffer(int(at[-1])) if reuse else np.empty(int(at[-1]), np.uint8)
     if len(r.size) == 0:
         return buf, np.empty(0, dtype=np.int64)
     if hasattr(source, "read_into"):

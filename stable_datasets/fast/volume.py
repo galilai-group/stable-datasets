@@ -29,6 +29,7 @@ import numpy as np
 
 from ..transforms._paths import get_path, set_path
 from ..transforms.ops import CenterCrop, Flip, RandomCrop
+from ..transforms.ops.base import upload_param
 from ._compile import maybe_compile
 from .trailing import apply_staged
 
@@ -189,7 +190,6 @@ def sparse_patches(
     never cropped whole: each sample gathers only its kept cubelets from the region (or volume) at the crop's offset,
     through the flips, and the scalers see those voxels as one ``(B, C, S * pd, ph, pw)`` volume, which they treat
     like any batch of volumes because they work per channel."""
-    import torch
 
     from ..transforms.ops import device_param
 
@@ -256,8 +256,8 @@ def sparse_patches(
                 ok.append(oka)
             lin = (r[0] * spatial[1] + r[1]) * spatial[2] + r[2]
             valid = ok[0] & ok[1] & ok[2]
-            valid_t = None if valid.all() else torch.from_numpy(valid.reshape(n, -1)).to(dev)
-            lin_t = torch.from_numpy(np.ascontiguousarray(lin.reshape(n, -1))).to(dev)
+            valid_t = None if valid.all() else upload_param(valid.reshape(n, -1), dev)
+            lin_t = upload_param(np.ascontiguousarray(lin.reshape(n, -1)), dev)
         got = _cubelet_gather(x, lin_t, valid_t, (x.shape[1],))  # (B, C, S * P)
         got = got.reshape(n, x.shape[1], s_keep * int(patch[0]), int(patch[1]), int(patch[2]))
         out = set_path(out, tgt, got)
@@ -355,9 +355,9 @@ def _dense_crop(x, src, size, starts, extent, pre, post, origins, lengths, compi
         )
     )
     valid = ok[0][:, :, None, None] & ok[1][:, None, :, None] & ok[2][:, None, None, :]
-    valid_t = None if valid.all() else torch.from_numpy(valid).to(dev)
+    valid_t = None if valid.all() else upload_param(valid, dev)
     fn = maybe_compile(_crop_kernel, ("vol3d.crop", dev.type, x.ndim, valid_t is None), use_compile=compile)
-    return fn(x, *(torch.from_numpy(i).to(dev) for i in idx), valid_t)
+    return fn(x, *(upload_param(i, dev) for i in idx), valid_t)
 
 
 def execute_regions(decoded: Sequence[Mapping[str, Any]], view_plan, params, origins: np.ndarray) -> dict | None:
@@ -681,6 +681,28 @@ def fused_batch(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_pl
 _GPU_KINDS = {"float32": 0, "float16": 1, "int16": 2, "uint8": 3, "int8": 4, "int32": 5}
 
 
+def gpu_gather_ok(planner, device) -> bool:
+    """Whether a CUDA loader over ``planner`` should leave the whole decode to the main-process GPU gather
+    (:func:`fused_batch_gpu`): the codec is ``volume-chunks``, Triton can launch on ``device``, and the arrays' dtypes are
+    ones the kernel assembles and their chunks raw or zstd with nvcomp there to decompress them. The workers then only
+    read chunk bytes. Anything else keeps the CPU workers' native gather."""
+    from ..codecs.volume import _NVCOMP_ALGORITHMS, nvcomp_available
+    from .volume_triton import triton_usable
+
+    if getattr(planner.codec, "name", None) != "volume-chunks" or not triton_usable(device):
+        return False
+    try:
+        specs = planner.records.row(0)["arrays"][: len(planner.codec.arrays)]
+    except (IndexError, KeyError):
+        return False
+    for spec in specs:
+        if np.dtype(spec["dtype"]).name not in _GPU_KINDS:
+            return False
+        if spec["compression"] != "none" and not (spec["compression"] in _NVCOMP_ALGORITHMS and nvcomp_available()):
+            return False
+    return True
+
+
 def fused_batch_gpu(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_plan, params, device) -> dict | None:
     """:func:`fused_batch` on the GPU: the batch's compressed bytes cross to the device once, nvcomp decompresses every
     chunk of an array in one call (no host round trip), and one Triton launch per array gathers all samples' crops or
@@ -712,7 +734,7 @@ def fused_batch_gpu(plan, planner, buf: np.ndarray, piece_start: np.ndarray, vie
         tables = [ctx.cells(plan, piece_start, i, st.array) for i in range(n)]
         arena, offsets = dev_buf, [t[2] for t in tables]
         if st.compression != "none":
-            decoded = _nvcomp_arena(dev_buf, tables, st, dev)
+            decoded = _nvcomp_arena(buf, dev_buf, tables, st, dev)
             if decoded is None:
                 return None
             arena, offsets = decoded
@@ -741,33 +763,80 @@ def fused_batch_gpu(plan, planner, buf: np.ndarray, piece_start: np.ndarray, vie
     return ctx.finish(out, fused)
 
 
-def _nvcomp_arena(dev_buf, tables, st, dev):
-    """Every present chunk of one array decompressed by nvcomp in one call: ``(uint8 arena, per-sample offsets)``."""
+def _decoded_sizes(vshape, chunk, cells: np.ndarray, channels: int, item: int) -> np.ndarray:
+    """Bytes each grid cell of ``cells`` decompresses to (edge chunks are cut, not padded)."""
+    grid = tuple(int(g) for g in -(-np.asarray(vshape) // np.asarray(chunk)))
+    coord = np.stack(np.unravel_index(cells, grid), axis=-1)
+    ext = np.minimum(np.asarray(chunk), np.asarray(vshape) - coord * np.asarray(chunk))
+    return channels * item * ext.prod(axis=1)
+
+
+def _aligned_copy(host: np.ndarray, off: np.ndarray, length: np.ndarray, align: int) -> tuple[np.ndarray, np.ndarray]:
+    """The chunks ``host[off : off + length]`` back to back, each starting on a multiple of ``align``."""
+    slots = -(-length // align) * align
+    start = np.concatenate(([0], np.cumsum(slots)[:-1]))
+    out = np.zeros(int(slots.sum()), np.uint8)
+    for o, n, s in zip(off.tolist(), length.tolist(), start.tolist()):
+        out[s : s + n] = host[o : o + n]
+    return out, start
+
+
+def _nvcomp_arena(host, dev_buf, tables, st, dev):
+    """Every present chunk of one array decompressed by nvcomp in one call, straight into one device arena of the exact
+    decompressed sizes: ``(uint8 arena, per-sample offsets)``, or ``None`` (with a one-time ``PerformanceWarning`` saying
+    why) when the CPU has to decompress."""
     import torch
 
-    from ..codecs.volume import _NVCOMP_ALGORITHMS, nvcomp_available
+    from ..codecs.volume import _NVCOMP_ALGORITHMS, nvcomp_alignment, nvcomp_available, nvcomp_decode_into
+    from ..fallbacks import warn_once
 
     algorithm = _NVCOMP_ALGORITHMS.get(st.compression)
-    if algorithm is None or not nvcomp_available():
+    if algorithm is None:
+        warn_once(
+            f"nvcomp:arena-codec:{st.compression}",
+            f"nvcomp decompresses zstd volume chunks only; {st.compression} chunks are decompressed on the CPU",
+        )
+        return None
+    if not nvcomp_available():
+        warn_once(
+            "nvcomp:arena-unavailable",
+            "zstd volume chunks need the nvcomp package and CUDA to be decompressed on the GPU: decompressing on the CPU",
+            fix="pip install nvidia-nvcomp-cu12 on a CUDA node",
+        )
         return None
     try:
-        from nvidia import nvcomp
-
-        spans = [(i, c) for i, t in enumerate(tables) for c in np.flatnonzero(t[2] >= 0).tolist()]
-        if not spans:
+        per = [np.flatnonzero(t[2] >= 0) for t in tables]
+        if not any(len(c) for c in per):
             return torch.zeros(1, dtype=torch.uint8, device=dev), [np.full_like(t[2], -1) for t in tables]
-        views = [
-            nvcomp.as_array(dev_buf[int(tables[i][2][c]) : int(tables[i][2][c] + tables[i][3][c])]) for i, c in spans
-        ]
-        decoded = nvcomp.Codec(algorithm=algorithm).decode(views)
-        parts = [torch.as_tensor(d, device=dev).reshape(-1).view(torch.uint8) for d in decoded]
-        sizes = np.array([p.numel() for p in parts], np.int64)
-        starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
-        offsets = [np.full_like(t[2], -1) for t in tables]
-        for (i, c), s in zip(spans, starts):
-            offsets[i][c] = s
-        return torch.cat(parts), offsets
-    except Exception:
+        in_off = np.concatenate([t[2][c] for t, c in zip(tables, per)])
+        in_len = np.concatenate([t[3][c] for t, c in zip(tables, per)])
+        sizes = np.concatenate(
+            [_decoded_sizes(t[0], t[1], c, st.channels, st.item) for t, c in zip(tables, per) if len(c)]
+        )
+        stream = int(torch.cuda.current_stream(dev).cuda_stream) if dev.type == "cuda" else None
+        align = nvcomp_alignment(algorithm, stream)
+        src = dev_buf
+        if align > 1 and (in_off % align).any():
+            packed, in_off = _aligned_copy(host, in_off, in_len, align)
+            src = torch.from_numpy(packed)
+            src = (src.pin_memory() if dev.type == "cuda" else src).to(dev, non_blocking=True)
+        slots = -(-sizes // 16) * 16
+        out_off = np.concatenate(([0], np.cumsum(slots)[:-1]))
+        arena = torch.empty(int(slots.sum()), dtype=torch.uint8, device=dev)
+        nvcomp_decode_into(algorithm, src, in_off, in_len, arena, out_off, sizes, stream)
+        offsets, at = [], 0
+        for t, c in zip(tables, per):
+            o = np.full_like(t[2], -1)
+            o[c] = out_off[at : at + len(c)]
+            at += len(c)
+            offsets.append(o)
+        return arena, offsets
+    except Exception as e:  # a failed GPU decode is never a failed batch: the CPU decodes it, and says why
+        warn_once(
+            f"nvcomp:arena:{type(e).__name__}:{e}"[:240],
+            f"nvcomp could not decompress a volume batch ({type(e).__name__}: {e}): decompressing on the CPU",
+            fix="check the nvcomp / CUDA install (pip install -U nvidia-nvcomp-cu12)",
+        )
         return None
 
 

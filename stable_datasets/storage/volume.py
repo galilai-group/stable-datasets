@@ -129,8 +129,11 @@ class VolumeStorage(RowStorage):
         ``sampler=Foreground(classes, p)`` oversamples crops centred on a foreground voxel of a label volume; then
         ``batch["label"]`` is the class a crop was centred on (-1: a random crop). ``transforms``: a pipeline of
         :mod:`stable_datasets.transforms` over the column names (``source=["image", "mask"]`` crops them together).
-        ``gpu_decode=True`` decompresses chunks on the GPU with ``nvcomp`` when installed and ``workers=0``; the rest
-        are :class:`PlanLoader` arguments."""
+        With ``device="cuda"`` the CPU workers only read chunk bytes (``workers`` of any number, 0 included) and the CUDA
+        stream does the rest in one Triton launch per array: raw chunks directly, zstd chunks through ``nvcomp`` when it
+        is installed (else the workers decode on the CPU). ``gpu_decode=True`` is no longer needed for that; it only
+        makes a ``workers=0`` loader that still decodes in the main process use ``nvcomp`` there. The rest are
+        :class:`PlanLoader` arguments."""
         from ..codecs.volume import VolumeChunks
         from ..loading import Foreground, PlanLoader, Planner, SamplingIndex, coerce_sampler
         from ..loading.engine import _V2_TRANSFORM_TYPES
@@ -146,8 +149,7 @@ class VolumeStorage(RowStorage):
         bad = [c for c in columns if c not in available]
         if bad or not columns:
             raise ValueError(f"VolumeStorage.loader needs Volume columns; {bad or 'none given'} are not: {available}")
-        if gpu_decode and kwargs.get("workers", 0):
-            raise ValueError("gpu_decode=True runs in the main process: use workers=0")
+        gpu_decode = bool(gpu_decode) and not kwargs.get("workers", 0)
         records = _packed_records(dataset, columns)
         record = np.arange(len(records)) if dataset._indices is None else dataset._indices
         chain = dataset._transform if transforms is None else transforms

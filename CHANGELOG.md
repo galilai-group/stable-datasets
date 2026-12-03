@@ -16,6 +16,15 @@
   - zero-copy reads: `LocalSource.map_ranges` memory-maps the store files (cached per process within half the open-file
     cap, kept alive by the batch that uses them) and the native gather reads raw and zstd chunks straight from the
     mapping; volume batches that still need a buffer use a per-thread scratch buffer instead of a fresh allocation
+  - `device="cuda"` is fast by default: CPU workers (or the calling process for `workers=0`) only read each batch's chunk
+    bytes into a pinned, reused staging tensor; the CUDA prefetch stream runs nvcomp zstd (or raw chunks) plus the
+    Triton gather/flip/normalise/`PatchMask3D` kernels with no `pin_memory()` per batch and no stream sync, with no
+    `gpu_decode=True` needed (it now works with `workers>0`); stores without nvcomp (zstd) or with unsupported
+    pipelines fall back to the CPU workers, and `explain()`/`analyze()` name the active GPU stage
+  - nvcomp 5.x and 6.x: zstd frames decode as `BitstreamKind.RAW` through either the list (5.x) or `BatchArray` (6.x)
+    API; a failed GPU decode falls back to CPU zstd with a `PerformanceWarning` naming the exception, never silently
+  - `volume_triton._kernel` is cached per `TRITON_INTERPRET` setting, so switching the variable never returns a stale
+    kernel
   - `profiling/vol3d_bench.py`: dense and masked 3D benchmark against Torch mmap / full / patch-only / zstd baselines
 
 - 3D volumetric patch masking and one unified `PatchMask` (`docs/source/introduction/volume_storage.rst`,

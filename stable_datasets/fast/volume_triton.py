@@ -41,8 +41,14 @@ def triton_usable(device) -> bool:
     return os.environ.get("TRITON_INTERPRET") == "1"
 
 
+def _interpreting() -> bool:
+    return os.environ.get("TRITON_INTERPRET") == "1"
+
+
 @functools.cache
-def _kernel():
+def _kernel(interpret: bool):
+    """The gather kernel. ``triton.jit`` decides at decoration time between a real kernel and the CPU interpreter from
+    ``TRITON_INTERPRET``, so the cache is keyed on it: a kernel built while interpreting must never serve a CUDA launch."""
     import triton
     import triton.language as tl
 
@@ -166,7 +172,7 @@ def gather_triton(
     per = int(np.prod(box_dim))
     grid = (n * k, -(-channels * per // _BLOCK))
     mean, std = norm if norm is not None else (0.0, 1.0)
-    _kernel()[grid](
+    _kernel(_interpreting())[grid](
         arena, packed, out, mean, std, meta.size, org_off, channels, k, *(int(q) for q in box_dim),
         KIND=kind, ITEM=_ITEMS[dtype], NORM=norm is not None, BLOCK=_BLOCK,
     )  # fmt: skip
