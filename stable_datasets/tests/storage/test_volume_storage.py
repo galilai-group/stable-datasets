@@ -20,6 +20,7 @@ pytest.importorskip("zstandard")
 pytest.importorskip("lz4")
 
 import stable_datasets.codecs.volume as volume_codec
+import stable_datasets.codecs.volume_gather as volume_gather
 import stable_datasets.loading.engine as engine
 import stable_datasets.transforms as T
 from stable_datasets import PerformanceWarning
@@ -70,6 +71,40 @@ def build(tmp_path, storage=None, *, n=8, features=FEATURES, rows=None, name="st
 @pytest.fixture(scope="module")
 def ds(tmp_path_factory):
     return build(tmp_path_factory.mktemp("volumes"))
+
+
+@pytest.fixture(params=["native", "python"])
+def decoder(request, monkeypatch):
+    """The fused C decode + crop (default), and the Python decoders it falls back to without a C compiler."""
+    if request.param == "python":
+        monkeypatch.setattr(volume_gather, "native", lambda: None)
+    return request.param
+
+
+def spy_chunk_decodes(monkeypatch, decoder: str) -> list[int]:
+    """Collects the compressed size of every chunk decompressed from here on, whichever decoder runs. The fused one
+    reports how many chunks it read, which must be every chunk the plan fetched."""
+    sizes: list[int] = []
+    if decoder == "python":
+        real = volume_codec._decompressor
+
+        def counting(name):
+            inner = real(name)
+            return lambda data: (sizes.append(len(data)), inner(data))[1]
+
+        monkeypatch.setattr(volume_codec, "_decompressor", counting)
+        return sizes
+    real_gather = volume_gather.gather
+
+    def spy(lib, out, blob, off, length, *args, **kw):
+        count = real_gather(lib, out, blob, off, length, *args, **kw)
+        present = np.asarray(length)[np.asarray(off) >= 0]
+        assert count == len(present), "the kernel read exactly the chunks the plan fetched"
+        sizes.extend(int(x) for x in present)
+        return count
+
+    monkeypatch.setattr(volume_gather, "gather", spy)
+    return sizes
 
 
 def origin_of(patch: np.ndarray, record: int) -> tuple[int, ...]:
@@ -268,8 +303,8 @@ def test_nvcomp_missing_falls_back_to_the_cpu_with_one_warning(monkeypatch):
 # -- selective reads --------------------------------------------------------------------------------------------------
 
 
-def test_a_crop_reads_and_decompresses_only_the_chunks_it_touches(ds, monkeypatch):
-    reads, decompressed = [], []
+def test_a_crop_reads_and_decompresses_only_the_chunks_it_touches(ds, monkeypatch, decoder):
+    reads = []
     real = VolumeChunks.unit_ranges
 
     def spy(meta, ragged, ragged_off, record, units):
@@ -278,13 +313,7 @@ def test_a_crop_reads_and_decompresses_only_the_chunks_it_touches(ds, monkeypatc
         return start, length
 
     monkeypatch.setattr(VolumeChunks, "unit_ranges", staticmethod(spy))
-    real_decompressor = volume_codec._decompressor
-
-    def counting(name):
-        inner = real_decompressor(name)
-        return lambda data: (decompressed.append(len(data)), inner(data))[1]
-
-    monkeypatch.setattr(volume_codec, "_decompressor", counting)
+    decompressed = spy_chunk_decodes(monkeypatch, decoder)
 
     crop = (8, 8, 8)
     batch = next(iter(loader(ds, T.Compose(T.RandomCrop(crop, source=["image", "mask"])), batch_size=4, seed=3)))
@@ -381,10 +410,11 @@ def pipeline():
     )
 
 
-def test_fast_path_is_chosen_and_equals_the_reference(ds, monkeypatch):
+def test_fast_path_is_chosen_and_equals_the_reference(ds, monkeypatch, decoder):
     used = []
-    real = engine.execute_regions
-    monkeypatch.setattr(engine, "execute_regions", lambda *a, **k: (used.append(1), real(*a, **k))[1])
+    name = "fused_batch" if decoder == "native" else "execute_regions"
+    real = getattr(engine, name)
+    monkeypatch.setattr(engine, name, lambda *a, **k: (used.append(1), real(*a, **k))[1])
     fast = list(loader(ds, pipeline(), seed=11, shuffle=True))
     assert used, "the codec plan ran vol3d.chunk_crop_norm"
     ref = list(loader(ds, pipeline(), seed=11, shuffle=True, reference=True))

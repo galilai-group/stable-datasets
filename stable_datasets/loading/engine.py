@@ -30,7 +30,7 @@ from ..fallbacks import active_fallbacks, warn_once
 from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
-from ..fast.volume import execute_regions
+from ..fast.volume import execute_regions, fused_batch
 from ..sources.stats import CacheStats, SourceStats
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
@@ -532,6 +532,12 @@ def decode_batch_bytes(
     use_views = fused_views and not reference
     if view_plan is None and use_views and planner.chain is not None:
         view_fast, _, view_plan = _select_site2_view(planner.chain, view_dev, reference, modality=mod)
+
+    if mod == "vol3d" and use_views and device == "cpu" and eff_backend == "torch":
+        fast_res = fused_batch(plan, planner, buf, piece_start, view_plan, plan.params)
+        if fast_res is not None:
+            wrapped = _wrap_codec_fast_output(fast_res, plan, b, key)
+            return _finalize_batch_backend(wrapped, backend="torch", layout=eff_layout, modality=mod, transform=planner.chain)
 
     canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
         plan, planner, buf, piece_start, decode_fast=sel, device=device, prepared=prepared
@@ -2445,6 +2451,26 @@ class PlanLoader:
                     u1 = int(rec.ragged_off[r_idx + 1])
                     total_units += u1 - u0
                     full_record_bytes += int(h_sz) + int(rec.ragged[u0:u1].sum())
+
+                fused = None
+                if (
+                    not self.reference
+                    and self.fused_views
+                    and self.exec_device == "cpu"
+                    and self.array_backend == "torch"
+                    and _infer_loader_modality(planner, None, planner.chain) == "vol3d"
+                ):
+                    fused = fused_batch(plan, planner, buf, piece_start, self._view_plan, plan.params)
+                if fused is not None:
+                    t3 = t4 = time.perf_counter()
+                    _wrap_codec_fast_output(fused, plan, b, self.key)
+                    t5 = time.perf_counter()
+                    total_samples += len(plan)
+                    plan_s += t1 - t0
+                    io_s += t2 - t1
+                    decode_s += t3 - t2
+                    collate_s += t5 - t4
+                    continue
 
                 canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
                     plan, planner, buf, piece_start, decode_fast=self.decode_fast, device=self.exec_device

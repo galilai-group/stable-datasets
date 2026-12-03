@@ -23,7 +23,7 @@ from stable_datasets.loading import EpochSampler
 from stable_datasets.schema import Features, Volume
 from stable_datasets.storage import VolumeStorage
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401  (a pytest fixture)
-from stable_datasets.tests.storage.test_volume_storage import build
+from stable_datasets.tests.storage.test_volume_storage import build, decoder, spy_chunk_decodes  # noqa: F401
 from stable_datasets.transforms import compile_pipeline
 from stable_datasets.transforms.signatures import match_ops_signature
 
@@ -135,14 +135,8 @@ def test_mae_random_masking_is_exact_and_matches_the_dense_crop(aligned):
         assert idx.tolist() == sorted(set(idx.tolist()))
 
 
-def test_aligned_random_masking_decodes_exactly_the_chunks_of_the_kept_patches(aligned, monkeypatch):
-    decompressed = []
-    real = volume_codec._decompressor
-    monkeypatch.setattr(
-        volume_codec,
-        "_decompressor",
-        lambda name: lambda d, inner=real(name): (decompressed.append(len(d)), inner(d))[1],
-    )
+def test_aligned_random_masking_decodes_exactly_the_chunks_of_the_kept_patches(aligned, monkeypatch, decoder):
+    decompressed = spy_chunk_decodes(monkeypatch, decoder)
     got = analyze(aligned, centre_pipeline(keep_ratio=0.25), seed=3)
     assert got.decoded_units == 4 * 16, "one 8-voxel chunk per kept 8-voxel patch, nothing else"
     assert len(decompressed) == got.decoded_units
