@@ -150,9 +150,10 @@ def main():
         store = Mp4Store(ds._backend.store_path)
         rng = np.random.default_rng(0)
         print(f"{args.videos} videos, batch {args.batch} x {args.frames} frames (stride {args.stride}), {args.out}px")
-        print(
-            f"PyAV CPU   {rate(lambda: pyav_clips(store, rng, args.batch, args.frames, args.stride, args.out), args.batch, args.seconds):8.1f} clips/s"
+        pyav_rate = rate(
+            lambda: pyav_clips(store, rng, args.batch, args.frames, args.stride, args.out), args.batch, args.seconds
         )
+        print(f"PyAV CPU   {pyav_rate:8.1f} clips/s")
         print(f"SDS CPU    {rate(per_batch(loader('cpu', 0)), args.batch, args.seconds):8.1f} clips/s (in process)")
 
         ld = loader("cpu", 0)
