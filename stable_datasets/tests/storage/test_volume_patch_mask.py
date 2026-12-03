@@ -14,7 +14,6 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("zstandard")
 pytest.importorskip("lz4")
 
-import stable_datasets.codecs.volume as volume_codec
 import stable_datasets.transforms as T
 from stable_datasets.codecs import VolumeChunks
 from stable_datasets.fast import registry, select_view_fast
@@ -135,7 +134,7 @@ def test_mae_random_masking_is_exact_and_matches_the_dense_crop(aligned):
         assert idx.tolist() == sorted(set(idx.tolist()))
 
 
-def test_aligned_random_masking_decodes_exactly_the_chunks_of_the_kept_patches(aligned, monkeypatch, decoder):
+def test_aligned_random_masking_decodes_exactly_the_chunks_of_the_kept_patches(aligned, monkeypatch, decoder):  # noqa: F811
     decompressed = spy_chunk_decodes(monkeypatch, decoder)
     got = analyze(aligned, centre_pipeline(keep_ratio=0.25), seed=3)
     assert got.decoded_units == 4 * 16, "one 8-voxel chunk per kept 8-voxel patch, nothing else"

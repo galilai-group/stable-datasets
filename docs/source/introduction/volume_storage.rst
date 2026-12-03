@@ -50,11 +50,28 @@ covers, only their bytes are read and only those chunks are decompressed, whatev
 at the same place (the planner treats a volume and its mask as one chunk grid), and ``Normalize(source="image")``
 touches only the image.
 
+On CPU a ``VolumeStorage`` batch is built by one native pass per sample (``codecs/csrc/volume_gather.c``, compiled on
+first use like the other helpers and shipped prebuilt in wheels): each touched chunk is decompressed once into a per-thread
+arena (libzstd) and the crop, the flips, the dtype cast, a scalar ``Normalize`` and, with a ``PatchMask3D``, the kept-cubelet
+gather are written straight into the output tensor, which a ``DataLoader`` worker allocates in shared memory. Nothing is
+materialised in between, and the result equals ``reference=True`` (exactly for copies and 1- and 2-byte dtypes, within 1e-5
+for float32). Without a C compiler the torch kernels below run instead, with a one-time ``PerformanceWarning``.
+
 ``vol3d.chunk_crop_norm`` is the ``FAST`` view path of 3D flips, one 3D ``RandomCrop`` and ``Normalize``:
 it gathers the crop out of the decoded chunks and normalizes in one fused kernel (torch on CPU or CUDA,
-``torch.compile`` when requested), equal to ``reference=True`` within 1e-5. ``gpu_decode=True`` decompresses chunks
-on the GPU when NVIDIA ``nvcomp`` is installed (``workers=0``), and falls back to the CPU decompressors with a
-warning when it is not.
+``torch.compile`` when requested), equal to ``reference=True`` within 1e-5. On CUDA tensors the crop indices are built
+on the device from one packed, pinned upload (no host index tensors, no synchronisation).
+
+``device="cuda"`` loaders keep the decode in the CPU workers, which send finished batches (for a masked pipeline only the
+kept cubelets) to the stream: the host-to-device copy moves exactly the tokens the model consumes. ``gpu_decode=True``
+(``workers=0``) moves the whole batch to the GPU instead: the batch's compressed bytes cross once, ``nvcomp`` decompresses
+every chunk of an array in one call, and one Triton launch per array (``fast/volume_triton.py``) gathers all samples' crops
+or cubelets, with ``Normalize`` fused, into device tensors, with no per-chunk host round trip. It falls back to the CPU
+decompressors with a warning when ``nvcomp`` or Triton is missing.
+
+Choosing ``chunk``: an unaligned random crop touches ``ceil(crop / chunk) + 1`` chunks per axis, so a 96-voxel crop reads
+``7^3`` chunks of 16 voxels (1.6x its own bytes) but ``5^3`` chunks of 32 voxels (4.5x). Small chunks (16) are
+fastest for random crops; larger chunks compress better and suit aligned or whole-volume reads.
 
 Masked volume pretraining
 -------------------------

@@ -250,6 +250,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     layout=self.layout,
                     fused_views=self.fused_views,
                     plan=plan,
+                    gpu_output=self.stage == "ready",
                 )
                 if self.stage == "ready":
                     staged = StagedBatch("ready", index=b, batch=torch_default_convert(batch))

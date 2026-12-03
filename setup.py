@@ -65,6 +65,10 @@ class PlatformWheel(bdist_wheel):
 setup(
     ext_modules=[]
     if os.name == "nt"
-    else [helper("sources", "pread_many"), helper("codecs", "jpeg_restart", jpeg=True)],
+    else [
+        helper("sources", "pread_many"),
+        helper("codecs", "jpeg_restart", jpeg=True),
+        helper("codecs", "volume_gather"),
+    ],
     cmdclass={"build_ext": BuildHelpers, "bdist_wheel": PlatformWheel},
 )

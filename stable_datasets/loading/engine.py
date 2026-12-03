@@ -30,7 +30,7 @@ from ..fallbacks import active_fallbacks, warn_once
 from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
 from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
-from ..fast.volume import execute_regions, fused_batch
+from ..fast.volume import execute_regions, fused_batch, fused_batch_gpu
 from ..sources.stats import CacheStats, SourceStats
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
@@ -515,6 +515,7 @@ def decode_batch_bytes(
     prepared: Any = None,
     views: Any = None,
     fused_views: bool = True,
+    gpu_output: bool = False,
 ) -> dict:
     """Decode a fetched batch (Site-1), run its views / chain (Site-2), and collate it.
 
@@ -534,10 +535,16 @@ def decode_batch_bytes(
         view_fast, _, view_plan = _select_site2_view(planner.chain, view_dev, reference, modality=mod)
 
     if mod == "vol3d" and use_views and device == "cpu" and eff_backend == "torch":
-        fast_res = fused_batch(plan, planner, buf, piece_start, view_plan, plan.params)
+        fast_res = None
+        if gpu_output and getattr(planner.codec, "gpu", False) and _in_main_process():
+            fast_res = fused_batch_gpu(plan, planner, buf, piece_start, view_plan, plan.params, "cuda")
+        if fast_res is None:
+            fast_res = fused_batch(plan, planner, buf, piece_start, view_plan, plan.params)
         if fast_res is not None:
             wrapped = _wrap_codec_fast_output(fast_res, plan, b, key)
-            return _finalize_batch_backend(wrapped, backend="torch", layout=eff_layout, modality=mod, transform=planner.chain)
+            return _finalize_batch_backend(
+                wrapped, backend="torch", layout=eff_layout, modality=mod, transform=planner.chain
+            )
 
     canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
         plan, planner, buf, piece_start, decode_fast=sel, device=device, prepared=prepared
@@ -601,6 +608,7 @@ def build_batch(
     fused_views: bool = True,
     cursor: int = 0,
     plan: Plan | None = None,
+    gpu_output: bool = False,
 ) -> dict:
     """Build batch ``b`` from a codec ``Planner`` and ``ByteSource``."""
     plan, buf, piece_start = fetch_batch_bytes(
@@ -631,7 +639,14 @@ def build_batch(
         backend=backend,
         layout=layout,
         fused_views=fused_views,
+        gpu_output=gpu_output,
     )
+
+
+def _in_main_process() -> bool:
+    import torch
+
+    return torch.utils.data.get_worker_info() is None
 
 
 def _shapes_for_samples(transform: Any, samples: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:

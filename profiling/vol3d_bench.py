@@ -53,7 +53,7 @@ def config_name(dtype: str, compression: str, chunk: int) -> str:
 
 
 def build(args) -> None:
-    from stable_datasets.schema import DatasetInfo, Features, Volume
+    from stable_datasets.schema import Features, Volume
     from stable_datasets.storage import VolumeStorage
 
     root = Path(args.root)
@@ -88,13 +88,15 @@ def build(args) -> None:
 
 
 def open_dataset(root: Path, dtype: str, compression: str, chunk: int):
-    from stable_datasets.schema import DatasetInfo, Features, Volume
-    from stable_datasets.storage import VolumeStorage
     from stable_datasets.cache import open_cache
     from stable_datasets.dataset import StableDataset
+    from stable_datasets.schema import DatasetInfo, Features, Volume
+    from stable_datasets.storage import VolumeStorage
 
     cache = root / "sds" / config_name(dtype, compression, chunk) / "store"
-    features = VolumeStorage(chunk=chunk, compression=compression, dtype=dtype).apply(Features({"image": Volume(dtype)}))
+    features = VolumeStorage(chunk=chunk, compression=compression, dtype=dtype).apply(
+        Features({"image": Volume(dtype)})
+    )
     opened = open_cache(str(cache), features)
     return StableDataset(
         features=features,
@@ -151,7 +153,9 @@ class TorchVolumes:
             )
             x = np.frombuffer(raw, dtype).reshape(SHAPE)
         elif self.mode == "mmap-patches":
-            return torch.from_numpy(self._patches(np.load(path, mmap_mode="r"), start, flips, grid, kept)), torch.from_numpy(kept)
+            return torch.from_numpy(
+                self._patches(np.load(path, mmap_mode="r"), start, flips, grid, kept)
+            ), torch.from_numpy(kept)
         else:
             x = np.load(path, mmap_mode="r" if self.mode == "mmap" else None)
         sl = tuple(slice(int(s), int(s) + c) for s, c in zip(start, CROP))
@@ -221,7 +225,6 @@ def drain(loader, n_volumes: int, batch_size: int, warmup: int, measure_batches:
 
 
 def run_torch(root, dtype, mode, workload, workers, batch_size, volumes, measure_batches, warmup):
-    import torch
     from torch.utils.data import DataLoader
 
     ds = TorchVolumes(root, dtype, volumes, mode, workload)
@@ -321,7 +324,8 @@ def main(argv=None):
                         ms = r["ms_per_volume"]
                         print(
                             f"{workload:6s} {dtype:8s} {comp:5s} c{chunk:<3d} units {r['decoded_units']}/{r['total_units']} "
-                            f"byte_ratio {r['byte_ratio']:.3f} | ms/vol " + " ".join(f"{k} {v:.1f}" for k, v in ms.items()),
+                            f"byte_ratio {r['byte_ratio']:.3f} | ms/vol "
+                            + " ".join(f"{k} {v:.1f}" for k, v in ms.items()),
                             flush=True,
                         )
     else:
@@ -332,7 +336,15 @@ def main(argv=None):
                         for comp in args.compressions:
                             for chunk in args.chunks:
                                 r = run_sds(
-                                    root, dtype, comp, chunk, workload, W, args.batch_size, args.batches, args.warmup,
+                                    root,
+                                    dtype,
+                                    comp,
+                                    chunk,
+                                    workload,
+                                    W,
+                                    args.batch_size,
+                                    args.batches,
+                                    args.warmup,
                                     args.device,
                                 )
                                 r.update(who=f"SDS {comp} c{chunk}", workload=workload, workers=W, dtype=dtype)
@@ -341,7 +353,9 @@ def main(argv=None):
                     for mode in args.baselines:
                         if mode == "mmap-patches" and workload != "masked":
                             continue
-                        r = run_torch(root, dtype, mode, workload, W, args.batch_size, args.volumes, args.batches, args.warmup)
+                        r = run_torch(
+                            root, dtype, mode, workload, W, args.batch_size, args.volumes, args.batches, args.warmup
+                        )
                         r.update(who=f"Torch {mode}", workload=workload, workers=W, dtype=dtype)
                         results.append(r)
                         print(fmt(r), flush=True)

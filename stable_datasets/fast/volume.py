@@ -22,6 +22,7 @@ where each starts (``origins``) and how large it is (``lengths``) so only the to
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -147,6 +148,30 @@ def _cubelet_gather(x, lin, valid, lead_shape):
     return out.reshape(b, *lead_shape, lin.shape[1])
 
 
+def _sparse_index_device(dev, spatial, starts, extent, org, ln, pre_s, post_s, patch, grid, patch_idx, size, s_keep):
+    """Flat source indices and validity ``(n, S * P)`` of every kept cubelet voxel, built on the device from the small
+    per-sample tables (one packed upload): the host never forms the ``(n, S, P)`` index."""
+    import torch
+
+    n = len(starts)
+    st, ex, og, lg, pr, po, pidx = _upload(dev, starts, extent, org, ln, pre_s, post_s, patch_idx)
+    lin, valid = None, None
+    for a in range(3):
+        coord = (pidx // int(np.prod(grid[a + 1 :]))) % int(grid[a])
+        j = (coord[:, :, None] * int(patch[a]) + torch.arange(int(patch[a]), device=dev)).reshape(n, s_keep, -1)
+        shape = [n, s_keep, 1, 1, 1]
+        shape[2 + a] = int(patch[a])
+        ra, oka = _axis_index_t(
+            j.reshape(shape), st[:, a], pr[:, a] != 0, po[:, a] != 0, size[a], ex[:, a], og[:, a], lg[:, a]
+        )
+        ra = ra.clamp_max(int(spatial[a]) - 1)
+        lin = ra if lin is None else lin * int(spatial[a]) + ra
+        valid = oka if valid is None else valid & oka
+    return lin.expand(n, s_keep, *(int(q) for q in patch)).reshape(n, -1), valid.expand(
+        n, s_keep, *(int(q) for q in patch)
+    ).reshape(n, -1)
+
+
 def sparse_patches(
     batch: Mapping[str, Any],
     ops: tuple[Any, ...],
@@ -207,27 +232,32 @@ def sparse_patches(
         org = np.zeros((n, 3), np.int64) if origins is None else np.asarray(origins, np.int64)
         ln = np.broadcast_to(spatial, (n, 3)) if lengths is None else np.asarray(lengths, np.int64)
         pre_s, post_s = pre.get(src, np.zeros((n, 3), bool)), post.get(src, np.zeros((n, 3), bool))
-        r, ok = [], []
-        for a in range(3):
-            shape = [n, s_keep, 1, 1, 1]
-            shape[2 + a] = int(patch[a])
-            ra, oka = _axis_index_at(
-                per_axis[a].reshape(shape),
-                starts[:, a],
-                pre_s[:, a],
-                post_s[:, a],
-                size[a],
-                extent[:, a],
-                org[:, a],
-                ln[:, a],
-            )
-            r.append(np.minimum(ra, spatial[a] - 1))
-            ok.append(oka)
-        lin = (r[0] * spatial[1] + r[1]) * spatial[2] + r[2]
-        valid = ok[0] & ok[1] & ok[2]
         dev = x.device
-        valid_t = None if valid.all() else torch.from_numpy(valid.reshape(n, -1)).to(dev)
-        lin_t = torch.from_numpy(np.ascontiguousarray(lin.reshape(n, -1))).to(dev)
+        if _device_index(dev):
+            lin_t, valid_t = _sparse_index_device(
+                dev, spatial, starts, extent, org, ln, pre_s, post_s, patch, grid, patch_idx, size, s_keep
+            )
+        else:
+            r, ok = [], []
+            for a in range(3):
+                shape = [n, s_keep, 1, 1, 1]
+                shape[2 + a] = int(patch[a])
+                ra, oka = _axis_index_at(
+                    per_axis[a].reshape(shape),
+                    starts[:, a],
+                    pre_s[:, a],
+                    post_s[:, a],
+                    size[a],
+                    extent[:, a],
+                    org[:, a],
+                    ln[:, a],
+                )
+                r.append(np.minimum(ra, spatial[a] - 1))
+                ok.append(oka)
+            lin = (r[0] * spatial[1] + r[1]) * spatial[2] + r[2]
+            valid = ok[0] & ok[1] & ok[2]
+            valid_t = None if valid.all() else torch.from_numpy(valid.reshape(n, -1)).to(dev)
+            lin_t = torch.from_numpy(np.ascontiguousarray(lin.reshape(n, -1))).to(dev)
         got = _cubelet_gather(x, lin_t, valid_t, (x.shape[1],))  # (B, C, S * P)
         got = got.reshape(n, x.shape[1], s_keep * int(patch[0]), int(patch[1]), int(patch[2]))
         out = set_path(out, tgt, got)
@@ -259,6 +289,42 @@ def _feeds(ops: Sequence[Any], p_list: Sequence[Any], key: str, sparse_keys: set
     return bool(tracked & sparse_keys)
 
 
+def _device_index(dev) -> bool:
+    """Whether the crop indices are built on ``dev`` (a CUDA device) instead of on the host."""
+    return dev.type == "cuda"
+
+
+def _upload(dev, *arrays):
+    """The int64 ``arrays`` on ``dev`` through one pinned, non-blocking copy (views of one tensor), so a CUDA kernel
+    launch needs no pageable copy and no synchronisation."""
+    import torch
+
+    flat = torch.from_numpy(np.concatenate([np.asarray(a, np.int64).ravel() for a in arrays]))
+    if dev.type == "cuda":
+        flat = flat.pin_memory()
+    flat = flat.to(dev, non_blocking=True)
+    out, at = [], 0
+    for a in arrays:
+        k = int(np.asarray(a).size)
+        out.append(flat[at : at + k].view(*np.asarray(a).shape))
+        at += k
+    return out
+
+
+def _axis_index_t(j, starts, pre, post, size: int, extent, origin, length):
+    """:func:`_axis_index_at` on device tensors (no host round trip)."""
+    import torch
+
+    def per_sample(v):
+        return v.reshape(-1, *([1] * (j.ndim - 1)))
+
+    j = torch.where(per_sample(post), size - 1 - j, j)
+    c = per_sample(starts) + j
+    c = torch.where(per_sample(pre), per_sample(extent) - 1 - c, c)
+    r = c - per_sample(origin)
+    return r.clamp_min(0), (r >= 0) & (r < per_sample(length))
+
+
 def _dense_crop(x, src, size, starts, extent, pre, post, origins, lengths, compile):
     import torch
 
@@ -267,6 +333,21 @@ def _dense_crop(x, src, size, starts, extent, pre, post, origins, lengths, compi
     org = np.zeros((n, 3), np.int64) if origins is None else np.asarray(origins, np.int64)
     ln = np.broadcast_to(spatial, (n, 3)) if lengths is None else np.asarray(lengths, np.int64)
     pre_s, post_s = pre.get(src, np.zeros((n, 3), bool)), post.get(src, np.zeros((n, 3), bool))
+    dev = x.device
+    if _device_index(dev):
+        st, ex, og, lg, pr, po = _upload(dev, starts, extent, org, ln, pre_s, post_s)
+        idx, ok = zip(
+            *(
+                _axis_index_t(
+                    torch.arange(size[a], device=dev).expand(n, size[a]),
+                    st[:, a], pr[:, a] != 0, po[:, a] != 0, size[a], ex[:, a], og[:, a], lg[:, a],
+                )
+                for a in range(3)
+            )
+        )  # fmt: skip
+        valid_t = ok[0][:, :, None, None] & ok[1][:, None, :, None] & ok[2][:, None, None, :]
+        fn = maybe_compile(_crop_kernel, ("vol3d.crop", dev.type, x.ndim, False), use_compile=compile)
+        return fn(x, *idx, valid_t)
     idx, ok = zip(
         *(
             _axis_index(starts[:, a], pre_s[:, a], post_s[:, a], size[a], extent[:, a], org[:, a], ln[:, a])
@@ -274,7 +355,6 @@ def _dense_crop(x, src, size, starts, extent, pre, post, origins, lengths, compi
         )
     )
     valid = ok[0][:, :, None, None] & ok[1][:, None, :, None] & ok[2][:, None, None, :]
-    dev = x.device
     valid_t = None if valid.all() else torch.from_numpy(valid).to(dev)
     fn = maybe_compile(_crop_kernel, ("vol3d.crop", dev.type, x.ndim, valid_t is None), use_compile=compile)
     return fn(x, *(torch.from_numpy(i).to(dev) for i in idx), valid_t)
@@ -378,6 +458,169 @@ def _norm_lut(op, dtype_name: str) -> tuple[np.ndarray, str]:
 _LUTS: dict = {}
 
 
+class _Fused:
+    """What both fused executors (the native CPU pass and the GPU gather) share: the validated pipeline, the crop's
+    geometry, the kept cubelets and, per source array, the stream it fills."""
+
+    def __init__(self, plan, planner, view_plan, params, *, dtypes):
+        self.ok = False
+        if view_plan is None or view_plan.kind != "single" or not view_plan.matched_all or len(plan) == 0:
+            return
+        bp = view_plan.branches[0]
+        sparse = bp.signature == ("vol3d.sparse_patches",)
+        if bp.codec != "vol3d" or not (sparse or bp.signature == ("vol3d.chunk_crop_norm",)):
+            return
+        if getattr(planner.codec, "name", None) != "volume-chunks":
+            return
+        self.bp, self.sparse = bp, sparse
+        n_trailing = len(bp.trailing_indices)
+        self.n_native = len(bp.ops) - n_trailing
+        self.ops = bp.ops[: self.n_native]
+        self.all_params = [params] if bp.is_single_op else list(params)
+        self.p_list = self.all_params[: self.n_native]
+        ops, p_list = self.ops, self.p_list
+        self.crop_idx = crop_idx = next(
+            i for i, op in enumerate(ops) if isinstance(op, (RandomCrop, CenterCrop)) and op.ndim == 3
+        )
+        crop_op, crop_p = ops[crop_idx], p_list[crop_idx]
+        self.crop_op = crop_op
+        self.n = n = len(plan)
+        self.size = size = tuple(int(s) for s in crop_op._size(3))
+        self.starts = np.asarray(crop_p["start"], np.int64)
+        self.extent = np.asarray(crop_p["_in"], np.int64)
+        if (self.starts < 0).any() or (self.starts + np.asarray(size) > self.extent).any():
+            return  # a crop that runs past its box is padded (or refused) by the reference chain
+        self.pre, self.post = _flip_parity(ops, p_list, crop_idx, n)
+        self.base_lo = np.asarray(plan.base, np.int64)[:, :3]
+        self.pm_idx = len(ops) - 1 if sparse else None
+        self.s_keep, self.patch, self.cube, self.patch_idx, self.pm_op = 0, None, None, None, None
+        sparse_keys: set[str] = set()
+        if sparse:
+            self.pm_op, pm_p = ops[self.pm_idx], p_list[self.pm_idx]
+            self.patch = patch = np.asarray(self.pm_op._patch_shape(), np.int64)
+            if any(sz % q for sz, q in zip(size, patch)):
+                raise ValueError(f"crop {size} must be divisible by patch_size {tuple(patch.tolist())}")
+            grid = np.asarray(size, np.int64) // patch
+            self.patch_idx = np.asarray(pm_p["patch_idx"], np.int64)
+            self.s_keep = self.patch_idx.shape[1]
+            self.cube = np.stack(
+                [(self.patch_idx // int(np.prod(grid[a + 1 :]))) % int(grid[a]) * int(patch[a]) for a in range(3)],
+                axis=-1,
+            )  # (n, S, 3): each kept cubelet's first voxel in the crop
+            sparse_keys = set(self.pm_op.sources)
+
+        self.codec = codec = planner.codec
+        self.rows = [planner.records.row(int(r)) for r in plan.record]
+        specs = self.rows[0]["arrays"]
+        self.streams = []
+        for src, tgt in zip(crop_op.sources, crop_op.targets):
+            if src not in codec.arrays:
+                return
+            a = codec.arrays.index(src)
+            spec = specs[a]
+            dtype_name = np.dtype(spec["dtype"]).name
+            if dtype_name not in dtypes or any(
+                r["arrays"][a]["compression"] != spec["compression"] for r in self.rows
+            ):
+                return
+            self.streams.append(
+                _Stream(
+                    src=src,
+                    tgt=tgt,
+                    array=a,
+                    channels=int(spec["channels"]) if "channels" in spec else 1,
+                    dtype=dtype_name,
+                    item=np.dtype(spec["dtype"]).itemsize,
+                    compression=spec["compression"],
+                    as_tokens=sparse
+                    and (src in sparse_keys or _feeds(ops[crop_idx + 1 : self.pm_idx], p_list, tgt, sparse_keys)),
+                    norm=_fused_norm(ops, p_list, crop_idx, len(ops), tgt),
+                )
+            )
+        self.ok = True
+
+    def shape_out(self, st) -> tuple[int, ...]:
+        if st.as_tokens:
+            return (self.n, st.channels, self.s_keep * int(self.patch[0]), int(self.patch[1]), int(self.patch[2]))
+        return (self.n, st.channels, *self.size)
+
+    def geometry(self, st) -> tuple[np.ndarray, np.ndarray]:
+        """``(A, S)`` ``(n, 3)``: output coordinate ``j`` reads source voxel ``A + S * j`` (flips and offset folded)."""
+        n = self.n
+        pre = self.pre.get(st.src, np.zeros((n, 3), bool))
+        post = self.post.get(st.src, np.zeros((n, 3), bool))
+        sp = np.where(post, -1, 1)
+        a1 = self.starts + np.where(post, np.asarray(self.size) - 1, 0)
+        return np.where(pre, self.extent - 1 - a1, a1) + self.base_lo, np.where(pre, -sp, sp)
+
+    def boxes(self, st):
+        """``(box dims, per-sample box origins (n, K, 3))``."""
+        if st.as_tokens:
+            return tuple(int(q) for q in self.patch), self.cube
+        return self.size, np.zeros((self.n, 1, 3), np.int64)
+
+    def cells(self, plan, piece_start, i: int, a: int):
+        """Sample ``i``'s array ``a`` chunk table: ``(grid cells, start of each in the fetched bytes (-1: absent), size)``."""
+        row = self.rows[i]
+        vshape = tuple(int(v) for v in row["shape"])
+        chunk = tuple(int(v) for v in row["chunk"])
+        cells = int(np.prod(-(-np.asarray(vshape) // np.asarray(chunk))))
+        lo, hi = int(plan.units.offsets[i]), int(plan.units.offsets[i + 1])
+        ids = plan.units.ids[lo:hi]
+        mine = (ids >= a * cells) & (ids < (a + 1) * cells)
+        cell = ids[mine] - a * cells
+        piece = self.n + lo + np.flatnonzero(mine)  # unit pieces follow the n header pieces
+        off = np.full(cells, -1, np.int64)
+        length = np.zeros(cells, np.int64)
+        off[cell] = piece_start[piece]
+        length[cell] = plan.size[piece]
+        return vshape, chunk, off, length
+
+    def finish(self, out: dict, fused: set[tuple[int, str]]) -> dict:
+        """Everything after the gather: the ops it did not fold in, the patchify tail and the trailing whole-batch ops."""
+        n = self.n
+        for idx, (op, p) in enumerate(zip(self.ops, self.p_list)):
+            if idx <= self.crop_idx or isinstance(op, Flip) or idx == self.pm_idx:
+                continue
+            for src, tgt in zip(op.sources, op.targets):
+                if (idx, src) in fused:
+                    continue
+                out = set_path(out, tgt, apply_staged(op, get_path(out, src), p, key=src))
+        if self.sparse:
+            from ..transforms.ops import device_param
+
+            pm_op, patch = self.pm_op, self.patch
+            ref = None
+            for src, tgt in zip(pm_op.sources, pm_op.targets):
+                v = get_path(out, src)
+                tok = v.reshape(n, v.shape[1], self.s_keep, *(int(q) for q in patch)).movedim(1, 2)
+                tok = tok.reshape(n, self.s_keep, -1) if pm_op.flatten else tok.contiguous()
+                out = set_path(out, tgt, tok)
+                ref = v if ref is None else ref
+            if pm_op.mask_target is not None:
+                out = set_path(out, pm_op.mask_target, device_param("patch_idx", self.patch_idx, device=ref.device))
+        if len(self.bp.ops) > self.n_native:
+            from .trailing import run_trailing_whole_batch
+
+            out = run_trailing_whole_batch(
+                out, self.bp.ops[self.n_native :], self.all_params[self.n_native :], reference=False
+            )
+        return out
+
+
+@dataclass
+class _Stream:
+    src: str
+    tgt: str
+    array: int
+    channels: int
+    dtype: str
+    item: int
+    compression: str
+    as_tokens: bool
+    norm: tuple[int, Any] | None
+
+
 def fused_batch(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_plan, params) -> dict | None:
     """A whole batch from its fetched bytes in one native pass per sample: chunks are decompressed once, and the crop,
     flips, cast, scalar ``Normalize`` and (for ``vol3d.sparse_patches``) the kept-cubelet gather are written straight into
@@ -387,156 +630,135 @@ def fused_batch(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_pl
 
     from ..codecs.volume_gather import MODE_COPY, MODE_F32_NORM, MODE_LUT, GatherSpec, gather, native, zstd_native
     from .registry import select_fast
-    from .trailing import run_trailing_whole_batch
 
-    if view_plan is None or view_plan.kind != "single" or not view_plan.matched_all or len(plan) == 0:
-        return None
-    bp = view_plan.branches[0]
-    sparse = bp.signature == ("vol3d.sparse_patches",)
-    if bp.codec != "vol3d" or not (sparse or bp.signature == ("vol3d.chunk_crop_norm",)):
-        return None
     lib = native()
-    if lib is None or getattr(planner.codec, "name", None) != "volume-chunks" or planner.codec.gpu:
+    if lib is None or getattr(planner.codec, "gpu", False):
         return None
-    sel = select_fast("view", "vol3d", bp.signature, "cpu")
-    if sel.entry is None:
+    ctx = _Fused(plan, planner, view_plan, params, dtypes=_TORCH_DTYPES)
+    if not ctx.ok or select_fast("view", "vol3d", ctx.bp.signature, "cpu").entry is None:
         return None
 
-    n_trailing = len(bp.trailing_indices)
-    n_native = len(bp.ops) - n_trailing
-    ops = bp.ops[:n_native]
-    all_params = [params] if bp.is_single_op else list(params)
-    p_list = all_params[:n_native]
-    crop_idx = next(i for i, op in enumerate(ops) if isinstance(op, (RandomCrop, CenterCrop)) and op.ndim == 3)
-    crop_op, crop_p = ops[crop_idx], p_list[crop_idx]
-    n = len(plan)
-    size = tuple(int(s) for s in crop_op._size(3))
-    starts = np.asarray(crop_p["start"], np.int64)
-    extent = np.asarray(crop_p["_in"], np.int64)
-    if (starts < 0).any() or (starts + np.asarray(size) > extent).any():
-        return None  # a crop that runs past its box is padded (or refused) by the reference chain
-    pre, post = _flip_parity(ops, p_list, crop_idx, n)
-    base_lo = np.asarray(plan.base, np.int64)[:, :3]
-
-    pm_idx = len(ops) - 1 if sparse else None
-    if sparse:
-        pm_op, pm_p = ops[pm_idx], p_list[pm_idx]
-        patch = np.asarray(pm_op._patch_shape(), np.int64)
-        if any(sz % q for sz, q in zip(size, patch)):
-            raise ValueError(f"crop {size} must be divisible by patch_size {tuple(patch.tolist())}")
-        grid = np.asarray(size, np.int64) // patch
-        patch_idx = np.asarray(pm_p["patch_idx"], np.int64)
-        s_keep = patch_idx.shape[1]
-        cube = np.stack(
-            [(patch_idx // int(np.prod(grid[a + 1 :]))) % int(grid[a]) * int(patch[a]) for a in range(3)], axis=-1
-        )  # (n, S, 3): each kept cubelet's first voxel in the crop
-        sparse_keys = set(pm_op.sources)
-
-    codec = planner.codec
-    rec = planner.records
-    rows = [rec.row(int(r)) for r in plan.record]
-    specs = rows[0]["arrays"]
-    k_head = n  # unit pieces follow the n header pieces
-    unit_off = plan.units.offsets
+    n = ctx.n
     out: dict[str, Any] = {}
     fused: set[tuple[int, str]] = set()
-    streams = []
-    for src, tgt in zip(crop_op.sources, crop_op.targets):
-        if src not in codec.arrays:
-            return None
-        a = codec.arrays.index(src)
-        spec = specs[a]
-        dtype_name = np.dtype(spec["dtype"]).name
-        if dtype_name not in _TORCH_DTYPES or any(r["arrays"][a]["compression"] != spec["compression"] for r in rows):
-            return None
-        channels = int(spec["channels"]) if "channels" in spec else 1
-        item = np.dtype(spec["dtype"]).itemsize
-        as_tokens = sparse and (src in sparse_keys or _feeds(ops[crop_idx + 1 : pm_idx], p_list, tgt, sparse_keys))
-        norm = _fused_norm(ops, p_list, crop_idx, len(ops), tgt)
-        mode, lut, out_name, mean_std = MODE_COPY, None, dtype_name, (0.0, 1.0)
-        if norm is not None:
-            n_idx, n_op = norm
-            if dtype_name == "float32":
+    for st in ctx.streams:
+        mode, lut, out_name, mean_std = MODE_COPY, None, st.dtype, (0.0, 1.0)
+        if st.norm is not None:
+            n_idx, n_op = st.norm
+            if st.dtype == "float32":
                 mode, mean_std = MODE_F32_NORM, (n_op.mean[0], n_op.std[0])
-            elif dtype_name in _LUT_SOURCES:
-                lut, out_name = _norm_lut(n_op, dtype_name)
+            elif st.dtype in _LUT_SOURCES:
+                lut, out_name = _norm_lut(n_op, st.dtype)
                 mode = MODE_LUT
-            else:
-                norm = None
-            if norm is not None:
-                fused.add((n_idx, tgt))
-        ditem = np.dtype(out_name).itemsize
-        streams.append((src, tgt, a, channels, item, ditem, as_tokens, mode, lut, out_name, mean_std, spec["compression"]))
-
-    for src, tgt, a, channels, item, ditem, as_tokens, mode, lut, out_name, mean_std, comp in streams:
-        shape_out = (n, channels, s_keep * int(patch[0]), int(patch[1]), int(patch[2])) if as_tokens else (
-            n, channels, *size)  # fmt: skip
-        res = _empty_batch(shape_out, getattr(torch, out_name))
-        per = int(np.prod(shape_out[2:]))
-        pre_s, post_s = pre.get(src, np.zeros((n, 3), bool)), post.get(src, np.zeros((n, 3), bool))
-        sp = np.where(post_s, -1, 1)
-        a1 = starts + np.where(post_s, np.asarray(size) - 1, 0)
-        flip_pre = pre_s
-        A = np.where(flip_pre, extent - 1 - a1, a1) + base_lo
-        S = np.where(flip_pre, -sp, sp)
-        box_org0 = np.zeros((1, 3), np.int64)
-        if as_tokens:
-            box_dim = tuple(int(q) for q in patch)
-            box_dst = np.arange(s_keep, dtype=np.int64) * int(np.prod(patch))
-            cstride = per
-        else:
-            box_dim = size
-            box_dst = np.zeros(1, np.int64)
-            cstride = per
+            if mode != MODE_COPY:
+                fused.add((n_idx, st.tgt))
+        res = _empty_batch(ctx.shape_out(st), getattr(torch, out_name))
+        cstride = int(np.prod(res.shape[2:]))
+        A, S = ctx.geometry(st)
+        box_dim, box_org = ctx.boxes(st)
+        box_dst = np.arange(box_org.shape[1], dtype=np.int64) * int(np.prod(box_dim))
         for i in range(n):
-            row = rows[i]
-            vshape = tuple(int(v) for v in row["shape"])
-            chunk = tuple(int(v) for v in row["chunk"])
-            cells = int(np.prod(-(-np.asarray(vshape) // np.asarray(chunk))))
-            lo, hi = int(unit_off[i]), int(unit_off[i + 1])
-            ids = plan.units.ids[lo:hi]
-            mine = (ids >= a * cells) & (ids < (a + 1) * cells)
-            cell = ids[mine] - a * cells
-            piece = k_head + lo + np.flatnonzero(mine)
-            off = np.full(cells, -1, np.int64)
-            length = np.zeros(cells, np.int64)
-            off[cell] = piece_start[piece]
-            length[cell] = plan.size[piece]
+            vshape, chunk, off, length = ctx.cells(plan, piece_start, i, st.array)
             blob, use_zstd = buf, False
-            if comp == "zstd" and zstd_native():
+            if st.compression == "zstd" and zstd_native():
                 use_zstd = True
-            elif comp != "none":
-                blob, off = _python_decompress(comp, buf, off, length, vshape, chunk, channels, item)
-            gspec = GatherSpec(vshape, chunk, channels, item, ditem, box_dim, tuple(int(v) for v in A[i]),
-                               tuple(int(v) for v in S[i]), cstride, mode, use_zstd)  # fmt: skip
-            gather(lib, res[i], blob, off, length, gspec, cube[i] if as_tokens else box_org0, box_dst,
-                   norm=mean_std, lut=lut)  # fmt: skip
-        out[tgt] = res
+            elif st.compression != "none":
+                blob, off = _python_decompress(st.compression, buf, off, length, vshape, chunk, st.channels, st.item)
+            gspec = GatherSpec(vshape, chunk, st.channels, st.item, np.dtype(out_name).itemsize, box_dim,
+                               tuple(int(v) for v in A[i]), tuple(int(v) for v in S[i]), cstride, mode, use_zstd)  # fmt: skip
+            gather(lib, res[i], blob, off, length, gspec, box_org[i], box_dst, norm=mean_std, lut=lut)
+        out[st.tgt] = res
+    return ctx.finish(out, fused)
 
-    for idx, (op, p) in enumerate(zip(ops, p_list)):
-        if idx <= crop_idx or isinstance(op, Flip) or idx == pm_idx:
-            continue
-        for src, tgt in zip(op.sources, op.targets):
-            if (idx, src) in fused:
-                continue
-            out = set_path(out, tgt, apply_staged(op, get_path(out, src), p, key=src))
 
-    if sparse:
-        from ..transforms.ops import device_param
+_GPU_KINDS = {"float32": 0, "float16": 1, "int16": 2, "uint8": 3, "int8": 4, "int32": 5}
 
-        ref = None
-        for src, tgt in zip(pm_op.sources, pm_op.targets):
-            v = get_path(out, src)
-            c = v.shape[1]
-            tok = v.reshape(n, c, s_keep, *(int(q) for q in patch)).movedim(1, 2)
-            tok = tok.reshape(n, s_keep, -1) if pm_op.flatten else tok.contiguous()
-            out = set_path(out, tgt, tok)
-            ref = v if ref is None else ref
-        if pm_op.mask_target is not None:
-            out = set_path(out, pm_op.mask_target, device_param("patch_idx", patch_idx, device=ref.device))
-    if n_trailing:
-        out = run_trailing_whole_batch(out, bp.ops[n_native:], all_params[n_native:], reference=False)
-    return out
+
+def fused_batch_gpu(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_plan, params, device) -> dict | None:
+    """:func:`fused_batch` on the GPU: the batch's compressed bytes cross to the device once, nvcomp decompresses every
+    chunk of an array in one call (no host round trip), and one Triton launch per array gathers all samples' crops or
+    kept cubelets straight into device tensors. No ``.item()`` / ``.cpu()`` and one pinned host-to-device copy of packed
+    index tables per array. ``None`` when anything is unavailable (no Triton, no nvcomp for compressed chunks, a dtype
+    or pipeline the kernel does not take): the caller then decodes on the CPU."""
+    import torch
+
+    from .volume_triton import gather_triton, triton_usable
+
+    if not triton_usable(device):
+        return None
+    ctx = _Fused(plan, planner, view_plan, params, dtypes=_GPU_KINDS)
+    if not ctx.ok:
+        return None
+    dev = torch.device(device)
+    host = torch.from_numpy(np.ascontiguousarray(buf))
+    if dev.type == "cuda":
+        host = host.pin_memory() if not host.is_pinned() else host
+    dev_buf = host.to(dev, non_blocking=True)
+
+    n = ctx.n
+    out: dict[str, Any] = {}
+    fused: set[tuple[int, str]] = set()
+    for st in ctx.streams:
+        tables = [ctx.cells(plan, piece_start, i, st.array) for i in range(n)]
+        arena, offsets = dev_buf, [t[2] for t in tables]
+        if st.compression != "none":
+            decoded = _nvcomp_arena(dev_buf, tables, st, dev)
+            if decoded is None:
+                return None
+            arena, offsets = decoded
+        norm = None
+        if st.norm is not None and st.dtype in _GPU_KINDS:
+            n_idx, n_op = st.norm
+            norm = (float(n_op.mean[0]), float(n_op.std[0]))
+            fused.add((n_idx, st.tgt))
+        A, S = ctx.geometry(st)
+        box_dim, box_org = ctx.boxes(st)
+        out[st.tgt] = gather_triton(
+            arena,
+            offsets,
+            shapes=np.array([t[0] for t in tables], np.int64),
+            chunks=np.array([t[1] for t in tables], np.int64),
+            A=A,
+            S=S,
+            box_dim=box_dim,
+            box_org=box_org,
+            out_shape=ctx.shape_out(st),
+            channels=st.channels,
+            dtype=st.dtype,
+            norm=norm,
+            device=dev,
+        )
+    return ctx.finish(out, fused)
+
+
+def _nvcomp_arena(dev_buf, tables, st, dev):
+    """Every present chunk of one array decompressed by nvcomp in one call: ``(uint8 arena, per-sample offsets)``."""
+    import torch
+
+    from ..codecs.volume import _NVCOMP_ALGORITHMS, nvcomp_available
+
+    algorithm = _NVCOMP_ALGORITHMS.get(st.compression)
+    if algorithm is None or not nvcomp_available():
+        return None
+    try:
+        from nvidia import nvcomp
+
+        spans = [(i, c) for i, t in enumerate(tables) for c in np.flatnonzero(t[2] >= 0).tolist()]
+        if not spans:
+            return torch.zeros(1, dtype=torch.uint8, device=dev), [np.full_like(t[2], -1) for t in tables]
+        views = [
+            nvcomp.as_array(dev_buf[int(tables[i][2][c]) : int(tables[i][2][c] + tables[i][3][c])]) for i, c in spans
+        ]
+        decoded = nvcomp.Codec(algorithm=algorithm).decode(views)
+        parts = [torch.as_tensor(d, device=dev).reshape(-1).view(torch.uint8) for d in decoded]
+        sizes = np.array([p.numel() for p in parts], np.int64)
+        starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
+        offsets = [np.full_like(t[2], -1) for t in tables]
+        for (i, c), s in zip(spans, starts):
+            offsets[i][c] = s
+        return torch.cat(parts), offsets
+    except Exception:
+        return None
 
 
 def _python_decompress(comp: str, buf: np.ndarray, off: np.ndarray, length: np.ndarray, vshape, chunk, channels, item):
@@ -556,7 +778,9 @@ def _python_decompress(comp: str, buf: np.ndarray, off: np.ndarray, length: np.n
         parts.append(raw)
         at += len(raw)
         if len(raw) != channels * int(np.prod(ext)) * item:
-            raise ValueError(f"chunk {c} decompressed to {len(raw)} bytes, expected {channels * int(np.prod(ext)) * item}")
+            raise ValueError(
+                f"chunk {c} decompressed to {len(raw)} bytes, expected {channels * int(np.prod(ext)) * item}"
+            )
     arena = np.frombuffer(b"".join(parts), np.uint8) if parts else np.zeros(1, np.uint8)
     return arena, out_off
 
