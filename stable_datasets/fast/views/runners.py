@@ -579,10 +579,9 @@ def _run_dense_cpu_or_torch(
     """Vectorized PyTorch dense view path (CPU or CUDA fallback) reading directly from ``DecodedCanvas`` or tensor."""
     from torchvision.ops import roi_align
 
-    if not is_video:
-        fast = cpu.dense_views(src_t, (ly0, lx0, vh, vw), ch_last, info)
-        if fast is not None:
-            return fast
+    fast = (cpu.dense_clips if is_video else cpu.dense_views)(src_t, (ly0, lx0, vh, vw), ch_last, info)
+    if fast is not None:
+        return fast
 
     b = info["B"]
     out_h, out_w = info["out_h"], info["out_w"]
@@ -701,10 +700,11 @@ def _run_sparse_cpu_or_torch(
         kept = torch.gather(patches, dim=len(lead), index=idx_t.view(*view_shape).expand(*lead, s, c * ph * pw))
         return kept if info["patch_flatten"] else kept.reshape(*lead, s, c, ph, pw)
 
-    if not is_video:
-        fast = cpu.sparse_views(src_t, (ly0, lx0, vh, vw), ch_last, info)
-        if fast is not None:
-            return fast.reshape(b, s, -1) if info["patch_flatten"] else fast
+    fast = (cpu.sparse_clips if is_video else cpu.sparse_views)(src_t, (ly0, lx0, vh, vw), ch_last, info)
+    if fast is not None:
+        if not info["patch_flatten"]:
+            return fast
+        return fast.reshape(b, frames_t, s, -1) if is_video else fast.reshape(b, s, -1)
 
     # True sparse path: compute ONLY the S kept patch footprints (never touches unkept pixels!)
     boxes = info["boxes"]
@@ -853,6 +853,7 @@ def _execute_single_stream_branch(
     if tubelet_mask is not None:
         sparse = False
 
+    tubelet_done = False
     if _can_use_triton_canvas(src_t, channels_ok=(ch == 3)):
         if launch is None:
             launch = _pack_single_launch(
@@ -863,12 +864,24 @@ def _execute_single_stream_branch(
         out = _launch_canvas_triton(src_t, frames_t, ch_last, launch, sparse=sparse)
     else:
         info = extract_branch_arrays(plan, branch_params, origins)
-        if sparse:
+        out = None
+        if tubelet_mask is not None and is_video:
+            p_list = [branch_params] if plan.is_single_op else branch_params
+            out = cpu.tubelet_tokens(
+                src_t, (ly0, lx0, vh, vw), ch_last, info,
+                tubelet_mask.tubelet_indices(p_list[plan.patch_mask_idx], frames_t), tubelet_mask.tubelet_size,
+            )  # fmt: skip
+            tubelet_done = out is not None
+            if tubelet_done and tubelet_mask.flatten:
+                out = out.flatten(2)
+        if tubelet_done:
+            pass
+        elif sparse:
             out = _run_sparse_cpu_or_torch(src_t, ly0, lx0, vh, vw, frames_t, is_video, ch_last, info)
         else:
             out = _run_dense_cpu_or_torch(src_t, ly0, lx0, vh, vw, frames_t, is_video, ch_last, info)
 
-    if tubelet_mask is not None:
+    if tubelet_mask is not None and not tubelet_done:
         p_list = [branch_params] if plan.is_single_op else branch_params
         out = tubelet_mask.apply_batch_tensor(out, p_list[plan.patch_mask_idx])
 
