@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
-from .ops import CenterCrop, Flip, Normalize, Op, PercentileScaler, RandomCrop, ZScoreScaler
+from .ops import CenterCrop, Flip, Normalize, Op, PatchMask, PercentileScaler, RandomCrop, ZScoreScaler
 from .ops.callables import _UnmarkedCallable
 from .text import SpanMask, TokenMask, TokenWindow, TruncatePad1D
 from .timeseries import (
@@ -20,7 +20,6 @@ from .timeseries import (
     InstanceNorm1D,
     NanFill,
     Pad1D,
-    PatchMask1D,
     RandomCrop1D,
     RandomScale,
 )
@@ -31,8 +30,8 @@ _WAVE = (RandomGain, PolarityInvert, GaussianNoise, RandomScale, NanFill, Instan
 _SCALE = (Normalize, ZScoreScaler, PercentileScaler)
 _SPEC = (TimeMask, FreqMask, *_SCALE)
 _RAW_WAVE = (*_WINDOW, *_WAVE, *_SCALE)
-_TS1D = (*_WINDOW, NanFill, InstanceNorm1D, GaussianNoise, RandomScale, ChannelMask, TimeMask, PatchMask1D, *_SCALE)
-_TS1D_CORE = (*_WINDOW, NanFill, InstanceNorm1D, GaussianNoise, RandomScale, ChannelMask, PatchMask1D)
+_TS1D = (*_WINDOW, NanFill, InstanceNorm1D, GaussianNoise, RandomScale, ChannelMask, TimeMask, PatchMask, *_SCALE)
+_TS1D_CORE = (*_WINDOW, NanFill, InstanceNorm1D, GaussianNoise, RandomScale, ChannelMask, PatchMask)
 _TEXT = (TokenWindow, TruncatePad1D, TokenMask, SpanMask)
 _VOL3D = (RandomCrop, CenterCrop, Flip, Normalize, ZScoreScaler, PercentileScaler)
 
@@ -41,8 +40,32 @@ def _all(ops: Sequence[Op], types: tuple[type, ...]) -> bool:
     return all(isinstance(op, types) for op in ops)
 
 
-def _vol3d(ops: Sequence[Op]) -> bool:
-    """Flips, one 3D crop, more flips, then scalers (``Normalize`` and the fitted scalers): the order the kernel runs."""
+def _is_patch_mask(op: Any, dims: int) -> bool:
+    return isinstance(op, PatchMask) and op.ndim == dims and not op.is_tubelet
+
+
+def _vol3d(ops: Sequence[Op]) -> str | None:
+    """``"dense"`` / ``"sparse"`` when ``ops`` are flips, one 3D crop, more flips, then scalers (``Normalize`` and the
+    fitted scalers), optionally ending in a 3D ``PatchMask`` (``"sparse"``): the order the kernels run."""
+    tokenizer = bool(ops) and _is_patch_mask(ops[-1], 3)
+    body = ops[:-1] if tokenizer else ops
+    mode = "sparse" if tokenizer else "dense"
+    if tokenizer and not _vol3d_tokenizer(body, ops[-1]):
+        return None
+    return mode if _vol3d_body(body) else None
+
+
+def _vol3d_tokenizer(body: Sequence[Op], pm: PatchMask) -> bool:
+    """The mask patchifies a stream the crop wrote, and nothing else reads that stream after it."""
+    tracked = {s for op in body if isinstance(op, (RandomCrop, CenterCrop)) for s in op.targets}
+    for op in body:
+        if isinstance(op, (RandomCrop, CenterCrop)):
+            continue
+        tracked |= {t for s, t in zip(op.sources, op.targets) if s in tracked}
+    return all(s in tracked for s in pm.sources)
+
+
+def _vol3d_body(ops: Sequence[Op]) -> bool:
     crops = [i for i, op in enumerate(ops) if isinstance(op, (RandomCrop, CenterCrop)) and op.ndim == 3]
     if len(crops) != 1 or not _all(ops, _VOL3D):
         return False
@@ -87,7 +110,9 @@ def _raw_waveform(ops: Sequence[Op]) -> bool:
 def _ts1d(ops: Sequence[Op]) -> bool:
     if not (_all(ops, _TS1D) and any(isinstance(op, _TS1D_CORE) for op in ops)):
         return False
-    tokenizers = [i for i, op in enumerate(ops) if isinstance(op, PatchMask1D)]
+    tokenizers = [i for i, op in enumerate(ops) if isinstance(op, PatchMask)]
+    if any(op.ndim != 1 or op.is_tubelet for op in ops if isinstance(op, PatchMask)):
+        return False
     return not tokenizers or tokenizers == [len(ops) - 1]
 
 
@@ -113,7 +138,10 @@ def match_ops_signature(ops: Sequence[Any]) -> tuple[str, tuple[str, ...]] | Non
     ops, _ = split_trailing_callables(ops)
     if not ops or not all(isinstance(op, Op) for op in ops):
         return None
-    if _vol3d(ops):
+    vol = _vol3d(ops)
+    if vol == "sparse":
+        return "vol3d", ("vol3d.sparse_patches",)
+    if vol == "dense":
         return "vol3d", ("vol3d.chunk_crop_norm",)
     if _waveform_to_mel(ops):
         return "audio", ("audio.waveform_to_mel",)

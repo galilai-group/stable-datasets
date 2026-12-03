@@ -15,6 +15,7 @@ WHOLE_BATCH_SIGNATURES = frozenset(
     {
         ("img2d.paired_spatial",),
         ("vol3d.chunk_crop_norm",),
+        ("vol3d.sparse_patches",),
         ("audio.waveform_to_mel",),
         ("audio.raw_waveform",),
         ("ts1d.window_norm_aug",),

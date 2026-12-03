@@ -56,6 +56,48 @@ it gathers the crop out of the decoded chunks and normalizes in one fused kernel
 on the GPU when NVIDIA ``nvcomp`` is installed (``workers=0``), and falls back to the CPU decompressors with a
 warning when it is not.
 
+Masked volume pretraining
+-------------------------
+
+A pipeline that ends in a 3D :class:`~stable_datasets.transforms.PatchMask` (3D MAE, I-JEPA, V-JEPA style) reads only the
+chunks its kept cubelets touch, not the whole crop:
+
+.. code-block:: python
+
+    tf = T.Compose(
+        T.RandomCrop((96, 96, 96), source="image"),
+        T.Flip(p=0.5, axis=-1, source="image"),
+        T.Normalize(mean=0.0, std=400.0, source="image"),
+        T.PatchMask3D(16, keep_ratio=0.25, mask_target="keep"),                           # MAE: random cubelets
+        # T.PatchMask3D(16, num_keep=64, block_size=(2, 2, 2), mask_target="keep"),       # I-JEPA: contiguous blocks
+    )
+    batch = next(iter(ds.loader(4, transforms=tf)))
+    batch["image"]   # (4, S, C * 16 * 16 * 16): kept cubelets in PatchEmbed (c, pd, ph, pw) order
+    batch["keep"]    # (4, S) int64: raster index of each kept cubelet in the (6, 6, 6) patch grid
+
+``PatchMask`` is one op for every modality; ``PatchMask1D``, ``PatchMask2D`` and ``PatchMask3D`` are aliases (subclasses
+that only fix ``dims``): ``PatchMask`` on ``Series`` windows, images, video tubelets (``tubelet_size``) and volumes
+differ only in the number of patch axes, which is the length of ``patch_size`` (``PatchMask(16)`` is 2D; ``PatchMask3D(16)``
+is the cube ``(16, 16, 16)``, ``PatchMask3D((8, 16, 16))`` a cuboid). ``keep_ratio`` or ``num_keep`` count patches;
+``block_size`` (an int or one size per axis, in patches) keeps whole aligned blocks of patches instead of single ones.
+
+Two sites cooperate, and both equal ``reference=True`` exactly:
+
+* **Site 1 (the plan).** The kept cubelets' boxes flow backward through the scalers, flips and the crop into volume
+  coordinates, and the codec reads and decompresses only the chunks that intersect at least one of them.
+  ``explain(analyze=True)`` shows it as ``decoded_units`` / ``unit_ratio`` and ``byte_ratio``. A cubelet no larger than a
+  chunk and aligned to the chunk grid reads exactly one chunk per kept cubelet, and a block mask reads whole blocks of
+  chunks; patches much smaller than a chunk skip a chunk only when none of the patches in it is kept, so match
+  ``chunk`` to ``patch_size`` (or a block of patches) when masking aggressively. A mask that opens the chain (no crop)
+  skips chunks too.
+* **Site 2 (the view).** ``vol3d.sparse_patches`` (torch on CPU or CUDA, ``reference=True`` equal within 1e-5) gathers
+  the kept cubelets' voxels directly from the decoded chunks through the flips and crop offset, runs ``Normalize`` and the
+  fitted scalers on them, and writes the tokens; dropped patches are never materialized. The ops are any flips, one 3D
+  crop, more flips, scalers, then the mask.
+
+Aligned arrays share one chunk plan: ``RandomCrop(source=["image", "mask"])`` before ``PatchMask3D(source="image")`` crops
+the mask densely, so the arrays then read the union of both footprints (the whole crop).
+
 ``Foreground(classes, p=0.33, size=None)`` is a sampler: with probability ``p`` a crop is centred on a recorded
 foreground voxel of one of ``classes`` (a class is chosen uniformly among those present, a voxel uniformly among its
 recorded ones), otherwise on a random position. ``batch["label"]`` is the class a crop was centred on, -1 for a

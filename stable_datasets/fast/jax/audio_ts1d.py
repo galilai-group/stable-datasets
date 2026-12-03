@@ -19,14 +19,13 @@ from typing import Any
 import numpy as np
 
 from ...transforms.audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
-from ...transforms.ops import Normalize, PercentileScaler, ZScoreScaler
+from ...transforms.ops import Normalize, PatchMask, PercentileScaler, ZScoreScaler
 from ...transforms.timeseries import (
     ChannelMask,
     GaussianNoise,
     InstanceNorm1D,
     NanFill,
     Pad1D,
-    PatchMask1D,
     RandomCrop1D,
     RandomScale,
 )
@@ -761,9 +760,9 @@ def _run_1d_op_jax(op: Any, val: Any, p: Mapping[str, Any], *, key: str | None =
             pad_mode=op.pad_mode,
             pad_value=op._pad_value_for(key),
         )
-    if isinstance(op, PatchMask1D):
+    if isinstance(op, PatchMask) and op.ndim == 1:
         return jax_patch_mask_1d(
-            val, p["patch_idx"], patch_size=op.patch_size, time_axis=op.time_axis, flatten=op.flatten
+            val, p["patch_idx"], patch_size=op._patch_shape()[0], time_axis=op.time_axis, flatten=op.flatten
         )
     if isinstance(op, Pad1D):
         return jax_pad_1d(

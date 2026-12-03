@@ -381,6 +381,8 @@ def _finalize_batch_backend(
                 if node.ndim == 5:
                     return node.permute(0, 1, 3, 4, 2)
                 if node.ndim == 6:
+                    if modality == "vol3d":
+                        return node.permute(0, 1, 3, 4, 5, 2)
                     return node.permute(0, 1, 2, 4, 5, 3)
             elif modality == "vol3d" and node.ndim == 5:
                 return node.permute(0, 2, 3, 4, 1)
@@ -2479,13 +2481,30 @@ class PlanLoader:
                     if decoded is None:
                         assert canvas is not None
                         decoded = [canvas.slice_sample(i) for i in range(len(plan))]
-                    xs = [
-                        _chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))
-                    ]
+                    vol_res = None
+                    if (
+                        not self.reference
+                        and self.fused_views
+                        and self._view_plan is not None
+                        and _infer_loader_modality(planner, None, planner.chain) == "vol3d"
+                    ):
+                        vol_res = execute_regions(decoded, self._view_plan, eff_params, eff_origin)
+                    xs = (
+                        []
+                        if vol_res is not None
+                        else [
+                            _chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i])
+                            for i in range(len(plan))
+                        ]
+                    )
                     _sync()
                     t4 = time.perf_counter()
 
-                    collated_c = _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
+                    collated_c = (
+                        _wrap_codec_fast_output(vol_res, plan, b, self.key)
+                        if vol_res is not None
+                        else _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
+                    )
                     _block_jax(
                         _finalize_batch_backend(
                             collated_c,

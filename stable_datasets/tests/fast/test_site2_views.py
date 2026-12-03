@@ -175,6 +175,7 @@ SITE2_CASES = [
 
 
 VOL3D_KEY = ("vol3d", ("vol3d.chunk_crop_norm",))
+VOL3D_SPARSE_KEY = ("vol3d", ("vol3d.sparse_patches",))
 
 
 def test_site2_test_matrix_covers_every_registered_cpu_view_entry():
@@ -183,6 +184,7 @@ def test_site2_test_matrix_covers_every_registered_cpu_view_entry():
     registered_keys = {(e.codec, e.signature) for e in list_fast(stage="view", device="cpu")}
     tested_keys = {(codec, sig) for _, codec, sig, _ in SITE2_CASES} | {(c[1], c[2]) for c in MODAL_CASES}
     tested_keys.add(VOL3D_KEY)  # test_vol3d_cpu_fast_equivalence_vs_reference
+    tested_keys.add(VOL3D_SPARSE_KEY)  # test_vol3d_sparse_patches_cpu_fast_equivalence_vs_reference
     assert registered_keys.issubset(tested_keys), f"untested Site-2 entries: {registered_keys - tested_keys}"
 
 
@@ -208,6 +210,32 @@ def test_vol3d_cpu_fast_equivalence_vs_reference():
     out = compiled.apply_batch(batch, params)
     torch.testing.assert_close(out["volume"], ref["volume"], atol=1e-5, rtol=0)
     assert torch.equal(out["label"], batch["label"])
+
+
+def test_vol3d_sparse_patches_cpu_fast_equivalence_vs_reference():
+    """``vol3d.sparse_patches`` on whole volumes (no codec regions) equals the reference chain."""
+    from stable_datasets.transforms import PatchMask3D, RandomCrop
+
+    tf = Compose(
+        Flip(p=0.5, axis=-1, source="volume"),
+        RandomCrop((8, 12, 16), source="volume"),
+        Flip(p=0.5, axis=-3, source="volume"),
+        Normalize(mean=(0.1, -0.2), std=(1.5, 0.7), channel_axis=-4, source="volume"),
+        PatchMask3D((4, 4, 8), keep_ratio=0.5, source="volume", target="tokens", mask_target="keep"),
+    )
+    top_sel, _, view_plan = select_view_fast(tf, device="cpu", modality="vol3d", reference=False)
+    assert top_sel is not None and top_sel.matched and (top_sel.codec, top_sel.signature) == VOL3D_SPARSE_KEY
+    assert view_plan is not None and view_plan.matched_all
+
+    g = torch.Generator().manual_seed(0)
+    batch = {"volume": torch.randn(3, 2, 20, 24, 28, generator=g), "label": torch.tensor([0, 1, 2])}
+    compiled = compile_pipeline(tf, input_keys=list(batch), warn_fusion_breaks=False)
+    params = compiled.draw(np.random.default_rng(4), {"volume": np.tile([20, 24, 28], (3, 1))})
+    ref = compiled.apply_batch(batch, params, reference=True)
+    out = compiled.apply_batch(batch, params)
+    assert tuple(out["tokens"].shape) == (3, 6, 2 * 4 * 4 * 8)
+    torch.testing.assert_close(out["tokens"], ref["tokens"], atol=1e-5, rtol=0)
+    assert torch.equal(out["keep"], ref["keep"]) and torch.equal(out["label"], batch["label"])
 
 
 @pytest.mark.parametrize("name,modality,expected_sig,tf", SITE2_CASES, ids=[c[0] for c in SITE2_CASES])
