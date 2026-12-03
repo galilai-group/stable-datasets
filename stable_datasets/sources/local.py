@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import mmap
 import os
 import threading
 from collections import OrderedDict
@@ -61,6 +62,8 @@ class LocalSource:
         self._cache: OrderedDict[int, int] = OrderedDict()  # file id -> descriptor, least recently used first
         self._preads = None
         self._buf = np.zeros(0, np.uint8)
+        self._maps: OrderedDict[int, tuple[mmap.mmap, np.ndarray]] = OrderedDict()  # file id -> (map, its bytes)
+        self._maps_pid = None
 
     @property
     def max_open_files(self) -> int:
@@ -130,12 +133,67 @@ class LocalSource:
                     os.close(fd)
             self._cache.clear()
             self._pid = self._preads = None
+            self._maps.clear()
+            self._maps_pid = None
 
-    def __del__(self):
-        try:
-            self.close()
-        except Exception:
-            pass
+    @property
+    def max_mapped_files(self) -> int:
+        """Files kept memory-mapped at once: half the descriptor cap, because a map holds a descriptor too."""
+        return max(1, self.max_open_files // 2)
+
+    def map_ranges(self, fid, offset, size) -> tuple[np.ndarray, list] | None:
+        """Where each range lies in a read-only memory map of its file, so a reader can use the bytes in place instead of
+        copying them: ``(address of each range's first byte, keepalive)``, or ``None`` when the files cannot be mapped
+        (``direct=True``, a file shorter than a range, no ``mmap``): read them with :meth:`read_into` then.
+
+        The maps are cached per process (at most :attr:`max_mapped_files`, least recently used dropped). ``keepalive``
+        holds the maps the addresses point into: they stay valid exactly as long as the caller keeps that list, even
+        if the cache has dropped them since, and are unmapped when it is released."""
+        if self.direct:
+            return None
+        fid, offset, size = as_ranges(fid, offset, size)
+        if not len(fid):
+            return np.zeros(0, np.int64), []
+        with self._lock:
+            if self._maps_pid != os.getpid():  # inherited through fork: map afresh in this process
+                self._maps.clear()
+                self._maps_pid = os.getpid()
+            files = np.unique(fid)
+            if len(files) > self.max_mapped_files:
+                return None
+            base = np.zeros(len(files), np.int64)
+            keep = []
+            for k, f in enumerate(files.tolist()):
+                hit = self._maps.get(f)
+                if hit is None:
+                    try:
+                        fd = os.open(self.files[f], os.O_RDONLY)
+                        try:
+                            m = mmap.mmap(fd, 0, access=mmap.ACCESS_READ)
+                        finally:
+                            os.close(fd)
+                    except (OSError, ValueError):
+                        return None
+                    hit = self._maps[f] = (m, np.frombuffer(m, np.uint8))
+                    while len(self._maps) > self.max_mapped_files:
+                        self._maps.popitem(last=False)
+                self._maps.move_to_end(f)
+                m, view = hit
+                if int((offset + size)[fid == f].max()) > len(view):
+                    return None
+                base[k] = view.ctypes.data
+                keep.append(hit)
+        which = np.searchsorted(files, fid)
+        addr = base[which] + offset
+        if hasattr(mmap, "MADV_WILLNEED"):  # a cold page cache reads exactly these ranges, ahead of the first touch
+            page = mmap.PAGESIZE
+            for k, o, n in zip(which.tolist(), offset.tolist(), size.tolist()):
+                m, start = keep[k][0], o - o % page
+                try:
+                    m.madvise(mmap.MADV_WILLNEED, start, min(o + n - start, len(m) - start))
+                except (OSError, ValueError):
+                    break
+        return addr, keep
 
     def read_into(self, fid, offset, size, buf: np.ndarray, dst) -> None:
         """``buf[dst[i] : dst[i] + size[i]]`` = bytes ``[offset[i], offset[i] + size[i])`` of ``files[fid[i]]``:

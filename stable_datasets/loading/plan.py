@@ -518,6 +518,34 @@ def fetch(plan: Plan, source, *, reuse: bool = False) -> tuple[np.ndarray, np.nd
     return buf, at[r.read] + r.delta
 
 
+@dataclass
+class MappedBytes:
+    """A batch's bytes left in place: ``piece_start`` holds each piece's address inside a memory map of its file, so a
+    native reader uses the bytes with no copy. ``keep`` pins the maps; :meth:`materialize` is the ordinary ``fetch``
+    for a consumer that needs a buffer."""
+
+    plan: Plan
+    source: Any
+    keep: list
+
+    def materialize(self) -> tuple[np.ndarray, np.ndarray]:
+        return fetch(self.plan, self.source, reuse=True)
+
+
+def fetch_mapped(plan: Plan, source) -> tuple[MappedBytes, np.ndarray] | None:
+    """:class:`MappedBytes` of ``plan``'s reads and the address of each piece, or ``None`` when ``source`` cannot map
+    them (a remote or wrapped source, ``direct`` reads): use :func:`fetch`."""
+    mapper = getattr(source, "map_ranges", None)
+    if mapper is None or len(plan.reads.size) == 0:
+        return None
+    r = plan.reads
+    got = mapper(r.fid, r.offset, r.size)
+    if got is None:
+        return None
+    addr, keep = got
+    return MappedBytes(plan, source, keep), addr[r.read] + r.delta
+
+
 def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
     """Sample i's region decoded by the codec's reference decoder, as a torch tensor with channels first (images)
     or the array's own axes (volumes); a codec of several aligned arrays gives ``{name: tensor}``."""

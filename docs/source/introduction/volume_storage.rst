@@ -53,7 +53,11 @@ touches only the image.
 On CPU a ``VolumeStorage`` batch is built by one native pass per sample (``codecs/csrc/volume_gather.c``, compiled on
 first use like the other helpers and shipped prebuilt in wheels): each touched chunk is decompressed once into a per-thread
 arena (libzstd) and the crop, the flips, the dtype cast, a scalar ``Normalize`` and, with a ``PatchMask3D``, the kept-cubelet
-gather are written straight into the output tensor, which a ``DataLoader`` worker allocates in shared memory. Nothing is
+gather are written straight into the output tensor, which a ``DataLoader`` worker allocates in shared memory.
+Raw and zstd chunks of local files are not even read: the loader keeps each store file memory-mapped (read-only, at most
+half the open-file cap per process, released with the batch) and the native pass reads the bytes where the page cache holds
+them, so a crop moves only the pages it touches, once. Remote or wrapped sources, ``direct=True`` reads and other
+compressors read into a per-thread buffer as before. Nothing is
 materialised in between, and the result equals ``reference=True`` (exactly for copies and 1- and 2-byte dtypes, within 1e-5
 for float32). Without a C compiler the torch kernels below run instead, with a one-time ``PerformanceWarning``.
 

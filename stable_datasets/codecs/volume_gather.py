@@ -138,11 +138,11 @@ def _arena_for(size: int) -> np.ndarray:
     return a
 
 
-def gather(lib, out, blob: np.ndarray, off: np.ndarray, length: np.ndarray, spec: GatherSpec, box_org: np.ndarray,
+def gather(lib, out, blob: np.ndarray | int, off: np.ndarray, length: np.ndarray, spec: GatherSpec, box_org: np.ndarray,
            box_dst: np.ndarray, *, norm=(0.0, 1.0), lut: np.ndarray | None = None) -> int:  # fmt: skip
     """Fill ``out`` (a CPU tensor or array) with the boxes ``box_org`` ``(K, 3)`` (crop coordinates) written at element
     offsets ``box_dst`` ``(K,)``, from the chunks ``off`` / ``length`` (bytes in ``blob`` of every chunk of the grid, -1
-    when absent). Returns how many distinct chunks it read (decompressed, when they are zstd frames)."""
+    when absent; ``blob=0`` means ``off`` holds absolute addresses, e.g. of memory-mapped files). Returns how many distinct chunks it read (decompressed, when they are zstd frames)."""
     box_org = np.ascontiguousarray(box_org, np.int64)
     box_dst = np.ascontiguousarray(box_dst, np.int64)
     off = np.ascontiguousarray(off, np.int64)
@@ -151,15 +151,16 @@ def gather(lib, out, blob: np.ndarray, off: np.ndarray, length: np.ndarray, spec
     nrm = np.asarray(norm, np.float64)
     slot = np.full(len(off), -1, np.int64)
     zstd = spec.zstd
-    arena = _arena_for(spec.arena_bytes(int((off >= 0).sum()))) if zstd else blob
+    blob_ptr = blob if isinstance(blob, int) else blob.ctypes.data
+    arena = _arena_for(spec.arena_bytes(int((off >= 0).sum()))) if zstd else None
     out_ptr = out.ctypes.data if isinstance(out, np.ndarray) else out.data_ptr()
     err = lib.sds_vol_gather(
         p.ctypes.data,
         nrm.ctypes.data,
-        blob.ctypes.data,
+        blob_ptr,
         off.ctypes.data,
         length.ctypes.data,
-        arena.ctypes.data,
+        arena.ctypes.data if zstd else None,
         arena.size if zstd else 0,
         slot.ctypes.data,
         _zstd.fn if zstd else None,

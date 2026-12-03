@@ -38,6 +38,8 @@ enum {
     P_CSTRIDE = 24 /* elements between a box's channels in the output */
 };
 
+/* `blob` is a buffer base, or 0 with `off` holding absolute addresses (chunks read straight out of mapped files). */
+static inline const uint8_t *at(const uint8_t *blob, int64_t off) { return (const uint8_t *)((uintptr_t)blob + (uintptr_t)off); }
 static inline int64_t imin(int64_t a, int64_t b) { return a < b ? a : b; }
 static inline int64_t imax(int64_t a, int64_t b) { return a > b ? a : b; }
 
@@ -47,17 +49,17 @@ static const uint8_t *chunk_bytes(int64_t cell, const uint8_t *blob, const int64
                                   int64_t zstd, sds_zstd_fn fn, void *dctx, uint8_t *arena, int64_t arena_size,
                                   int64_t *slot, int64_t *next, int64_t *touched, int64_t raw_size, int64_t *err) {
     if (off[cell] < 0) return NULL;
-    if (slot[cell] >= 0) return (zstd ? arena : blob) + (zstd ? slot[cell] : off[cell]);
+    if (slot[cell] >= 0) return zstd ? arena + slot[cell] : at(blob, off[cell]);
     if (!zstd) {
         slot[cell] = 0;
         (*touched)++;
-        return blob + off[cell];
+        return at(blob, off[cell]);
     }
     if (*next + raw_size > arena_size) {
         *err = -2;
         return NULL;
     }
-    size_t got = fn(dctx, arena + *next, (size_t)raw_size, blob + off[cell], (size_t)len[cell]);
+    size_t got = fn(dctx, arena + *next, (size_t)raw_size, at(blob, off[cell]), (size_t)len[cell]);
     if (got != (size_t)raw_size) {
         *err = -1;
         return NULL;

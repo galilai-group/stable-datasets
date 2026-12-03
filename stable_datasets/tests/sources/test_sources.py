@@ -121,3 +121,70 @@ def test_survives_pickle_and_fork(files):
     assert p.exitcode == 0
     assert q.get(timeout=5) == data[0][10:14].tobytes()
     source.close()
+
+
+def _files(tmp_path, n=4, size=20_000):
+    rng = np.random.default_rng(0)
+    paths, data = [], []
+    for i in range(n):
+        d = rng.integers(0, 256, size, dtype=np.uint8)
+        p = tmp_path / f"f{i}.bin"
+        p.write_bytes(d.tobytes())
+        paths.append(str(p))
+        data.append(d)
+    return paths, data
+
+
+def _bytes_at(addr, n):
+    import ctypes
+
+    return np.frombuffer(ctypes.string_at(int(addr), int(n)), np.uint8)
+
+
+@settings(max_examples=40, deadline=None)
+@given(ranges)
+def test_mapped_ranges_hold_the_files_bytes(tmp_path_factory, rs):
+    paths, data = _files(tmp_path_factory.mktemp("m"))
+    src = LocalSource(paths)
+    fid, off, size = (np.array([r[i] for r in rs], np.int64) for i in range(3))
+    got = src.map_ranges(fid, off, size)
+    assert got is not None
+    addr, keep = got
+    for f, o, n, a in zip(fid, off, size, addr):
+        assert (_bytes_at(a, n) == data[f][o : o + n]).all()
+    del keep
+    src.close()
+
+
+def test_mapped_ranges_stay_valid_after_the_cache_drops_their_files(tmp_path):
+    paths, data = _files(tmp_path, n=4)
+    src = LocalSource(paths, max_open_files=4)  # at most 2 files mapped at once
+    assert src.max_mapped_files == 2
+    addr, keep = src.map_ranges([0, 1], [10, 20], [100, 100])
+    for f in (2, 3, 2, 3):  # evicts files 0 and 1 from the cache
+        assert src.map_ranges([f], [0], [10]) is not None
+    assert len(src._maps) == 2
+    assert (_bytes_at(addr[0], 100) == data[0][10:110]).all()
+    assert (_bytes_at(addr[1], 100) == data[1][20:120]).all()
+    src.close()
+    assert (_bytes_at(addr[0], 100) == data[0][10:110]).all(), "the keepalive outlives close()"
+
+
+def test_files_that_cannot_be_mapped_are_read_instead(tmp_path):
+    paths, _ = _files(tmp_path, n=3)
+    src = LocalSource(paths, max_open_files=2)  # one mapped file at most
+    assert src.map_ranges([0, 1], [0, 0], [10, 10]) is None, "more files than the cap"
+    assert src.map_ranges([0], [19_995], [10]) is None, "a range past the end of the file"
+    assert LocalSource(paths, direct=True).map_ranges([0], [0], [10]) is None
+    assert LocalSource(paths).map_ranges([], [], []) is not None
+    assert len(src._maps) <= 1
+
+
+def test_a_mapped_source_survives_pickling_and_forks_its_own_maps(tmp_path):
+    paths, data = _files(tmp_path, n=2)
+    src = LocalSource(paths)
+    src.map_ranges([0], [0], [10])
+    clone = pickle.loads(pickle.dumps(src))
+    assert len(clone._maps) == 0
+    addr, keep = clone.map_ranges([1], [5], [50])
+    assert (_bytes_at(addr[0], 50) == data[1][5:55]).all()

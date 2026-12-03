@@ -11,6 +11,9 @@
   - GPU: `vol3d` Site-2 kernels build crop and cubelet indices on the device from one packed pinned upload (no
     `(B, S, P)` host index, no pageable copies, no `.all()` sync); `gpu_decode=True` decompresses with nvcomp into one
     device arena and gathers with one Triton launch per array instead of copying each chunk back to the CPU
+  - zero-copy reads: `LocalSource.map_ranges` memory-maps the store files (cached per process within half the open-file
+    cap, kept alive by the batch that uses them) and the native gather reads raw and zstd chunks straight from the
+    mapping; volume batches that still need a buffer use a per-thread scratch buffer instead of a fresh allocation
   - `profiling/vol3d_bench.py`: dense and masked 3D benchmark against Torch mmap / full / patch-only / zstd baselines
 
 - 3D volumetric patch masking and one unified `PatchMask` (`docs/source/introduction/volume_storage.rst`,

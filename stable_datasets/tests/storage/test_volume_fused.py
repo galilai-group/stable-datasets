@@ -232,3 +232,59 @@ def test_fused_batch_declines_a_pipeline_it_does_not_know(tmp_path_factory):
     planner = loader.planner
     plan = planner.plan(np.random.default_rng(0), 4)
     assert fused_batch(plan, planner, np.zeros(1, np.uint8), np.zeros(0, np.int64), None, plan.params) is None
+
+
+@pytest.fixture
+def seen_buffers(monkeypatch):
+    kinds = []
+    real = engine.fused_batch
+
+    def spy(plan, planner, buf, *a, **k):
+        kinds.append(type(buf).__name__)
+        return real(plan, planner, buf, *a, **k)
+
+    monkeypatch.setattr(engine, "fused_batch", spy)
+    return kinds
+
+
+@pytest.mark.parametrize("compression", ["none", "zstd"])
+def test_raw_and_zstd_chunks_are_read_in_place_from_the_mapped_files(tmp_path_factory, seen_buffers, compression):
+    ds = make(tmp_path_factory, compression=compression, masks=True)
+    tf = dense_pipeline(["image", "mask"])
+    got = batches(ds, tf)
+    assert seen_buffers and set(seen_buffers) == {"MappedBytes"}
+    assert_same(got, batches(ds, tf, reference=True), ["image", "mask"], atol=1e-5)
+
+
+def test_chunks_that_need_a_python_decompressor_are_read_into_a_buffer(tmp_path_factory, seen_buffers):
+    ds = make(tmp_path_factory, compression="lz4")
+    tf = dense_pipeline()
+    got = batches(ds, tf)
+    assert seen_buffers and set(seen_buffers) == {"ndarray"}
+    assert_same(got, batches(ds, tf, reference=True), ["image"], atol=1e-5)
+
+
+def test_a_source_that_cannot_map_falls_back_to_reads(tmp_path_factory, seen_buffers, monkeypatch):
+    from stable_datasets.sources import LocalSource
+
+    ds = make(tmp_path_factory, compression="none")
+    monkeypatch.setattr(LocalSource, "map_ranges", lambda self, *a: None)
+    tf = sparse_pipeline(keep_ratio=0.25)
+    got = batches(ds, tf)
+    assert seen_buffers and set(seen_buffers) == {"ndarray"}
+    assert_same(got, batches(ds, tf, reference=True), ["image", "idx"], atol=1e-5)
+
+
+def test_without_the_c_helper_nothing_is_mapped(tmp_path_factory, seen_buffers, monkeypatch):
+    ds = make(tmp_path_factory, compression="none")
+    tf = dense_pipeline()
+    monkeypatch.setattr(volume_gather, "native", lambda: None)  # no C helper: nothing is mapped, the torch kernels run
+    got = batches(ds, tf)
+    assert "MappedBytes" not in seen_buffers
+    assert_same(got, batches(ds, tf, reference=True), ["image"], atol=1e-5)
+
+
+def test_spawned_workers_map_their_own_files_and_give_the_same_batches(tmp_path_factory):
+    ds = make(tmp_path_factory, compression="none", masks=True)
+    tf = dense_pipeline(["image", "mask"])
+    assert_same(batches(ds, tf, workers=2), batches(ds, tf), ["image", "mask"], atol=0.0)

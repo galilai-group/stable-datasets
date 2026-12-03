@@ -45,7 +45,16 @@ from ._rng import SampleRngs, draw_params
 from .collate import _is_audio_mapping, collate_samples, collate_values
 from .locality import PathSource, ShardLayout, directory_bytes, layout_from_fragments
 from .optimize import OptimizeMode, resolve_optimization
-from .plan import Plan, Planner, _chain_apply, decode_plan_canvas, fetch, rescale_params_for_dct
+from .plan import (
+    MappedBytes,
+    Plan,
+    Planner,
+    _chain_apply,
+    decode_plan_canvas,
+    fetch,
+    fetch_mapped,
+    rescale_params_for_dct,
+)
 from .sampling import EpochSampler, Sampler, SamplingIndex, coerce_sampler
 from .scaling import ShmEstimate, batch_nbytes, check_shm, estimate_shm, shm_free
 from .stages import (
@@ -456,15 +465,37 @@ def fetch_batch_bytes(
     cursor: int = 0,
     plan: Plan | None = None,
     reuse: bool = False,
-) -> tuple[Plan, np.ndarray, np.ndarray]:
+    mapped: bool = False,
+) -> tuple[Plan, np.ndarray | MappedBytes, np.ndarray]:
     """CPU stage of codec-plan mode: plan batch ``b`` (unless ``plan`` already is it) and read its compressed bytes
-    (no decode). ``reuse`` reads into the thread's scratch buffer (see ``fetch``)."""
+    (no decode). ``reuse`` reads into the thread's scratch buffer (see ``fetch``); ``mapped`` leaves the bytes in the
+    source's memory maps when it can (see :func:`_map_volume_bytes`), and then ``buf`` is a ``MappedBytes``."""
     if plan is None:
         plan, _ = _plan_for_batch(
             planner, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
         )
+    if mapped:
+        got = _map_volume_bytes(plan, planner, source)
+        if got is not None:
+            return plan, got[0], got[1]
     buf, piece_start = fetch(plan, source, reuse=reuse)
     return plan, buf, piece_start
+
+
+def _map_volume_bytes(plan: Plan, planner: Planner, source) -> tuple[MappedBytes, np.ndarray] | None:
+    """The batch's chunks left in memory maps of their files (no read, no copy) when the native gather can take them from
+    there: raw chunks, or zstd chunks with libzstd available, from a source that maps its files."""
+    from ..codecs.volume_gather import native, zstd_native
+
+    if getattr(planner.codec, "name", None) != "volume-chunks" or planner.codec.gpu or len(plan) == 0:
+        return None
+    if native() is None:
+        return None
+    specs = planner.records.row(int(plan.record[0]))["arrays"]
+    ok = {"none"} | ({"zstd"} if zstd_native() else set())
+    if any(specs[a]["compression"] not in ok for a in range(len(planner.codec.arrays))):
+        return None
+    return fetch_mapped(plan, source)
 
 
 def prefetch_plan(source, plan: Plan) -> int:
@@ -546,6 +577,8 @@ def decode_batch_bytes(
             return _finalize_batch_backend(
                 wrapped, backend="torch", layout=eff_layout, modality=mod, transform=planner.chain
             )
+    if isinstance(buf, MappedBytes):  # the fused pass did not take the batch: the other decoders need a buffer
+        buf, piece_start = buf.materialize()
 
     canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
         plan, planner, buf, piece_start, decode_fast=sel, device=device, prepared=prepared
@@ -624,6 +657,7 @@ def build_batch(
         cursor=cursor,
         plan=plan,
         reuse=getattr(planner.codec, "name", None) == "volume-chunks",
+        mapped=not reference and fused_views and backend == "torch" and device == "cpu",
     )
     return decode_batch_bytes(
         planner,
@@ -2455,9 +2489,15 @@ class PlanLoader:
                 )
                 t1 = time.perf_counter()
 
-                buf, piece_start = fetch(
-                    plan, self.source, reuse=getattr(self.planner.codec, "name", None) == "volume-chunks"
-                )
+                got = None
+                if not self.reference and self.fused_views and self.exec_device == "cpu":
+                    got = _map_volume_bytes(plan, planner, self.source)
+                if got is not None:
+                    buf, piece_start = got
+                else:
+                    buf, piece_start = fetch(
+                        plan, self.source, reuse=getattr(self.planner.codec, "name", None) == "volume-chunks"
+                    )
                 t2 = time.perf_counter()
 
                 bytes_read += int(plan.reads.size.sum()) if len(plan.reads.size) else 0
@@ -2480,6 +2520,8 @@ class PlanLoader:
                     and _infer_loader_modality(planner, None, planner.chain) == "vol3d"
                 ):
                     fused = fused_batch(plan, planner, buf, piece_start, self._view_plan, plan.params)
+                if fused is None and isinstance(buf, MappedBytes):
+                    buf, piece_start = buf.materialize()
                 if fused is not None:
                     t3 = t4 = time.perf_counter()
                     _wrap_codec_fast_output(fused, plan, b, self.key)

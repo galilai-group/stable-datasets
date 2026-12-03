@@ -629,6 +629,7 @@ def fused_batch(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_pl
     import torch
 
     from ..codecs.volume_gather import MODE_COPY, MODE_F32_NORM, MODE_LUT, GatherSpec, gather, native, zstd_native
+    from ..loading.plan import MappedBytes
     from .registry import select_fast
 
     lib = native()
@@ -637,6 +638,12 @@ def fused_batch(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_pl
     ctx = _Fused(plan, planner, view_plan, params, dtypes=_TORCH_DTYPES)
     if not ctx.ok or select_fast("view", "vol3d", ctx.bp.signature, "cpu").entry is None:
         return None
+
+    mapped = isinstance(buf, MappedBytes)
+    if mapped and any(
+        st.compression != "none" and not (st.compression == "zstd" and zstd_native()) for st in ctx.streams
+    ):
+        return None  # only raw and native-zstd chunks can be read in place
 
     n = ctx.n
     out: dict[str, Any] = {}
@@ -659,7 +666,7 @@ def fused_batch(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_pl
         box_dst = np.arange(box_org.shape[1], dtype=np.int64) * int(np.prod(box_dim))
         for i in range(n):
             vshape, chunk, off, length = ctx.cells(plan, piece_start, i, st.array)
-            blob, use_zstd = buf, False
+            blob, use_zstd = (0 if mapped else buf), False
             if st.compression == "zstd" and zstd_native():
                 use_zstd = True
             elif st.compression != "none":
@@ -682,10 +689,13 @@ def fused_batch_gpu(plan, planner, buf: np.ndarray, piece_start: np.ndarray, vie
     or pipeline the kernel does not take): the caller then decodes on the CPU."""
     import torch
 
+    from ..loading.plan import MappedBytes
     from .volume_triton import gather_triton, triton_usable
 
     if not triton_usable(device):
         return None
+    if isinstance(buf, MappedBytes):
+        buf, piece_start = buf.materialize()
     ctx = _Fused(plan, planner, view_plan, params, dtypes=_GPU_KINDS)
     if not ctx.ok:
         return None
