@@ -29,6 +29,11 @@
     first fused version); `yuv420_to_rgb_into` caches chroma-row blends (bit-identical output)
   - unified `PatchMask(dims=1)` is fused exactly like `PatchMask1D`: the `ts1d` kernel (`_fold_stage` / `_fold_run`),
     `explain()` (`view_1d_fused`) and the Site-1 sparse byte-range `SeriesPack` read
+  - CUDA loaders pin their batches through `pin_ahead` (3 threads): the volume chunk-bytes batch (shared or pinned
+    `empty_bytes` staging), the Restart-JPEG `JpegClipBatch` and the `H264Batch` are pinned whole, plain or packed, and
+    already-pinned staging is not copied again (`stable_datasets/tests/loading/test_pin_ahead_seams.py`)
+  - CPU view kernels compile with `fastmath={"nnan", "ninf", "nsz", "arcp"}` so a worker that loads a kernel from the
+    numba cache computes the bits of the process that compiled it
   - `infer_storage` aligns the chunks of a `VolumeStorage` to the cubelets of a 3D `PatchMask` (with or without a crop)
 
 - Fused 3D volume decode: `VolumeStorage` batches are built by one native pass per sample and the GPU path has no host
