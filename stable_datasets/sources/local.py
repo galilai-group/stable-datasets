@@ -136,6 +136,12 @@ class LocalSource:
             self._maps.clear()
             self._maps_pid = None
 
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # interpreter shutdown: modules may already be gone
+            pass
+
     @property
     def max_mapped_files(self) -> int:
         """Files kept memory-mapped at once: half the descriptor cap, because a map holds a descriptor too."""

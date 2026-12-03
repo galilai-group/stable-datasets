@@ -188,3 +188,22 @@ def test_a_mapped_source_survives_pickling_and_forks_its_own_maps(tmp_path):
     assert len(clone._maps) == 0
     addr, keep = clone.map_ranges([1], [5], [50])
     assert (_bytes_at(addr[0], 50) == data[1][5:55]).all()
+
+
+def test_a_source_dropped_without_close_gives_its_descriptors_back(tmp_path):
+    import gc
+    import os
+
+    def held():
+        return sum(
+            os.path.realpath(f"/proc/self/fd/{fd}").startswith(str(tmp_path)) for fd in os.listdir("/proc/self/fd")
+        )
+
+    paths, _ = _files(tmp_path, n=3)
+    src = LocalSource(paths)
+    out = np.zeros(30, np.uint8)
+    src.read_into([0, 1, 2], [0, 0, 0], [10, 10, 10], out, [0, 10, 20])
+    assert held() == 3
+    del src
+    gc.collect()
+    assert held() == 0
