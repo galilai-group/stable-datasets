@@ -455,14 +455,15 @@ def fetch_batch_bytes(
     drop_last: bool = False,
     cursor: int = 0,
     plan: Plan | None = None,
+    reuse: bool = False,
 ) -> tuple[Plan, np.ndarray, np.ndarray]:
     """CPU stage of codec-plan mode: plan batch ``b`` (unless ``plan`` already is it) and read its compressed bytes
-    (no decode)."""
+    (no decode). ``reuse`` reads into the thread's scratch buffer (see ``fetch``)."""
     if plan is None:
         plan, _ = _plan_for_batch(
             planner, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
         )
-    buf, piece_start = fetch(plan, source)
+    buf, piece_start = fetch(plan, source, reuse=reuse)
     return plan, buf, piece_start
 
 
@@ -622,6 +623,7 @@ def build_batch(
         drop_last=drop_last,
         cursor=cursor,
         plan=plan,
+        reuse=getattr(planner.codec, "name", None) == "volume-chunks",
     )
     return decode_batch_bytes(
         planner,
@@ -2453,7 +2455,9 @@ class PlanLoader:
                 )
                 t1 = time.perf_counter()
 
-                buf, piece_start = fetch(plan, self.source)
+                buf, piece_start = fetch(
+                    plan, self.source, reuse=getattr(self.planner.codec, "name", None) == "volume-chunks"
+                )
                 t2 = time.perf_counter()
 
                 bytes_read += int(plan.reads.size.sum()) if len(plan.reads.size) else 0
