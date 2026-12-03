@@ -158,7 +158,7 @@ class TestBuilderIntegration:
         assert len(pickle.dumps(ds)) < 4096
 
     def test_builder_warm_cache_skips_rebuild(self, tmp_path):
-        _TinyBuilder(split="train", processed_cache_dir=str(tmp_path))
+        _TinyBuilder(split="train", processed_cache_dir=str(tmp_path)).download()
         shard_dirs = [d for d in tmp_path.iterdir() if d.is_dir()]
         assert len(shard_dirs) == 1
         mtimes = {f: f.stat().st_mtime for f in shard_dirs[0].iterdir()}

@@ -15,6 +15,9 @@ once, stored on its own, and reused; the canonical cache is never changed.
     fast = ds.materialize("/scratch/cifar-128", max_side=128)                   # the same, from a loaded dataset
     fast = CIFAR10(split="train", storage=ResizedImageStorage(max_side=128))    # the same, spelled as a layout
 
+``ds.materialize(path, **options)`` also takes ``storage=`` (a whole layout, such as ``VolumeStorage(chunk=32)``). To
+let a loader's pipeline pick the layout instead, see :doc:`auto_materialize` (``loader.materialize("separate")``).
+
 Options are the fields of the codec's prep (``codec.prepare(raw, **opts)``): a bad option fails before any download.
 
 =========  =============================================================================================

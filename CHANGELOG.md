@@ -120,6 +120,30 @@
   - Site-2: `ts1d.window_norm_aug` folds `NanFill`, `InstanceNorm1D`, `GaussianNoise`, `RandomScale` and a final
     `PatchMask1D` into one in-cache pass (CPU) or one pass per batch (CUDA); `PatchMask1D` is `view_1d_fused`, not
     `trailing_eager`, in `explain()`; the stateless noise stream is unchanged bit for bit but about 3x faster
+- Lazy datasets and loader-driven materialization (`docs/source/introduction/auto_materialize.rst`,
+  `stable_datasets/auto.py`, `lazy.py`, `recipe.py`, `stable_datasets/tests/loading/test_auto_materialize.py`)
+  - **Breaking:** creating a builder dataset (`CIFAR10(split="train")`) no longer downloads or builds anything: it
+    returns a `LazyStableDataset` that holds its recipe, binds to the store when one is on disk, and builds the
+    canonical store once on first access (`ds[0]`, `len(ds)`, `iter(loader)`) or `ds.download()`. Code that assumed
+    the cache exists after construction calls `.download()`. An invalid `split` raises at the first access. The first
+    build of a dataset of baseline JPEGs writes restart-coded JPEG (lossless, `ResizedImageStorage()`); other datasets keep
+    the row layout
+  - `loader.materialize(mode, *, into=None, storage=None, **overrides)` and `ds.loader(..., materialize=False |
+    "separate" | "in_place")`: `mode` is required (`True` and `"auto"` raise), `"separate"` delegates to
+    `ds.materialize` (provenance lookup, a repeat call is a no-op, `ds` untouched), `"in_place"` replaces the store `ds`
+    reads (lossless `ds.reencode()` when restart markers are enough, else a staged build swapped in by rename), `into=`
+    belongs to `"separate"`, `storage=` replaces the inferred layout and `**overrides` change only the fields they name;
+    a dataset that already has the layout returns the same loader at once
+  - on a dataset that is not built, `materialize` downloads and converts straight into the target layout (no raw copy);
+    `ds.loader(...)` of such a dataset returns a loader that waits until it is used
+  - `infer_storage(loader, **overrides)` reads the transform chain: restart-coded JPEG for images (never downscaled),
+    `VideoStorage(codec, short_edge)` for video (`"jpeg"` for `PatchMask` or `stride > 1`, else `"h264"`),
+    `VolumeStorage(chunk)` aligned to a 3D crop; `explain()` prints a one-line `tip: call loader.materialize(...)` when
+    it would help
+  - multi-rank: rank 0 writes once, the others wait on `torch.distributed.barrier()` (or the file lock) and open the
+    result; `VolumeStorage` and volume features can be materialized (`ds.materialize(storage=VolumeStorage(...))`)
+  - `ds.materialize(path, ..., storage=...)`, `StableDataset.download()` and `StableDataset.is_built`
+
 - M4.1 `ds.reencode(...)`: change how a store's media are encoded one Lance fragment at a time, so the disk never holds
   a second copy (`docs/source/introduction/reencode.rst`, `examples/reencode.py`,
   `stable_datasets/tests/storage/test_reencode.py`)

@@ -25,6 +25,7 @@ import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -63,6 +64,9 @@ class StableDataset:
     3. **Indexed view** — pass ``_indices=array`` to create a virtual view
        sharing the same backend.  Zero data copying.
     """
+
+    # A dataset whose store is not on disk yet holds the recipe that builds it here (see stable_datasets.lazy).
+    _binding = None
 
     def __init__(
         self,
@@ -457,6 +461,7 @@ class StableDataset:
         path: Path | str | None = None,
         spec: Mapping | None = None,
         *,
+        storage: Storage | None = None,
         overwrite: bool = False,
         workers: int | None = None,
         on_error: str = "raise",
@@ -472,17 +477,34 @@ class StableDataset:
         ``overwrite=True``. The result is a dataset like any other, and can be materialized again (a warning says when
         that would upscale or re-encode lossily). See :mod:`stable_datasets.materialize`.
 
+        ``storage=ResizedImageStorage(...)`` / ``VideoStorage(...)`` / ``VolumeStorage(...)`` is the same copy spelled as
+        the layout it is written in (its ``spec(features)`` are the options).
+
         ``on_error="skip"`` / ``"quarantine"`` drop the rows that cannot be converted (the latter records them in the
         store's ``quarantine.jsonl``; see :meth:`quarantine_report`); ``max_corrupt_ratio`` aborts when too many fail.
         """
-        from .materialize import materialize_dataset
-
+        if storage is not None:
+            if spec is not None or opts:
+                raise TypeError("pass the options as storage=, spec= or keywords, not several")
+            spec = storage.spec(self.features)
         if spec is not None and opts:
             raise TypeError("pass the options as spec= or as keywords, not both")
+        return self._materialize(
+            path,
+            spec if spec is not None else opts,
+            overwrite=overwrite,
+            workers=workers,
+            on_error=on_error,
+            max_corrupt_ratio=max_corrupt_ratio,
+        )
+
+    def _materialize(self, path, spec, *, overwrite, workers, on_error, max_corrupt_ratio) -> StableDataset:
+        from .materialize import materialize_dataset
+
         return materialize_dataset(
             self,
             path,
-            spec if spec is not None else opts,
+            spec,
             overwrite=overwrite,
             workers=workers,
             on_error=on_error,
@@ -651,8 +673,38 @@ class StableDataset:
         )
         return self._shallow_copy(_video_decode_config=next_config, backend=backend, num_rows=backend.num_rows)
 
-    def loader(self, batch_size: int, **kwargs):
+    @property
+    def is_built(self) -> bool:
+        """Whether this dataset's store is on disk (False only for a dataset built lazily that no one has read yet)."""
+        return True
+
+    def download(self) -> StableDataset:
+        """This dataset with its store on disk: a dataset built lazily downloads and builds it now (it would on first
+        access anyway); one that is on disk is returned as it is."""
+        return self
+
+    def _adopt(self, other: StableDataset) -> None:
+        """Read ``other``'s store from now on: an in-place materialize replaced the one this dataset was reading."""
+        self.__dict__.update(
+            _features=other._features,
+            _info=other._info,
+            _storage=other._storage,
+            _backend=other._backend,
+            _num_rows=other._num_rows,
+            _cache_dir=other._cache_dir,
+            _indices=None,
+        )
+        self._formatter = get_formatter(
+            self._format_type, self._features, decode_images=self._decode_images, cache_dir=self._cache_dir
+        )
+
+    def loader(self, batch_size: int, *, materialize: Literal[False, "separate", "in_place"] = False, **kwargs):
         """A batch loader over this dataset, from its storage (``stable_datasets.storage``).
+
+        ``materialize=False`` (the default) never writes anything. ``"separate"`` / ``"in_place"`` first write the layout
+        this loader's pipeline wants, as ``ds.loader(...).materialize(mode)`` does (see :mod:`stable_datasets.auto`): a
+        separate dataset (this one is untouched) or this dataset's own store replaced. Destinations, layouts and
+        overrides go through the chained ``.materialize(mode, into=..., storage=..., **overrides)``.
 
         Pass ``backend="jax"`` (optional ``pip install stable-datasets[jax]``) to receive ``jax.Array`` batches;
         ``layout`` selects ``"NCHW"`` or ``"NHWC"`` (default ``"NCHW"`` for torch, ``"NHWC"`` for jax).
@@ -666,7 +718,17 @@ class StableDataset:
         Plain callables in ``transforms`` that no translator lowers into a native fused op emit a
         ``FusionBreakWarning`` once; pass ``warn_fusion_breaks=False`` to silence it.
         """
-        return self.storage.loader(self, batch_size, **kwargs)
+        from .auto import DeferredLoader, LoaderPlan, check_flag
+
+        check_flag(materialize)
+        plan = LoaderPlan(self, batch_size, dict(kwargs))
+        if materialize:
+            return plan.materialize(materialize).build()
+        if not self.is_built:
+            return DeferredLoader(plan)
+        loader = self.storage.loader(self, batch_size, **kwargs)
+        loader._plan = plan
+        return loader
 
     def make_sampler(self, kind: str = "shard_shuffle", **kwargs):
         """Return a backend-aware ``torch.utils.data.Sampler`` for this dataset.

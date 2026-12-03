@@ -157,7 +157,7 @@ def test_step1_reuses_the_target_without_downloading_or_iterating(kw):
 
 
 def test_step2_converts_from_the_canonical_cache_with_zero_redownload(kw, tmp_path):
-    canonical = load_dataset(Pictures, split="train", **kw)
+    canonical = load_dataset(Pictures, split="train", **kw).download()
     Pictures.calls.clear()
     target = tmp_path / "small"
     ds = load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
@@ -184,9 +184,9 @@ def test_all_splits_go_to_one_directory_each(kw, tmp_path):
 
 
 def test_plain_and_materialized_loads_do_not_duplicate_caches(kw):
-    load_dataset(Pictures, split="train", **kw)
+    load_dataset(Pictures, split="train", **kw).download()
     load_dataset(Pictures, split="train", materialize={"max_side": 8}, **kw)
-    load_dataset(Pictures, split="train", **kw)
+    load_dataset(Pictures, split="train", **kw).download()
     names = [p.name for p in Path(kw["processed_cache_dir"]).iterdir() if p.is_dir()]
     assert len(names) == 2 and sum(".m-" in n for n in names) == 1
 
@@ -469,7 +469,7 @@ def test_codecs_and_materialize_pass_the_pyarrow_ruff_rule():
 def test_concurrent_materializers_convert_once(kw, tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    canonical = load_dataset(Pictures, split="train", **kw)
+    canonical = load_dataset(Pictures, split="train", **kw).download()
     calls = []
     original = ImagePrep.__call__
     monkeypatch.setattr(ImagePrep, "__call__", lambda self, raw: calls.append(1) or original(self, raw))

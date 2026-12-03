@@ -180,13 +180,18 @@ def resample(array: np.ndarray, spacing, target, *, order: int = 1) -> np.ndarra
 class VolumePrep(Prep):
     """spacing: target voxel spacing in mm along (D, H, W) (a number for all three); a volume with a different spacing
     is resampled, and one with no spacing is an error. dtype: the stored dtype. order: spline order of the resampling
-    (0 for label maps, the default 1 for images)."""
+    (0 for label maps, the default 1 for images). chunk, compression, level: how the volume is chunked and compressed
+    when ``materialize`` writes it (None: the column's own)."""
 
     feature = "Volume"
+    stored_format = "volume"
 
     spacing: tuple[float, float, float] | float | None = None
     dtype: str | None = None
     order: int = 1
+    chunk: int | tuple[int, int, int] | None = None
+    compression: str | None = None
+    level: int | None = None
 
     def __post_init__(self):
         if self.spacing is not None:
@@ -199,6 +204,10 @@ class VolumePrep(Prep):
             np.dtype(self.dtype)
         if self.order not in range(6):
             raise ValueError(f"order must be a spline order 0..5, got {self.order!r}")
+        if self.chunk is not None:
+            object.__setattr__(self, "chunk", chunk_shape(self.chunk))
+        if self.compression is not None and self.compression not in COMPRESSIONS:
+            raise ValueError(f"compression must be one of {COMPRESSIONS}, got {self.compression!r}")
 
     def __call__(self, raw) -> VolumeData:
         vol = load_volume(raw)
@@ -213,7 +222,12 @@ class VolumePrep(Prep):
         return VolumeData(np.ascontiguousarray(array), spacing, vol.affine)
 
     def output_feature(self, feature):
-        return feature
+        """``feature`` with this prep's chunking, compression, spacing and (image volumes) dtype."""
+        settings = {"chunk": self.chunk, "compression": self.compression, "level": self.level, "spacing": self.spacing}
+        if feature.kind != "label":
+            settings["dtype"] = self.dtype
+        settings = {k: v for k, v in settings.items() if v is not None}
+        return feature.replace(**settings) if settings else feature
 
 
 def _cast(array: np.ndarray, dtype: np.dtype) -> np.ndarray:

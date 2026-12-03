@@ -2,7 +2,7 @@
 
 `stable-datasets` is a research-oriented dataset library for images, time series/audio, and video. It is built around a simple idea: dataset onboarding should be easy, storage should be explicit, and the object you load should already be usable in PyTorch-style training code.
 
-The library ships dataset builders under `stable_datasets/images/`, `stable_datasets/timeseries/`, and `stable_datasets/video/`. On first load, a builder downloads raw assets, writes a processed cache, and returns a map-style `StableDataset` or `StableDatasetDict`. After that, repeated loads hit the processed cache directly.
+The library ships dataset builders under `stable_datasets/images/`, `stable_datasets/timeseries/`, and `stable_datasets/video/`. Creating a dataset is instant and lazy: nothing is downloaded or built until the first access (`ds[0]`, `len(ds)`, `ds.loader(...)`, or `ds.download()`), which downloads the raw assets and writes the processed cache once. After that, repeated loads hit the processed cache directly. `loader.materialize("separate")` / `loader.materialize("in_place")` write the layout a loader's pipeline wants (see `docs/source/introduction/auto_materialize.rst`).
 
 ## What This Library Is For
 

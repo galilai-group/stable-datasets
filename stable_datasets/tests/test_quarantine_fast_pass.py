@@ -29,6 +29,7 @@ from stable_datasets import quarantine as quarantine_module
 from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_header, reset_image_prep_stats
 from stable_datasets.quarantine import QUARANTINE_FILE, CorruptRatioExceeded, ErrorPolicy, classify
 from stable_datasets.splits import SplitGenerator
+from stable_datasets.storage import RowStorage
 
 
 # -- fixtures: JPEGs of every kind the header pass has to tell apart ---------------------------------------------------
@@ -306,7 +307,7 @@ def _sidecar(ds) -> list[dict]:
 def test_build_raise_is_the_default_and_aborts_on_a_transient_error(kw, monkeypatch):
     _mixed(monkeypatch)
     with pytest.raises(requests.ConnectionError):
-        load_dataset(Scrape, split="train", **kw)
+        load_dataset(Scrape, split="train", **kw).download()
 
 
 def test_build_skip_drops_the_bad_items_and_writes_no_sidecar(kw, monkeypatch):
@@ -352,7 +353,7 @@ def test_a_clean_build_with_quarantine_writes_no_sidecar(kw, monkeypatch):
 def test_only_the_stored_bytes_of_a_good_item_are_unchanged(kw, monkeypatch):
     items = [baseline(0), b"junk", restart_coded(1)]
     monkeypatch.setattr(Scrape, "items", items)
-    ds = load_dataset(Scrape, split="train", on_error="skip", **kw)
+    ds = load_dataset(Scrape, split="train", on_error="skip", storage=RowStorage(), **kw)
     assert ds._backend.take(np.array([0, 1])).rows()[0]["image"] == items[0]
     assert ds._backend.take(np.array([0, 1])).rows()[1]["image"] == items[2]
 
@@ -369,7 +370,7 @@ def test_other_columns_of_a_failed_item_are_kept_for_the_retry(kw, monkeypatch):
 def _canonical_with_a_stored_bad_image(kw, monkeypatch):
     """A canonical dataset (no screening, it is lossless) that holds good images and two bad ones."""
     monkeypatch.setattr(Scrape, "items", [baseline(0), restart_coded(1), b"junk", baseline(3), baseline(4)[:-60]])
-    return load_dataset(Scrape, split="train", **kw)
+    return load_dataset(Scrape, split="train", **kw).download()
 
 
 def test_materialize_raise_aborts_on_a_corrupt_image(kw, monkeypatch, tmp_path):
@@ -404,7 +405,7 @@ def test_materialize_quarantine_through_load_dataset_streams(kw, monkeypatch, tm
 def test_materialize_counts_fast_pass_hits(kw, monkeypatch, tmp_path):
     items = [restart_coded(i) for i in range(4)] + [baseline(4), progressive(5), rotated(6)]
     monkeypatch.setattr(Scrape, "items", items)
-    canonical = load_dataset(Scrape, split="train", **kw)
+    canonical = load_dataset(Scrape, split="train", **kw).download()
     reset_image_prep_stats()
     ds = canonical.materialize(tmp_path / "m", max_side=64)
     assert image_prep_stats() == {"passthrough": 4, "recode": 1, "decoded": 2}
@@ -455,7 +456,7 @@ def test_video_stores_reject_on_error(kw, tmp_path):
 def test_max_corrupt_ratio_stops_a_build_without_a_half_built_cache(kw, monkeypatch, small_sample):
     monkeypatch.setattr(Scrape, "items", [baseline(i % 3) if i % 2 else b"junk" for i in range(40)])
     with pytest.raises(CorruptRatioExceeded, match="max_corrupt_ratio=10.0%"):
-        load_dataset(Scrape, split="train", on_error="quarantine", max_corrupt_ratio=0.1, **kw)
+        load_dataset(Scrape, split="train", on_error="quarantine", max_corrupt_ratio=0.1, **kw).download()
     cache = next(p for p in Path(kw["processed_cache_dir"]).iterdir() if p.is_dir())
     assert not (cache / "_metadata.json").exists()
     lines = (cache / QUARANTINE_FILE).read_text().splitlines()
@@ -465,7 +466,7 @@ def test_max_corrupt_ratio_stops_a_build_without_a_half_built_cache(kw, monkeypa
 def test_a_later_clean_build_replaces_the_stale_sidecar(kw, monkeypatch, small_sample):
     monkeypatch.setattr(Scrape, "items", [b"junk"] * 20)
     with pytest.raises(CorruptRatioExceeded):
-        load_dataset(Scrape, split="train", on_error="quarantine", max_corrupt_ratio=0.1, **kw)
+        load_dataset(Scrape, split="train", on_error="quarantine", max_corrupt_ratio=0.1, **kw).download()
     monkeypatch.setattr(Scrape, "items", [baseline(i) for i in range(6)])
     ds = load_dataset(Scrape, split="train", on_error="quarantine", max_corrupt_ratio=0.1, **kw)
     assert len(ds) == 6 and ds.quarantine_report().total == 0 and not (ds._cache_dir / QUARANTINE_FILE).exists()
@@ -480,7 +481,7 @@ def test_max_corrupt_ratio_does_not_trip_below_the_ratio_or_the_minimum(kw, monk
 def test_a_short_stream_is_judged_at_the_end(kw, monkeypatch):
     monkeypatch.setattr(Scrape, "items", [b"junk", b"junk", baseline(0)])
     with pytest.raises(CorruptRatioExceeded, match="2 of 3 items failed"):
-        load_dataset(Scrape, split="train", on_error="skip", max_corrupt_ratio=0.5, **kw)
+        load_dataset(Scrape, split="train", on_error="skip", max_corrupt_ratio=0.5, **kw).download()
 
 
 def test_max_corrupt_ratio_stops_materialize(kw, monkeypatch, tmp_path, small_sample):
@@ -573,7 +574,9 @@ def test_retry_from_the_recorded_file_path(kw, monkeypatch, tmp_path):
     state["down"] = False
     again = ds.retry_quarantined()
     assert len(again) == 3 and again.quarantine_report().total == 0
-    assert again._backend.take(np.array([2])).rows()[0]["image"] == file.read_bytes()
+    recovered = again._backend.take(np.array([2])).rows()[0]["image"]
+    assert jpeg_header(recovered).restart_interval == 1, "a row added to a restart-coded store is restart-coded"
+    np.testing.assert_array_equal(np.asarray(PILImage.open(io.BytesIO(recovered))), np.asarray(PILImage.open(file)))
 
 
 def test_retry_in_a_materialized_store_prepares_the_recovered_image(kw, monkeypatch, tmp_path):

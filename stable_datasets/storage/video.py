@@ -86,6 +86,24 @@ class VideoStorage(Storage):
             (f.settings for f in features.values() if isinstance(f, Video) and f.storage in Video.STORES), None
         )
 
+    def spec(self, features: Features) -> dict:
+        """The ``materialize`` options that mean this layout: ``{video column: VideoPrep options}``."""
+        from ..features.video import Video
+
+        options = {
+            "codec": self.codec,
+            "fps": self.fps,
+            "short_edge": self.short_edge,
+            "crf": self.crf,
+            "keyint": self.keyint,
+            "canvas": self.canvas,
+            "quality": self.quality,
+        }
+        columns = [name for name, f in features.items() if isinstance(f, Video)]
+        if not columns:
+            raise ValueError("VideoStorage needs a Video column")
+        return {name: dict(options) for name in columns}
+
     def apply(self, features: Features) -> Features:
         from ..features.video import Video
         from ..schema import Features

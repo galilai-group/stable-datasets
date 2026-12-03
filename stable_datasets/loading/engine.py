@@ -26,6 +26,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from ..auto import hint
 from ..fallbacks import active_fallbacks, warn_once
 from ..fast.jax._core import resolve_backend_layout
 from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
@@ -235,6 +236,8 @@ class LoaderExplainReport:
     """``describe()`` of the loader's byte source, when it has one (``ObjectSource``)."""
     fallbacks: tuple[tuple[str, str], ...] = ()
     """``(key, message)`` of every ``PerformanceWarning`` fallback taken in this process (``stable_datasets.fallbacks``)."""
+    tip: str | None = None
+    """What materializing would change, when it would speed this loader up (see :mod:`stable_datasets.auto`)."""
 
     def __str__(self) -> str:
         lines = [
@@ -283,6 +286,8 @@ class LoaderExplainReport:
             )
             for key, message in self.fallbacks:
                 lines.append(f"    - [{key}] {message.removeprefix('stable_datasets: ')}")
+        if self.tip is not None:
+            lines.append(f"  {self.tip}")
         if self.analyze is not None:
             a = self.analyze
             dct_part = f", dct_scale={a.effective_dct_scale}" if a.effective_dct_scale is not None else ""
@@ -1618,6 +1623,8 @@ class PlanLoader:
     ``(seed, epoch, sample_pos, ...)`` rather than on its batch. See ``docs/source/introduction/resume.rst``.
     """
 
+    _plan = None  # the LoaderPlan of the ds.loader(...) call that built this loader (materialize, explain's tip)
+
     def __init__(
         self,
         planner: Planner | None,
@@ -2280,6 +2287,27 @@ class PlanLoader:
             on_done=check_deferred,
         )
 
+    def materialize(
+        self, mode: Literal["separate", "in_place"], *, into=None, storage=None, **overrides
+    ) -> PlanLoader:
+        """This loader over the layout its pipeline wants (see :mod:`stable_datasets.auto`), written once.
+
+        ``mode="separate"`` writes another dataset (``ds.materialize``: a repeat call finds it and writes nothing) and
+        leaves ``ds`` as it is; ``mode="in_place"`` replaces the store of ``ds``, which then reads the new one. There is
+        no default: neither is a safe guess. ``into`` is the destination of a separate dataset; ``storage`` replaces the
+        inferred layout and ``overrides`` (``short_edge=256``, ``chunk=32``, ...) change only the fields they name on
+        it. Returns a new loader (this one is closed) over the same ``ds.loader(...)`` arguments, or this one when the
+        dataset already has the layout. Call it before iterating: the new loader starts from the first batch.
+        """
+        from ..auto import plan_of
+
+        plan = plan_of(self)
+        made = plan.materialize(mode, into=into, storage=storage, **overrides)
+        if made is plan:
+            return self
+        self.close()
+        return made.build()
+
     def close(self) -> None:
         """Stop the DataLoader workers now (persistent workers otherwise live until the loader is collected)."""
         for stream in self._cuda_streams.values():
@@ -2483,6 +2511,7 @@ class PlanLoader:
             shm=self.shm_estimate(),
             source=_describe_source(self.source) if self._dataset_spec is None else None,
             fallbacks=tuple(active_fallbacks().items()),
+            tip=hint(self) if self._plan is not None else None,
         )
 
     def _run_analyze(self, num_batches: int) -> AnalyzeStats:

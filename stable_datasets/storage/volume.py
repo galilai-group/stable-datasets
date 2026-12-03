@@ -68,6 +68,21 @@ class VolumeStorage(RowStorage):
 
         return cls() if any(isinstance(f, Volume) for f in features.values()) else None
 
+    def spec(self, features) -> dict:
+        """The ``materialize`` options that mean this layout: ``{volume column: VolumePrep options}``."""
+        options = {k: getattr(self, k) for k in ("chunk", "compression", "level", "spacing", "dtype")}
+        columns = volume_columns(features)
+        if not columns:
+            raise ValueError("VolumeStorage needs at least one Volume column")
+        return {
+            name: {
+                k: v
+                for k, v in options.items()
+                if v is not None and not (k == "dtype" and features[name].kind == "label")
+            }
+            for name in columns
+        }
+
     def apply(self, features):
         from ..features.volume import Volume
         from ..schema import Features

@@ -124,7 +124,7 @@ def test_header_pass_falls_back_to_a_decode_when_nothing_can_recode_losslessly(m
 def test_materialize_quarantine_works_on_either_path(path, kw, monkeypatch, tmp_path):
     items = [restart_coded(0), baseline(1), b"junk", progressive(3), baseline(4)[:-60], rotated(5)]
     monkeypatch.setattr(Scrape, "items", items)
-    canonical = load_dataset(Scrape, split="train", **kw)
+    canonical = load_dataset(Scrape, split="train", **kw).download()
     reset_image_prep_stats()
     ds = canonical.materialize(tmp_path / "q", max_side=64, on_error="quarantine")
     assert len(ds) == 4

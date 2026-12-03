@@ -22,7 +22,8 @@ class Prep:
     """Base of the per-codec preps. A subclass names the feature it prepares and implements ``__call__``."""
 
     feature: ClassVar[str]
-    # How materialize turns a stored value into the ``raw`` a prep reads ("raw": as stored; "numpy": decoded).
+    # How materialize turns a stored value into the ``raw`` a prep reads ("raw": as stored; "numpy": decoded; "volume":
+    # a volume with its spacing and affine).
     stored_format: ClassVar[str] = "numpy"
 
     @classmethod
@@ -64,8 +65,9 @@ def prep_classes() -> dict[str, type[Prep]]:
     from .series import SeriesPrep
     from .text import TextPrep
     from .video import VideoPrep
+    from .volume import VolumePrep
 
-    return {c.feature: c for c in (ImagePrep, AudioPrep, SeriesPrep, TextPrep, VideoPrep)}
+    return {c.feature: c for c in (ImagePrep, AudioPrep, SeriesPrep, TextPrep, VideoPrep, VolumePrep)}
 
 
 def prep_class(feature) -> type[Prep] | None:

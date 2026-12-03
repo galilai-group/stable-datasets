@@ -18,6 +18,7 @@ from stable_datasets.codecs import (
     SeriesPrep,
     TextPrep,
     VideoPrep,
+    VolumePrep,
     jpeg_restart,
     prep_class,
     prep_classes,
@@ -57,6 +58,7 @@ def test_every_media_feature_has_a_prep():
         "Series": SeriesPrep,
         "Text": TextPrep,
         "Video": VideoPrep,
+        "Volume": VolumePrep,
     }
     assert prep_class(Image()) is ImagePrep and prep_class(Audio()) is AudioPrep
     assert prep_class(Series("float32")) is SeriesPrep and prep_class(Text()) is TextPrep

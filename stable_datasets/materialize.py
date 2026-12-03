@@ -89,6 +89,13 @@ def resolve_spec(features: Features, opts: Mapping) -> dict[str, Prep]:
     return spec
 
 
+def store_features(features: Features, doc: dict) -> Features:
+    """The features of a store whose ``materialize.json`` is ``doc``: ``features`` (those the builder declares) with the
+    recorded options applied, for a canonical cache that an in-place materialize replaced."""
+    opts = {name: {k: v for k, v in prep.items() if k != "kind"} for name, prep in doc["spec"].items()}
+    return _layout(features, resolve_spec(features, opts))[2]
+
+
 def _spec_json(spec: Mapping[str, Prep]) -> dict:
     return json.loads(json.dumps({name: prep.describe() for name, prep in sorted(spec.items())}))
 
@@ -183,8 +190,10 @@ def _layout(features: Features, spec: Mapping[str, Prep]):
     loadable with the planner's FAST decode); a video column is a ``VideoStorage``; the rest is plain rows."""
     from .codecs.image import ImagePrep
     from .codecs.video import VideoPrep
+    from .codecs.volume import VolumePrep
     from .storage.resized import ResizedImageStorage
     from .storage.rows import RowStorage
+    from .storage.volume import VolumeStorage
 
     out = Features({name: spec[name].output_feature(f) if name in spec else f for name, f in features.items()})
     videos = [name for name, prep in spec.items() if isinstance(prep, VideoPrep)]
@@ -193,6 +202,15 @@ def _layout(features: Features, spec: Mapping[str, Prep]):
             raise ValueError("a video column is materialized on its own: it becomes a VideoStorage store")
         storage = spec[videos[0]].storage()
         return storage, {}, storage.apply(out)
+    volumes = {name: prep for name, prep in spec.items() if isinstance(prep, VolumePrep)}
+    if volumes:
+        if len(volumes) != len(spec):
+            raise ValueError("volume columns are materialized on their own: they become a VolumeStorage store")
+        layouts = {(p.chunk, p.compression, p.level, p.spacing) for p in volumes.values()}
+        if len(layouts) != 1:
+            raise ValueError("every volume column of a store is chunked and compressed alike: give them one layout")
+        chunk, compression, level, spacing = layouts.pop()
+        return VolumeStorage(chunk=chunk, compression=compression, level=level, spacing=spacing), spec, out
     images = {name: prep for name, prep in spec.items() if isinstance(prep, ImagePrep)}
     first = next(iter(images.values()), None)
     if first is not None and all(p.describe() == first.describe() for p in images.values()):
@@ -277,8 +295,10 @@ def materialize_split(
     default_dir: Path,
     on_error: str = "raise",
     max_corrupt_ratio: float | None = None,
+    in_place: bool = False,
 ):
-    """One split's materialized dataset by the three-step lookup (see the module docstring).
+    """One split's materialized dataset by the three-step lookup (see the module docstring). ``in_place`` records that
+    the store replaces (or is) the canonical cache of its source, so a builder opens it as that split.
 
     ``source_id`` names the source (a canonical cache directory, or a materialized store's id); ``rows`` is a hash of
     a view's rows. ``canonical()`` is the dataset when it is cached locally, else None; ``stream()`` is the builder's
@@ -337,6 +357,7 @@ def materialize_split(
                 "chain": [*(previous or {}).get("chain", []), *([previous["spec"]] if previous else [])],
                 "num_rows": meta.num_rows,
                 "layout": storage.layout,
+                **({"in_place": True} if in_place else {}),
             }
             (tmp / MATERIALIZE_FILE).write_text(json.dumps(doc, indent=2))
             _publish(tmp, target)
@@ -376,6 +397,7 @@ def materialize_dataset(
     workers: int | None = None,
     on_error: str = "raise",
     max_corrupt_ratio: float | None = None,
+    in_place: bool = False,
 ):
     """``ds.materialize``: the dataset (or its selected rows) materialized at ``path`` (None: next to its cache)."""
     cache = ds._cache_dir
@@ -399,6 +421,7 @@ def materialize_dataset(
         default_dir=Path(cache),
         on_error=on_error,
         max_corrupt_ratio=max_corrupt_ratio,
+        in_place=in_place,
     )
 
 
@@ -418,6 +441,7 @@ def materialize_builder(
     generators: Callable[[], list],
     on_error: str = "raise",
     max_corrupt_ratio: float | None = None,
+    in_place: bool = False,
 ) -> dict:
     """``{split name: dataset}`` for ``load_dataset(..., materialize=opts)``. ``path`` is the store of ``split``, or
     the directory of ``<split>`` stores when every split is wanted; None picks a directory next to the canonical
@@ -464,5 +488,6 @@ def materialize_builder(
             default_dir=local or target,
             on_error=on_error,
             max_corrupt_ratio=max_corrupt_ratio,
+            in_place=in_place,
         )
     return out

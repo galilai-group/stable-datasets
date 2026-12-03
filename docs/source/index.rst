@@ -46,6 +46,7 @@ If you would like to start testing or contribute to ``stable-datasets`` then ple
    introduction/video_storage
    introduction/volume_storage
    introduction/materialize
+   introduction/auto_materialize
    introduction/reencode
    introduction/resume
    introduction/scaling

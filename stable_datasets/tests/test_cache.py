@@ -179,7 +179,7 @@ class TestBuilderIntegration:
         assert [ds[i]["x"] for i in range(20)] == list(range(20))
 
     def test_builder_warm_cache_skips_rebuild(self, tmp_path):
-        _TinyBuilder(split="train", processed_cache_dir=str(tmp_path))
+        _TinyBuilder(split="train", processed_cache_dir=str(tmp_path)).download()
         (cache_dir,) = (d for d in tmp_path.iterdir() if d.is_dir())
         mtimes = {f: f.stat().st_mtime for f in cache_dir.rglob("*") if f.is_file()}
         ds2 = _TinyBuilder(split="train", processed_cache_dir=str(tmp_path))
@@ -208,9 +208,9 @@ class _SchemaBuilder(BaseDatasetBuilder):
 
 class TestSchemaChanges:
     def test_feature_change_rebuilds_cache(self, tmp_path, monkeypatch):
-        first = _SchemaBuilder(split="train", processed_cache_dir=tmp_path)
+        first = _SchemaBuilder(split="train", processed_cache_dir=tmp_path).download()
         monkeypatch.setattr(_SchemaBuilder, "names", [*_SchemaBuilder.names[:-1], "renamed"])
-        second = _SchemaBuilder(split="train", processed_cache_dir=tmp_path)
+        second = _SchemaBuilder(split="train", processed_cache_dir=tmp_path).download()
 
         assert first.features["y"].names[-1] == "class_5"
         assert second.features["y"].names[-1] == "renamed"

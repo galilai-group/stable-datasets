@@ -201,7 +201,7 @@ def test_second_materialize_is_a_cache_hit_and_leaves_the_store_untouched(kw, tm
 
 
 def test_materialize_from_the_canonical_cache_never_redownloads(kw, tmp_path):
-    canonical = load_dataset(Pictures, split="train", **kw)
+    canonical = load_dataset(Pictures, split="train", **kw).download()
     Pictures.calls.clear()
     ds = canonical.materialize(tmp_path / "small", max_side=16)
     assert Pictures.calls == [] and _size(ds[0]["image"]) == (16, 12)
@@ -312,7 +312,7 @@ def test_a_stale_tmp_from_a_crashed_run_is_replaced(kw, tmp_path):
 
 
 def test_concurrent_materializers_convert_once_and_share_one_store(kw, tmp_path, monkeypatch, make_loader):
-    canonical = load_dataset(Pictures, split="train", **kw)
+    canonical = load_dataset(Pictures, split="train", **kw).download()
     calls = []
     original = ImagePrep.__call__
     monkeypatch.setattr(ImagePrep, "__call__", lambda self, raw: calls.append(1) or original(self, raw))

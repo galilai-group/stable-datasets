@@ -247,7 +247,7 @@ def test_base_builder_decode_video_rejects_non_video_dataset(tmp_path):
 
 
 def test_base_builder_processed_cache_dir_is_used(tmp_path):
-    ds = _TinyLocalBuilder(split="train", processed_cache_dir=str(tmp_path))
+    ds = _TinyLocalBuilder(split="train", processed_cache_dir=str(tmp_path)).download()
     # Verify that sharded cache directories were created in the specified directory.
     shard_dirs = [d for d in tmp_path.iterdir() if d.is_dir()]
     assert len(shard_dirs) > 0
@@ -273,7 +273,7 @@ def test_base_builder_passes_download_dir_to_bulk_download(tmp_path, monkeypatch
         split="train",
         processed_cache_dir=str(tmp_path / "processed"),
         download_dir=str(download_dir),
-    )
+    ).download()
     assert seen["dest_folder"] == str(download_dir)
 
 
@@ -441,7 +441,7 @@ def test_base_builder_empty_urls_raises(tmp_path):
             yield 0, {"x": 0}
 
     with pytest.raises(ValueError):
-        _EmptyUrls(split="train", processed_cache_dir=str(tmp_path))
+        _EmptyUrls(split="train", processed_cache_dir=str(tmp_path)).download()
 
 
 def test_base_builder_maps_val_to_validation(monkeypatch, tmp_path):
@@ -1135,14 +1135,14 @@ def test_split_manifest_builds_only_requested_split(tmp_path, archive_builder):
 
     _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path)
     assert _TinyArchiveBuilder.split_generator_calls == 1
-    _TinyArchiveBuilder(split="test", processed_cache_dir=tmp_path)
+    _TinyArchiveBuilder(split="test", processed_cache_dir=tmp_path).download()
     assert _TinyArchiveBuilder.split_generator_calls == 2
     _TinyArchiveBuilder(split=None, processed_cache_dir=tmp_path)
     assert _TinyArchiveBuilder.split_generator_calls == 2
 
 
 def test_split_manifest_rejects_unknown_split_without_download(tmp_path, archive_builder):
-    _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path)
+    _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path).download()
     with pytest.raises(ValueError, match="Split 'validation' not found.*splits.json"):
         _TinyArchiveBuilder(split="validation", processed_cache_dir=tmp_path)
     assert _TinyArchiveBuilder.split_generator_calls == 1

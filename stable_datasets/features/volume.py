@@ -168,6 +168,8 @@ class Volume(FeatureType):
         del cache_dir
         if value is None or format_type == "raw" or not decode_images:
             return value
+        if format_type == "volume":
+            return self.decode(value)
         arr = self.decode_region(value)
         if format_type == "torch":
             import torch

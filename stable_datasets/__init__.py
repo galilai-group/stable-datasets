@@ -1,6 +1,7 @@
 __version__ = "0.0.0a1"
 
 from . import features, images, timeseries, video
+from .auto import infer_storage
 from .codecs import AudioPrep, ImagePrep, SeriesPrep, TextPrep, VideoPrep
 from .dataset import StableDataset, StableDatasetDict
 from .fallbacks import PerformanceWarning
@@ -74,6 +75,7 @@ __all__ = [
     "Features",
     "Image",
     "ImagePrep",
+    "infer_storage",
     "MaterializeWarning",
     "Mask",
     "PerformanceWarning",

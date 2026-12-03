@@ -1,4 +1,3 @@
-import contextlib
 import hashlib
 import multiprocessing
 import os
@@ -25,15 +24,13 @@ from tqdm import tqdm
 
 from . import _uri
 from .cache import (
-    cache_fingerprint,
-    open_cache,
     read_split_manifest,
     split_manifest_name,
-    write_split_manifest,
 )
-from .dataset import StableDataset, StableDatasetDict
+from .dataset import StableDatasetDict
 from .materialize import materialize_builder
-from .quarantine import ErrorPolicy, screen
+from .quarantine import ErrorPolicy
+from .recipe import BuilderRecipe
 from .schema import BuilderConfig, DatasetSource, DownloadInfo, Version
 from .splits import Split, SplitGenerator
 from .storage.base import Storage, storage_of
@@ -403,54 +400,29 @@ class BaseDatasetBuilder:
             features = layout.apply(features)
             instance._dataset_info.features = features
 
-        # 4) Read the split manifest. When every wanted split is cached, do not download.
-        def _shard_dir(split_name) -> str:
-            name = cache_fingerprint(
-                cls.__name__,
-                str(cls.VERSION),
-                instance.config.name,
-                split_name,
-                features=features,
-            )
-            return _uri.join(instance._processed_cache_dir, name)
-
-        def _is_built(split_name) -> bool:
-            return _uri.exists(_uri.join(_shard_dir(split_name), "_metadata.json"), storage_options)
-
-        def _open_split(split_name) -> StableDataset:
-            opened = open_cache(
-                _shard_dir(split_name),
-                features,
-                backend_kwargs=backend_kwargs,
-                storage_options=storage_options,
-            )
-            return StableDataset(
-                features=features,
-                info=instance._dataset_info,
-                backend=opened.backend,
-                num_rows=opened.num_rows,
-                storage=opened.storage,
-            )
-
-        manifest_path = _uri.join(
-            instance._processed_cache_dir,
-            split_manifest_name(cls.__name__, str(cls.VERSION), instance.config.name),
+        # 4) Read the split manifest. A split that is on disk opens bound to its store; one that is not is a lazy
+        #    dataset that builds it on first access (``materialize=`` is the eager spelling: it converts now).
+        recipe = BuilderRecipe(
+            instance,
+            features,
+            layout,
+            explicit_layout=requested is not None,
+            manifest_path=_uri.join(
+                instance._processed_cache_dir,
+                split_manifest_name(cls.__name__, str(cls.VERSION), instance.config.name),
+            ),
+            backend_kwargs=backend_kwargs,
+            storage_options=storage_options,
+            on_error=on_error,
+            max_corrupt_ratio=max_corrupt_ratio,
         )
-        split_names = read_split_manifest(manifest_path, storage_options)
+        split_names = read_split_manifest(recipe.manifest_path, storage_options)
         if split is not None and split_names is not None and split not in split_names:
             raise ValueError(
                 f"Split '{split}' not found. Available: {split_names}. "
-                f"If the builder has new splits, delete {manifest_path}."
+                f"If the builder has new splits, delete {recipe.manifest_path}."
             )
         wanted = split_names if split is None or split_names is None else [split]
-
-        def _generators() -> list:
-            generated = instance._split_generators()
-            names = [sg.name for sg in generated]
-            write_split_manifest(manifest_path, names, storage_options)
-            if split is not None and split not in names:
-                raise ValueError(f"Split '{split}' not found. Available: {names}")
-            return generated
 
         if materialize is not None:
             splits_data = materialize_builder(
@@ -462,53 +434,22 @@ class BaseDatasetBuilder:
                 path=path,
                 overwrite=overwrite,
                 workers=workers,
-                shard_dir=_shard_dir,
-                is_built=_is_built,
-                open_split=_open_split,
-                generators=_generators,
+                shard_dir=recipe.shard_dir,
+                is_built=recipe.is_built,
+                open_split=recipe.open,
+                generators=recipe.generators,
                 on_error=on_error,
                 max_corrupt_ratio=max_corrupt_ratio,
             )
-        elif wanted is not None and all(_is_built(name) for name in wanted):
-            splits_data = {name: _open_split(name) for name in wanted}
+        elif split is not None:
+            splits_data = {split: recipe.dataset(split)}
+        elif wanted is not None:
+            splits_data = {name: recipe.dataset(name) for name in wanted}
         else:
-            # 5) Cache miss: download raw files and build the wanted splits.
-            split_generators = _generators()
-
-            splits_data = {}
-            for sg in split_generators:
-                if split is not None and sg.name != split:
-                    continue
-                shard_dir = _shard_dir(sg.name)
-
-                # Per-shard FileLock so concurrent workers (e.g. multiple SLURM
-                # jobs sharing the same scratch cache) don't all race to write
-                # the same cache. The first into the lock builds the
-                # cache; the rest wait and find _metadata.json present. A remote
-                # URI has no lock: each Lance commit replaces the dataset atomically.
-                local_dir = _uri.local_path(shard_dir)
-                if local_dir is None:
-                    build_lock = contextlib.nullcontext()
-                else:
-                    local_dir.parent.mkdir(parents=True, exist_ok=True)
-                    build_lock = FileLock(str(local_dir.parent / (local_dir.name + ".build.lock")))
-
-                with build_lock:
-                    if not _is_built(sg.name):
-                        generator = instance._iter_examples(**sg.gen_kwargs)
-                        policy = ErrorPolicy(on_error, max_corrupt_ratio)
-                        generator = screen(generator, features, policy, images=layout.screens_images)
-                        try:
-                            layout.write(generator, features, shard_dir, storage_options=storage_options)
-                        except BaseException as error:
-                            if policy.tripped is not None and error is not policy.tripped:
-                                raise policy.tripped from error
-                            raise
-                        finally:
-                            if policy.active:
-                                policy.flush(shard_dir, storage_options)
-
-                splits_data[sg.name] = _open_split(sg.name)
+            # The splits are not known without the download, so a call for all of them builds them now.
+            for sg in recipe.generators():
+                recipe.build(sg.name)
+            splits_data = {sg.name: recipe.open(sg.name) for sg in recipe.generators()}
 
         # 6) Return single split or dict
         result = splits_data[split] if split is not None else StableDatasetDict(splits_data)
