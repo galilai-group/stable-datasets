@@ -83,12 +83,12 @@ def video_format(schema):
     return m
 
 
-def encode(chunks, h, w, fps, crf=18, keyint=4, preset="medium", gpu=True):
-    """MP4 bytes of the frames in `chunks` (an iterable of (n, h, w, 3) uint8 arrays; h and w even), at `fps`: libx264,
-    a closed keyframe every `keyint` frames, no B-frames, -tune fastdecode, BT.601 4:2:0, moov first. One thread (the
-    builder runs one encoder per CPU). gpu: the subset fast.gpu_h264 decodes (baseline profile, one reference
-    frame, one slice per macroblock row); every decoder reads it, at 0-11% more bytes."""
-    extra = ["-profile:v", "baseline", "-x264-params", f"ref=1:slices={(h + 15) // 16}"] if gpu else []
+def encode(chunks, h, w, fps, crf=18, keyint=4, preset="medium"):
+    """MP4 bytes of the frames in `chunks` (an iterable of (n, h, w, 3) uint8 arrays; h and w even), at `fps`: libx264
+    in the subset fast.gpu_h264 decodes (baseline profile, CAVLC, no deblocking filter, one reference frame, one slice
+    per macroblock row, a closed keyframe every `keyint` frames, no B-frames), BT.601 4:2:0, moov first. One thread
+    (the builder runs one encoder per CPU). Every H.264 decoder reads it, at 0-11% more bytes than libx264's default."""
+    extra = ["-profile:v", "baseline", "-x264-params", f"ref=1:slices={(h + 15) // 16}"]
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "v.mp4")  # +faststart rewrites the file, so not a pipe
         cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
@@ -119,7 +119,7 @@ SLICE_REC = np.dtype([("off", "<u4"), ("size", "<u2"), ("data_bit", "u1"), ("qp_
 
 
 def slice_index(data):
-    """The slice index (bytes) of an MP4 written with gpu=True; raises h264.UnsupportedStream if its slices are not
+    """The slice index (bytes) of an MP4 written by `encode`; raises h264.UnsupportedStream if its slices are not
     macroblock rows."""
     from ..codecs import h264
 

@@ -45,6 +45,25 @@
   - Site 2: `vol3d.sparse_patches` (torch CPU and CUDA entries) fuses flips, the crop offset, `Normalize` / fitted
     scalers and the cubelet gather without materializing dropped patches; equal to `reference=True` within 1e-5 and
     deterministic under the counter RNG, `EpochSampler` and preemption resume
+- H.264 clip loading: the GPU decoder's host cost removed, the CPU path made cheaper
+  (`stable_datasets/fast/gpu_h264.py`, `fast/video_decode.py`, `fast/views/cpu_roi.py`,
+  `profiling/video_h264_microbench.py`)
+  - `VideoStorage(codec="h264")` is the co-designed stream by construction (baseline CAVLC, one slice per macroblock row,
+    no deblocking, closed keyint-4 GOPs, one coded size): `mp4.encode` loses its `gpu` flag, and the store keeps the
+    slice index in `_clips.h264.slices.npy` next to the planner's `_clips.h264.npz` (stale indexes rebuild)
+  - GPU decode: a worker builds each batch's slice table from that index with a few numpy operations
+    (`prepare_h264_batch`, the `FastEntry.prepare` of `video.h264_gpu_triton`), the main process copies the raw bytes
+    once and runs `prepare_device` (emulation prevention bytes removed on the GPU), pooled grow-only scratch buffers
+    (`gpu_h264._buffers`), one step-ordered frame index, and `to_canvas`: one kernel from the Y/U/V planes to the clip
+    canvas (replaces the per-clip torch conversion and its float temporaries). The per-batch CPU unescape and slice
+    header parse (`prepare_samples`) and `yuv420_to_rgb_torch` are gone; a batch the decoder cannot take (several
+    coded sizes, a store without slice records, a stream outside the subset) decodes on the CPU with one warning
+  - CPU: `yuv420_to_rgb_into` (numba, same pixels as `yuv420_to_rgb`, one pass over the clip's box, ~4x faster) and
+    `fast.views.cpu_roi` (numba `roi_align` over the uint8 canvas for the dense view: no float copy of the canvas, equal
+    to torchvision's up to float rounding, ~2x faster); on 4 vCPUs, in-process, 16 clips x 16 frames: 11.7 -> 17-19
+    clips/s (decode stage 556 -> 362 ms per batch)
+  - tests: slice table equals the store's clip table, numba RGB and `roi_align` parity, the data-movement kernels and
+    buffer pool under Triton's interpreter, `@pytest.mark.gpu` end-to-end decode and loader parity
 
 - M4.1 `ds.reencode(...)`: change how a store's media are encoded one Lance fragment at a time, so the disk never holds
   a second copy (`docs/source/introduction/reencode.rst`, `examples/reencode.py`,

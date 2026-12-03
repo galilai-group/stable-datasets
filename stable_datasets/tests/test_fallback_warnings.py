@@ -468,13 +468,10 @@ def test_missing_pyav_warns_once_and_uses_the_reference_decoder(monkeypatch):
 
 
 def test_gpu_h264_batch_the_triton_decoder_cannot_take_warns_once_per_reason(monkeypatch):
-    from stable_datasets.fast import gpu_h264
-
-    def refuse(clips):
+    def refuse(*a):
         raise ValueError("videos of several coded sizes")
 
-    monkeypatch.setattr(gpu_h264, "prepare_samples", refuse)
-    monkeypatch.setattr(video_decode, "_clips", lambda *a: [])
+    monkeypatch.setattr(video_decode, "prepare_h264_batch", refuse)
     monkeypatch.setattr(video_decode, "_canvas_shape", lambda *a: (0, 1, 1, 1))
     monkeypatch.setattr(video_decode, "fast_decode_h264_cpu", lambda *a, **k: "cpu canvas")
     with warnings.catch_warnings(record=True) as rec:

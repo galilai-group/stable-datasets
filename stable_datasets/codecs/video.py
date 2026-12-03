@@ -26,6 +26,12 @@ from .base import Units, cover_grid_or_regions, grid_cover_regions, ragged_unit_
 from .prepare import Prep
 
 
+try:
+    import numba
+except ImportError:
+    numba = None
+
+
 CODECS = {"h264": "h264", "mp4": "h264", "jpeg": "jpeg", "restart-jpeg": "jpeg", "jpeg-frames": "jpeg"}
 
 
@@ -145,6 +151,59 @@ def yuv420_to_rgb(y: np.ndarray, u: np.ndarray, v: np.ndarray, box=None) -> np.n
     cb, cr = upsample(u) - 128, upsample(v) - 128
     rgb = np.stack([luma + 1.596 * cr, luma - 0.392 * cb - 0.813 * cr, luma + 2.017 * cb], -1)
     return np.clip(rgb + 0.5, 0, 255).astype(np.uint8)
+
+
+if numba is not None:
+
+    @numba.njit(cache=True, nogil=True)
+    def _yuv420_to_rgb_nb(out, y, u, v, y0, x0, c0, c1, fx, fx1):
+        """yuv420_to_rgb's arithmetic, float32 in the same order, for the box whose top left is (y0, x0) and whose size
+        is that of ``out`` (a (h, w, 3) view of any strides); c0, c1, fx, fx1: the box's chroma column taps."""
+        nh = u.shape[0]
+        one, half, two = np.float32(1.0), np.float32(0.5), np.float32(2.0)
+        zero, top = np.float32(0.0), np.float32(255.0)
+        k16, k128 = np.float32(16.0), np.float32(128.0)
+        kl, kr, kg1, kg2, kb = (
+            np.float32(1.164),
+            np.float32(1.596),
+            np.float32(0.392),
+            np.float32(0.813),
+            np.float32(2.017),
+        )
+        for i in range(out.shape[0]):
+            cy = y0 + i
+            py = (np.float32(cy) + half) / two - half
+            iy = int(np.floor(py))
+            fy = py - np.float32(iy)
+            fy1 = one - fy
+            r0 = min(max(iy, 0), nh - 1)
+            r1 = min(max(iy + 1, 0), nh - 1)
+            for j in range(out.shape[1]):
+                a, b, g0, g1 = c0[j], c1[j], fx1[j], fx[j]
+                cb = (
+                    (np.float32(u[r0, a]) * g0 + np.float32(u[r0, b]) * g1) * fy1
+                    + (np.float32(u[r1, a]) * g0 + np.float32(u[r1, b]) * g1) * fy
+                ) - k128
+                cr = (
+                    (np.float32(v[r0, a]) * g0 + np.float32(v[r0, b]) * g1) * fy1
+                    + (np.float32(v[r1, a]) * g0 + np.float32(v[r1, b]) * g1) * fy
+                ) - k128
+                luma = (np.float32(y[cy, x0 + j]) - k16) * kl
+                out[i, j, 0] = min(max(luma + kr * cr + half, zero), top)
+                out[i, j, 1] = min(max(luma - kg1 * cb - kg2 * cr + half, zero), top)
+                out[i, j, 2] = min(max(luma + kb * cb + half, zero), top)
+
+
+def yuv420_to_rgb_into(out: np.ndarray, y: np.ndarray, u: np.ndarray, v: np.ndarray, origin) -> None:
+    """:func:`yuv420_to_rgb` of the box with top left ``origin = (y0, x0)`` and the size of ``out`` (a ``(h, w, 3)``
+    uint8 view of any strides, e.g. a transposed canvas slice), written into ``out``: the same pixels, in one pass
+    over the box when numba is installed (several times faster than the reference's float arrays)."""
+    y0, x0 = int(origin[0]), int(origin[1])
+    if numba is None:
+        out[...] = yuv420_to_rgb(y, u, v, (y0, x0, y0 + out.shape[0], x0 + out.shape[1]))
+    else:
+        c0, c1, fx = _chroma_taps(x0, x0 + out.shape[1], u.shape[1])
+        _yuv420_to_rgb_nb(out, y, u, v, y0, x0, c0, c1, fx, np.float32(1) - fx)
 
 
 def decode_gops(header, pieces, ids, want=None):

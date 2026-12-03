@@ -5,8 +5,11 @@ read directly.
 ::
 
     h264, cpu:   PyAV (libavcodec) decodes the planned GOPs from their raw packets; planes are bit-exact with the
-                 reference decoder and become RGB by the shared ``yuv420_to_rgb``. Without PyAV: the reference decoder.
-    h264, cuda:  ``gpu_h264`` (Triton) decodes the GOPs of the whole batch at once, RGB on the GPU.
+                 reference decoder and become RGB by ``yuv420_to_rgb_into`` (``yuv420_to_rgb``'s pixels, one pass over
+                 the clip's box). Without PyAV: the reference decoder.
+    h264, cuda:  ``gpu_h264`` (Triton) decodes the GOPs of the whole batch at once from the store's slice records (no
+                 host parse of the bytes: a CPU worker builds the slice table, the main process copies the batch's bytes
+                 and runs the kernels), and one kernel writes the RGB canvas.
     video-jpeg:  the JPEG canvas decoders (``gpu_jpeg``, numpy or Triton) decode the touched MCUs of every touched
                  frame: a clip is expanded to one image per frame, decoded as a batch of images.
 
@@ -16,14 +19,15 @@ zero (the view reads only the kept tubelets).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 
 from ..codecs import h264
 from ..codecs.base import Units
-from ..codecs.video import H264, JpegFrames, decode_gops, yuv420_to_rgb
+from ..codecs.video import H264, JpegFrames, decode_gops, yuv420_to_rgb_into
 from ..fallbacks import warn_once
 from .gpu_jpeg import DecodedCanvas
 
@@ -109,14 +113,16 @@ def _planes_av(header, pieces, ids, want):
 def _fill(canvas_i, planes, frames, meta_row, spatial):
     y0, x0, y1, x1 = spatial
     h, w, turned = int(meta_row["h"]), int(meta_row["w"]), bool(meta_row["transposed"])
-    coded = (x0, y0, x1, y1) if turned else (y0, x0, y1, x1)
     ch, cw = (h + 1) // 2, (w + 1) // 2
     for j, f in enumerate(frames):
         if int(f) not in planes:
             continue
         Y, U, V = planes[int(f)]
-        rgb = yuv420_to_rgb(Y[:h, :w], U[:ch, :cw], V[:ch, :cw], coded)
-        canvas_i[j, : y1 - y0, : x1 - x0] = rgb.transpose(1, 0, 2) if turned else rgb
+        out = canvas_i[j, : y1 - y0, : x1 - x0]
+        if turned:  # the store turned the video on its side: write the coded box transposed
+            yuv420_to_rgb_into(out.transpose(1, 0, 2), Y[:h, :w], U[:ch, :cw], V[:ch, :cw], (x0, y0))
+        else:
+            yuv420_to_rgb_into(out, Y[:h, :w], U[:ch, :cw], V[:ch, :cw], (y0, x0))
 
 
 def fast_decode_h264_cpu(plan, planner, buf, piece_start, *, device: str | None = None) -> DecodedCanvas:
@@ -140,54 +146,122 @@ def fast_decode_h264_cpu(plan, planner, buf, piece_start, *, device: str | None 
     return _canvas_of(plan, planner, canvas)
 
 
-def yuv420_to_rgb_torch(Y, U, V, box):
-    """``yuv420_to_rgb`` on torch tensors (any device): ``Y`` (F, h, w), ``U``/``V`` (F, ceil(h / 2), ceil(w / 2))
-    uint8, ``box = (y0, x0, y1, x1)`` -> (F, y1 - y0, x1 - x0, 3) uint8."""
-    import torch
-
-    y0, x0, y1, x1 = (int(b) for b in box)
-
-    def taps(lo, hi, n):
-        pos = (torch.arange(lo, hi, dtype=torch.float32, device=Y.device) + 0.5) / 2 - 0.5
-        i0 = torch.floor(pos).long()
-        return i0.clamp(0, n - 1), (i0 + 1).clamp(0, n - 1), pos - i0
-
-    r0, r1, fr = taps(y0, y1, U.shape[1])
-    c0, c1, fc = taps(x0, x1, U.shape[2])
-
-    def upsample(plane):
-        p = plane.float()
-        top = p[:, r0][:, :, c0] * (1 - fc) + p[:, r0][:, :, c1] * fc
-        bottom = p[:, r1][:, :, c0] * (1 - fc) + p[:, r1][:, :, c1] * fc
-        return top * (1 - fr)[None, :, None] + bottom * fr[None, :, None]
-
-    luma = (Y[:, y0:y1, x0:x1].float() - 16) * 1.164
-    cb, cr = upsample(U) - 128, upsample(V) - 128
-    rgb = torch.stack([luma + 1.596 * cr, luma - 0.392 * cb - 0.813 * cr, luma + 2.017 * cb], -1)
-    return (rgb + 0.5).clamp(0, 255).to(torch.uint8)
+_SLICES: dict[str, np.ndarray] = {}  # path -> a store's slice records, memory-mapped once per process
 
 
-def fast_decode_h264_cuda(plan, planner, buf, piece_start, *, device: str | None = None) -> DecodedCanvas:
-    """Clips of ``H264`` units on the GPU: one ``gpu_h264`` batch holds every run of consecutive frames (each starts
-    on a keyframe) of every clip, and the RGB conversion runs on the GPU. A batch the Triton decoder cannot take
-    (videos of several coded sizes, a stream outside its subset) is decoded on the CPU."""
+def _slice_records(path: str) -> np.ndarray:
+    m = _SLICES.get(path)
+    if m is None:
+        m = _SLICES[path] = np.load(path, mmap_mode="r")
+    return m
+
+
+@dataclass(frozen=True)
+class H264Batch:
+    """What the GPU needs of a planned H.264 clip batch besides its bytes, all arrays, built in a CPU worker
+    (:func:`prepare_h264_batch`): the slice table (one row per slice of every frame the batch decodes: payload offset in
+    the batch's bytes, payload size, data bit, qp | intra << 7), the coded geometry (mb_h, mb_w, chroma qp offset), the
+    decoded frame each clip frame is (``rows``, -1: none) and each clip's canvas geometry (``geo``, see
+    ``gpu_h264.to_canvas``)."""
+
+    table: Any
+    geom: tuple[int, int, int]
+    rows: Any
+    geo: Any
+
+    def to_tensors(self) -> H264Batch:
+        """The arrays as CPU tensors, which ``DataLoader`` workers hand over through shared memory."""
+        import torch
+
+        return replace(
+            self, table=torch.from_numpy(self.table), rows=torch.from_numpy(self.rows), geo=torch.from_numpy(self.geo)
+        )
+
+
+def _frame_rows(plan, sample: np.ndarray, ids: np.ndarray) -> np.ndarray:
+    """(n, frames) int32: the index among the decoded frames (the plan's units) of each frame of each clip, -1 for
+    one whose bytes were not read. Units ascend by sample, then frame, so one sorted search finds them all."""
+    n = len(plan)
+    if not len(ids):
+        return np.full(plan.clip.shape, -1, np.int32)
+    unit = (sample.astype(np.int64) << 32) + ids
+    want = (np.arange(n, dtype=np.int64)[:, None] << 32) + np.asarray(plan.clip, np.int64)
+    at = np.minimum(np.searchsorted(unit, want), len(unit) - 1)
+    return np.where(unit[at] == want, at, -1).astype(np.int32)
+
+
+def prepare_h264_batch(plan, planner, buf, piece_start) -> H264Batch:
+    """The slice table and canvas geometry of a clip batch from the store's slice records: a few vectorized numpy
+    operations on the plan, not one touch of the batch's bytes. Raises ``ValueError`` where the GPU decoder cannot take
+    the batch (a store without slice records, videos of several coded sizes, a clip that starts off a keyframe)."""
+    records = planner.records
+    path = records.static.get("slices")
+    if path is None:
+        raise ValueError("the store has no slice records (rebuild it to decode on the GPU)")
+    n = len(plan)
+    meta = records.meta
+    geoms = np.unique(np.stack([np.asarray(meta[k])[plan.record] for k in ("mb_h", "mb_w", "chroma_off")], 1), axis=0)
+    if len(geoms) > 1:
+        raise ValueError("a batch's videos must share one coded size (build the store with a canvas)")
+    H, W, coff = (int(x) for x in geoms[0])
+    units = plan.units
+    sample, ids = units.sample(), np.asarray(units.ids, np.int64)
+    first = np.asarray(meta["slice_off"], np.int64)[plan.record[sample]] + ids * H
+    rec = _slice_records(path)[first[:, None] + np.arange(H)]
+    start = np.asarray(piece_start, np.int64)[n : n + len(ids)]  # the pieces: a header per clip, then each unit
+    table = np.empty((len(ids) * H, 4), np.int32)
+    table[:, 0] = (start[:, None] + rec["off"]).reshape(-1)
+    table[:, 1] = rec["size"].reshape(-1)
+    table[:, 2] = rec["data_bit"].reshape(-1)
+    table[:, 3] = rec["qp_i"].reshape(-1)
+    run_start = np.concatenate([[True], (np.diff(ids) != 1) | (sample[1:] != sample[:-1])])[: len(ids)]
+    if len(ids) and not ((table[::H, 3] >> 7) & 1)[run_start].all():
+        raise ValueError("a clip starts on a frame that is not a keyframe")
+    boxes = plan.spatial_boxes
+    geo = np.zeros((n, 8), np.int32)
+    geo[:, 0] = np.asarray(meta["h"])[plan.record]
+    geo[:, 1] = np.asarray(meta["w"])[plan.record]
+    geo[:, 2] = np.asarray(meta["transposed"])[plan.record]
+    geo[:, 3:5] = boxes[:, :2]
+    geo[:, 5:7] = boxes[:, 2:] - boxes[:, :2]
+    return H264Batch(table, (H, W, coff), _frame_rows(plan, sample, ids), geo)
+
+
+def _prepare_h264(plan, planner, buf, piece_start) -> H264Batch | None:
+    """The registered CPU half of the GPU decode: None for a batch the GPU decoder cannot take, which then decodes
+    on the CPU in the main process like any other fallback."""
+    try:
+        return prepare_h264_batch(plan, planner, buf, piece_start)
+    except ValueError:
+        return None
+
+
+def fast_decode_h264_cuda(
+    plan, planner, buf, piece_start, *, device: str | None = None, prepared: H264Batch | None = None
+) -> DecodedCanvas:
+    """Clips of ``H264`` units on the GPU: the batch's bytes go to the device once, ``gpu_h264`` removes the emulation
+    prevention bytes there and decodes every GOP of every clip together, and one kernel writes each clip's canvas
+    from the planes. ``prepared`` is :func:`prepare_h264_batch`'s result when a CPU worker already built it. A batch the
+    Triton decoder cannot take (videos of several coded sizes, a store without slice records, a stream outside its
+    subset) is decoded on the CPU."""
     import torch
 
     from . import gpu_h264
 
+    dev = device or "cuda"
     n, frames, ch, cw = _canvas_shape(plan, planner)
-    clips, where = [], []
-    for i, (header, ids, pieces) in enumerate(_clips(plan, buf, piece_start)):
-        sps, pps, nal_len = h264.mp4_config(bytes(np.asarray(header, np.uint8)))
-        cut = np.flatnonzero(np.diff(ids) != 1) + 1
-        for run in np.split(np.arange(len(ids)), cut):
-            if len(run):
-                clips.append((sps, pps, nal_len, [np.asarray(pieces[k], np.uint8).tobytes() for k in run]))
-                where.append((i, ids[run]))
     try:
-        batch = gpu_h264.prepare_samples(clips)
-        Y, U, V = gpu_h264.decode(batch, device=device or "cuda")[0]
+        pre = prepared if prepared is not None else prepare_h264_batch(plan, planner, buf, piece_start)
+        canvas = torch.zeros((n, frames, ch, cw, 3), dtype=torch.uint8, device=dev)
+        if len(pre.table):
+            table = pre.table.numpy() if isinstance(pre.table, torch.Tensor) else pre.table
+            batch = gpu_h264.prepare_device(buf, table, pre.geom, device=dev)
+            (Y, U, V), _ = gpu_h264.decode(batch, device=dev)
+            rows, geo = (torch.as_tensor(x).to(canvas.device, non_blocking=True) for x in (pre.rows, pre.geo))
+            gpu_h264.to_canvas(Y, U, V, rows, geo, canvas)
     except (ValueError, h264.UnsupportedStream) as e:
+        if prepared is not None and not len(plan.units.ids):
+            raise  # a slim plan: the CPU decoder has no units to read
         warn_once(
             f"h264:gpu-to-cpu:{str(e)[:80]}",
             f"the Triton H.264 decoder cannot take this batch ({e}): decoding it on the CPU",
@@ -195,31 +269,6 @@ def fast_decode_h264_cuda(plan, planner, buf, piece_start, *, device: str | None
             stacklevel=3,
         )
         return fast_decode_h264_cpu(plan, planner, buf, piece_start)
-    cl, cr, ct, cb = batch.crop
-    Y = Y[:, 2 * ct : Y.shape[1] - 2 * cb, 2 * cl : Y.shape[2] - 2 * cr]
-    U = U[:, ct : U.shape[1] - cb, cl : U.shape[2] - cr]
-    V = V[:, ct : V.shape[1] - cb, cl : V.shape[2] - cr]
-    canvas = torch.zeros((n, frames, ch, cw, 3), dtype=torch.uint8, device=Y.device)
-    row = 0
-    for i, ids in where:
-        meta_row = planner.records.row(int(plan.record[i]))
-        h, w, turned = int(meta_row["h"]), int(meta_row["w"]), bool(meta_row["transposed"])
-        y0, x0, y1, x1 = (int(v) for v in plan.spatial_boxes[i])
-        coded = (x0, y0, x1, y1) if turned else (y0, x0, y1, x1)
-        pick = np.flatnonzero(np.isin(plan.clip[i], ids))
-        if len(pick):
-            at = row + np.searchsorted(ids, plan.clip[i][pick])
-            idx = torch.as_tensor(at, device=Y.device)
-            rgb = yuv420_to_rgb_torch(
-                Y[idx][:, :h, :w],
-                U[idx][:, : (h + 1) // 2, : (w + 1) // 2],
-                V[idx][:, : (h + 1) // 2, : (w + 1) // 2],
-                coded,
-            )
-            canvas[i, torch.as_tensor(pick, device=Y.device), : y1 - y0, : x1 - x0] = (
-                rgb.transpose(1, 2) if turned else rgb
-            )
-        row += len(ids)
     return _canvas_of(plan, planner, canvas)
 
 
@@ -301,16 +350,17 @@ def register_video_fast_paths() -> None:
     """Register the Site-1 ``decode`` entries of the video codecs (``h264`` and ``video-jpeg``, signature ``clips``)."""
     from .registry import cuda_triton_available, register_fast
 
-    for codec, cpu, cuda, cpu_name, cuda_name, cpu_desc, cuda_desc, approx in (
+    for codec, cpu, cuda, cpu_name, cuda_name, cpu_desc, cuda_desc, approx, prepare in (
         (
             H264.name,
             fast_decode_h264_cpu,
             fast_decode_h264_cuda,
             "video.h264_cpu_av",
             "video.h264_gpu_triton",
-            "libavcodec (PyAV) decode of the planned GOPs, shared BT.601 RGB",
-            "Triton H.264 decode of the batch's GOPs, BT.601 RGB on the GPU",
+            "libavcodec (PyAV) decode of the planned GOPs, BT.601 RGB of each clip's box in one pass",
+            "Triton H.264 decode of the batch's GOPs from the store's slice records, BT.601 RGB canvas in one kernel",
             True,
+            _prepare_h264,
         ),
         (
             JpegFrames.name,
@@ -321,6 +371,7 @@ def register_video_fast_paths() -> None:
             "Selective MCU decode of the touched frames into a clip canvas (numpy)",
             "Selective MCU decode of the touched frames into a clip canvas (Triton)",
             False,
+            None,
         ),
     ):
         register_fast(
@@ -341,6 +392,7 @@ def register_video_fast_paths() -> None:
             "cuda",
             name=cuda_name,
             fn=cuda,
+            prepare=prepare,
             approximate=approx,
             tolerance={"max_abs_err": 1} if approx else {"exact": True},
             description=cuda_desc,

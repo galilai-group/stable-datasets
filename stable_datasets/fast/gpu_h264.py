@@ -853,7 +853,6 @@ if triton is not None:
 # --- host side -------------------------------------------------------------------------------------------------
 
 _TABLES = {}
-_BUFFERS = {}
 
 
 def _tables(device):
@@ -907,21 +906,14 @@ class Batch:
 
 
 def prepare(clips):
-    """clips: [(mp4 bytes, first frame, frames)], each starting on a keyframe -> Batch. Checks the subset and that
-    every slice is one macroblock row (what the GPU stages assume)."""
-    prepared = []
-    for data, first, count in clips:
-        sps_nal, pps_nal, nal_len, samples = h264.mp4_samples(data)
-        prepared.append((sps_nal, pps_nal, nal_len, [data[o : o + n] for o, n in samples[first : first + count]]))
-    return prepare_samples(prepared)
-
-
-def prepare_samples(clips):
-    """clips: [(SPS NAL, PPS NAL, NAL length size, [each frame's coded bytes])], each starting on a keyframe -> Batch,
-    as :func:`prepare` for frames already cut out of their MP4s."""
+    """clips: [(mp4 bytes, first frame, frames)], each starting on a keyframe -> Batch, parsing the slice headers on the
+    CPU. The reference and test path for arbitrary MP4s: stores go through :func:`prepare_device`, which takes the
+    slice table built with the store and never touches the bytes on the host. Checks the subset and that every slice
+    is one macroblock row (what the GPU stages assume)."""
     parts, info, ref_of, step = [], [], [], []
     at, geom = 0, None
-    for sps_nal, pps_nal, nal_len, samples in clips:
+    for data, first, count in clips:
+        sps_nal, pps_nal, nal_len, samples = h264.mp4_samples(data)
         sps, pps = h264.parse_sps(h264.unescape(sps_nal)), h264.parse_pps(h264.unescape(pps_nal))
         g = (sps["mb_h"], sps["mb_w"], pps["chroma_qp_offset"], tuple(sps["crop"]))
         if geom is None:
@@ -929,12 +921,12 @@ def prepare_samples(clips):
         elif g != geom:
             raise ValueError(f"a batch's videos must share one coded size and chroma offset: {g} != {geom}")
         H, W = sps["mb_h"], sps["mb_w"]
-        for k, sample in enumerate(samples):
+        for k in range(first, first + count):
             f = len(ref_of)
-            nals = [h264.unescape(n) for n in h264.sample_nals(sample, 0, len(sample), nal_len) if n[0] & 31 in (1, 5)]
+            nals = [h264.unescape(n) for n in h264.sample_nals(data, *samples[k], nal_len) if n[0] & 31 in (1, 5)]
             idr = nals[0][0] & 31 == 5
-            if k == 0 and not idr:
-                raise ValueError("a clip starts on a frame that is not a keyframe")
+            if k == first and not idr:
+                raise ValueError(f"clip starts at frame {first}, which is not a keyframe")
             ref_of.append(-1 if idr else f - 1)
             step.append(0 if idr else step[-1] + 1)
             headers = sorted(((h264.parse_slice_header(n, sps, pps), n) for n in nals), key=lambda x: x[0]["first_mb"])
@@ -956,9 +948,52 @@ def prepare_samples(clips):
     )
 
 
+_POOLS = {}  # device -> grow-only scratch arrays of the decode stages
+
+
+def _buffers(dev, F, H, W, S):
+    """The decode stages' scratch arrays for F frames and S slices of H x W macroblocks, as views of the first F frames
+    and S slices of a pool that only grows: clips of whole GOPs make F differ from batch to batch, and an array per
+    exact shape would be allocated (and the last one freed) at every one of them. Parse writes every entry
+    reconstruction reads (modes: those of intra macroblocks; coefficients: only decoded blocks), so nothing is cleared."""
+    import torch
+
+    pool = _POOLS.get(dev)
+    if pool is None or pool["geom"] != (H, W) or pool["F"] < F or pool["S"] < S:
+        cap_f = F if pool is None or pool["geom"] != (H, W) else max(F, pool["F"])
+        cap_s = S if pool is None or pool["geom"] != (H, W) else max(S, pool["S"])
+        _POOLS.pop(dev, None)  # freed before the larger arrays are allocated
+        cap_f, cap_s = cap_f + cap_f // 4, cap_s + cap_s // 4
+        e = lambda shape, dt: torch.empty(shape, dtype=dt, device=dev)  # noqa: E731
+        _POOLS[dev] = pool = {
+            "geom": (H, W),
+            "F": cap_f,
+            "S": cap_s,
+            "arrays": {
+                "mbtype": e((cap_f, H, W), torch.int8),
+                "qp": e((cap_f, H, W), torch.int8),
+                "cbp": e((cap_f, H, W), torch.int8),
+                "modes": e((cap_f, H, W, 2), torch.int8),
+                "i4": e((cap_f, 4 * H, 4 * W), torch.int8),
+                "mv": e((cap_f, 4 * H, 4 * W, 2), torch.int16),
+                "coef": e((cap_f, H, W, 27, 16), torch.int16),
+            },
+            "ref": e((cap_f, 4 * H, 4 * W), torch.int8),
+            "nnz": e((cap_f, 24 * H * W), torch.int8),
+            "scratch": e((cap_s, 32), torch.int32),
+            "err": e(cap_s, torch.int32),
+            "Y": e((cap_f, 16 * H, 16 * W), torch.uint8),
+            "C": e((cap_f, 2, 8 * H, 8 * W), torch.uint8),
+        }
+    a = {k: v[:F] for k, v in pool["arrays"].items()}
+    return a, pool["ref"][:F], pool["nnz"][:F], pool["scratch"][:S], pool["err"][:S], pool["Y"][:F], pool["C"][:F]
+
+
 def decode(batch, device="cuda", stream=None, clear=False):
-    """A Batch -> (Y, U, V) uint8 CUDA tensors (frames, coded height, coded width) and the parse arrays. The
-    coefficient array holds only what reconstruction reads (the levels of decoded blocks) unless clear."""
+    """A Batch -> (Y, U, V) uint8 CUDA tensors (frames, coded height, coded width) and the parse arrays; the planes are
+    views of reused scratch arrays, valid until the next call. The coefficient array holds only what reconstruction
+    reads (the levels of decoded blocks) unless clear. Raises h264.UnsupportedStream where a stream left the subset
+    (I_PCM, a P sub-macroblock type past 3): the one device-to-host read of a batch."""
     _require_triton()
     import torch
 
@@ -969,30 +1004,7 @@ def decode(batch, device="cuda", stream=None, clear=False):
     data = torch.as_tensor(batch.data).to(dev, non_blocking=True)
     info = torch.as_tensor(batch.info).to(dev, non_blocking=True)
     S = info.shape[0]
-    # per-batch arrays, reused across calls of one shape: parse writes every entry reconstruction reads (modes: those
-    # of intra macroblocks; coefficients: only decoded blocks), so nothing needs clearing
-    key = (dev, F, H, W, S)
-    if key not in _BUFFERS:
-        _BUFFERS.clear()
-        e = lambda shape, dt: torch.empty(shape, dtype=dt, device=dev)  # noqa: E731
-        _BUFFERS[key] = (
-            {
-                "mbtype": e((F, H, W), torch.int8),
-                "qp": e((F, H, W), torch.int8),
-                "cbp": e((F, H, W), torch.int8),
-                "modes": e((F, H, W, 2), torch.int8),
-                "i4": e((F, 4 * H, 4 * W), torch.int8),
-                "mv": e((F, 4 * H, 4 * W, 2), torch.int16),
-                "coef": e((F, H, W, 27, 16), torch.int16),
-            },
-            e((F, 4 * H, 4 * W), torch.int8),
-            e((F, 24 * H * W), torch.int8),
-            e((S, 32), torch.int32),
-            e(S, torch.int32),
-            e((F, 16 * H, 16 * W), torch.uint8),
-            e((F, 2, 8 * H, 8 * W), torch.uint8),
-        )
-    a, ref, nnz, scratch, err, Y, C = _BUFFERS[key]
+    a, ref, nnz, scratch, err, Y, C = _buffers(dev, F, H, W, S)
     if clear:
         a["coef"].zero_()
     # intra slices first: the longest (dense residuals), so the predicted ones fill the GPU around them
@@ -1004,8 +1016,11 @@ def decode(batch, device="cuda", stream=None, clear=False):
         T["blk_y"], T["lev"], H=H, W=W, LANES=lanes, num_warps=1,
     )  # fmt: skip
     ref_of = torch.from_numpy(batch.ref_of).to(dev)
-    for s in range(int(batch.step.max()) + 1):
-        frames = torch.from_numpy(np.flatnonzero(batch.step == s).astype(np.int32)).to(dev)
+    step = np.asarray(batch.step)
+    order = torch.from_numpy(np.argsort(step, kind="stable").astype(np.int32)).to(dev)  # one copy for every step
+    bounds = np.concatenate([[0], np.cumsum(np.bincount(step))])
+    for s in range(len(bounds) - 1):
+        frames = order[int(bounds[s]) : int(bounds[s + 1])]
         n = frames.numel()
         if s > 0:
             _inter_kernel[(n * H * W,)](
@@ -1264,3 +1279,78 @@ def to_rgb(Y, U, V, regions, frames, out, K=8):
     _vpass_rgb_kernel[(nf * H,)](
         iy, iu, iv, out, clip_of, tab_of, rows, ys, cy, cys, HY, HC, NO, H=H, W=W, WB=triton.next_power_of_2(W), K=K,
     )  # fmt: skip
+
+
+if triton is not None:
+
+    @triton.jit
+    def _upsample(plane, r0, r1, c0, c1, fy, fx, ok):
+        """One chroma plane bilinearly sampled at the taps (rows r0, r1 already times the row stride)."""
+        top = (
+            tl.load(plane + r0 + c0, mask=ok, other=0).to(tl.float32) * (1 - fx)
+            + tl.load(plane + r0 + c1, mask=ok, other=0).to(tl.float32) * fx
+        )
+        bottom = (
+            tl.load(plane + r1 + c0, mask=ok, other=0).to(tl.float32) * (1 - fx)
+            + tl.load(plane + r1 + c1, mask=ok, other=0).to(tl.float32) * fx
+        )
+        return top * (1 - fy) + bottom * fy
+
+    @triton.jit
+    def _canvas_kernel(Y, U, V, SC, rows, geo, out, HP, WP, T, CH, CW, BLOCK: tl.constexpr):
+        """One row of up to BLOCK pixels of one clip frame of the canvas: BT.601 limited range RGB of the decoded frame
+        rows[clip, slot] (-1: none, the canvas stays zero; SC: elements between a frame's U planes), chroma upsampled bilinearly at the pixel centres with the
+        edge sample repeated (codecs.video.yuv420_to_rgb). geo[clip]: valid height and width in coded orientation,
+        transposed, and the canvas box's top left (y0, x0) and size (bh, bw) as the clip is read back."""
+        cs = tl.program_id(0)
+        yy = tl.program_id(1)
+        xx = tl.program_id(2) * BLOCK + tl.arange(0, BLOCK)
+        clip = cs // T
+        f = tl.load(rows + cs)
+        g = geo + clip * 8
+        if (f >= 0) & (yy < tl.load(g + 5)):
+            h = tl.load(g)
+            w = tl.load(g + 1)
+            turned = tl.load(g + 2) == 1
+            y0 = tl.load(g + 3)
+            x0 = tl.load(g + 4)
+            ok = xx < tl.load(g + 6)
+            cy = tl.where(turned, x0 + xx, y0 + yy)
+            cx = tl.where(turned, y0 + yy, x0 + xx)
+            f64 = f.to(tl.int64)
+            luma = tl.load(Y + f64 * HP * WP + cy * WP + cx, mask=ok, other=0).to(tl.float32)
+            CW2 = WP // 2
+            nh = (h + 1) // 2
+            nw = (w + 1) // 2
+            py = (cy.to(tl.float32) + 0.5) / 2 - 0.5
+            px = (cx.to(tl.float32) + 0.5) / 2 - 0.5
+            iy = tl.floor(py).to(tl.int32)
+            ix = tl.floor(px).to(tl.int32)
+            fy = py - iy.to(tl.float32)
+            fx = px - ix.to(tl.float32)
+            r0 = tl.minimum(tl.maximum(iy, 0), nh - 1) * CW2
+            r1 = tl.minimum(tl.maximum(iy + 1, 0), nh - 1) * CW2
+            c0 = tl.minimum(tl.maximum(ix, 0), nw - 1)
+            c1 = tl.minimum(tl.maximum(ix + 1, 0), nw - 1)
+            cb = _upsample(U + f64 * SC, r0, r1, c0, c1, fy, fx, ok) - 128.0
+            cr = _upsample(V + f64 * SC, r0, r1, c0, c1, fy, fx, ok) - 128.0
+            lum = (luma - 16.0) * 1.164
+            dst = out + ((cs.to(tl.int64) * CH + yy) * CW + xx) * 3
+            tl.store(dst, (tl.minimum(tl.maximum(lum + 1.596 * cr, 0.0), 255.0) + 0.5).to(tl.uint8), mask=ok)
+            tl.store(dst + 1, (tl.minimum(tl.maximum(lum - 0.392 * cb - 0.813 * cr, 0.0), 255.0) + 0.5).to(tl.uint8),
+                     mask=ok)  # fmt: skip
+            tl.store(dst + 2, (tl.minimum(tl.maximum(lum + 2.017 * cb, 0.0), 255.0) + 0.5).to(tl.uint8), mask=ok)
+
+
+def to_canvas(Y, U, V, rows, geo, out, block=128):
+    """Decoded frames -> a clip canvas, in one kernel: out (clips, frames, H, W, 3) zeros, filled where rows (clips,
+    frames) int32 names a decoded frame of Y (F, HP, WP) / U, V (F, HP / 2, WP / 2: as :func:`decode` returns them);
+    geo (clips, 8) int32 as in :func:`_canvas_kernel` (h, w, transposed, y0, x0, bh, bw, unused). The planes are read
+    where the clips' pixels are and written once: no cropped, float or transposed intermediate of a whole frame."""
+    _require_triton()
+    assert Y.is_contiguous() and U.stride() == V.stride() and U.stride(1) == U.shape[2]
+    n, T, CH, CW = out.shape[:4]
+    _canvas_kernel[(n * T, CH, triton.cdiv(CW, block))](
+        Y, U, V, U.stride(0), rows, geo, out, Y.shape[1], Y.shape[2], T, CH, CW, BLOCK=block, num_warps=4
+    )
+    return out

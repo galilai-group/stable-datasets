@@ -48,8 +48,12 @@ Each video is re-encoded once, when the dataset is built, so that reading a clip
 - **One coded size** (``canvas``, 16:9 at the short edge by default): narrower videos are padded with their edge,
   portrait ones transposed, wider ones scaled to fit; readers return every video in its own size and orientation.
   The GPU decoder and NVDEC reuse their state across videos of one size.
-- **A subset of H.264 the GPU decodes in parallel**: baseline profile, one reference frame, a slice per macroblock
-  row (each row decodes independently), no deblocking. About 7% more bytes than unconstrained settings.
+- **A subset of H.264 the GPU decodes in parallel**: baseline profile (CAVLC), one reference frame, a slice per
+  macroblock row (each row decodes independently), no deblocking (``-tune fastdecode``). About 7% more bytes than
+  unconstrained settings. It is a standard MP4: ffmpeg, PyAV and NVDEC read it like any other. The store also keeps a
+  *slice index* (``_clips.h264.slices.npy``: each slice's payload offset, size, data bit and qp, in the order of the
+  frames), so the GPU path never parses a bitstream on the host. A stream outside the subset (CABAC, B-frames,
+  deblocking, one slice per frame, several coded sizes in one batch) is decoded by libavcodec instead, with one warning.
 - **crf** 18 by default (about 40 dB PSNR against the kept frames; ``crf=14``: ~41 dB, ~1.5x the bytes).
 
 JPEG stores keep every frame as a JPEG with a restart marker after each MCU for partial decoding.
@@ -82,11 +86,17 @@ Clip loaders
   needs (``_clips.h264.npz`` indexes the stored blobs, no copy). ``codec="jpeg"`` packs every frame's restart-coded
   scan data in ``_clips.jpeg.bin``, so a window reads its frames, and a ``PatchMask(tubelet_size=t)`` loader fetches
   and decodes only the frames and MCU blocks the kept tubelets touch.
-- FAST entries: ``video.h264_cpu_av`` (PyAV; bit-exact planes, pure-Python fallback without PyAV),
-  ``video.h264_gpu_triton`` (Triton decode plus torch RGB, within +-1 of the reference), ``video.jpeg_cpu_canvas`` and
+- FAST entries: ``video.h264_cpu_av`` (PyAV; bit-exact planes, RGB of each clip's box in one numba pass, pure-Python
+  fallback without PyAV), ``video.h264_gpu_triton`` (a CPU worker builds the batch's slice table from the slice index;
+  the main process copies the bytes to the device once, removes the emulation prevention bytes there, parses all
+  slices with one 8-lane kernel per slice, reconstructs the GOPs step by step and writes the RGB canvas with one
+  fused kernel; scratch buffers are pooled across batches; within +-1 of the reference), ``video.jpeg_cpu_canvas`` and
   ``video.jpeg_gpu_canvas`` (restart-JPEG canvas decode). The Site-2 view is the existing ``video.dense_clips`` /
-  ``video.sparse_patches`` fused path. ``reference=True`` bypasses every FAST path; missing dependencies or a CPU-only
+  ``video.sparse_patches`` fused path (on the CPU, a numba ``roi_align`` over the uint8 canvas, equal to torchvision's
+  up to float rounding and about twice as fast). ``reference=True`` bypasses every FAST path; missing dependencies or a CPU-only
   host fall back to the reference decode.
 - The reference RGB conversion is ``yuv420_to_rgb`` (BT.601, limited range, centered bilinear chroma).
-- Not in the planner path yet: NVDEC / torchcodec decode. The Triton entries are covered host-side only (no GPU in
-  CI).
+- Not in the planner path yet: NVDEC / torchcodec decode. The Triton decode kernels need a GPU: CI covers the data
+  movement kernels (escape-byte removal, the RGB canvas, the buffer pool) with Triton's interpreter, and the
+  ``@pytest.mark.gpu`` tests cover the decode against ffmpeg. ``profiling/video_h264_microbench.py`` times the loader
+  per stage against a plain PyAV loop (``--device cuda`` adds the GPU rows).

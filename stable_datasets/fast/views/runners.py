@@ -10,7 +10,7 @@ import torch
 
 from ...fallbacks import warn_once
 from ..trailing import apply_staged, run_trailing_ops, trailing_arrays
-from . import cpu, kernels
+from . import cpu, cpu_roi, kernels
 from .kernels import PATCH, Views, view_frames, view_patches
 from .launch import ViewLaunch, launch_arrays, launch_meta, pack_launches, trailing_key
 from .plan import BranchViewPlan
@@ -552,6 +552,19 @@ def _launch_canvas_triton(
     return out_t if frames_t > 1 else out_t.squeeze(1)
 
 
+def _dense_crops_u8(src_t, ly0, lx0, vh, vw, frames_t, is_video, info) -> torch.Tensor:
+    """The dense view's crops of uint8 channels-last frames, each sample's valid region and box as in
+    ``_run_dense_cpu_or_torch``, without converting the canvas to float: (B, [T,] 3, out_h, out_w) in [0, 1]."""
+    b, T = info["B"], frames_t if is_video else 1
+    frames = np.ascontiguousarray(src_t.numpy()).reshape(b * T, *src_t.shape[-3:])
+    geo = np.stack([np.repeat(a, T) for a in (ly0, lx0, vh, vw)], 1).astype(np.int64)
+    crops = cpu_roi.roi_align_u8(
+        frames, geo, np.repeat(info["boxes"], T, axis=0), np.repeat(info["sr"], T), (info["out_h"], info["out_w"])
+    )
+    crops = torch.from_numpy(crops)
+    return crops.view(b, T, *crops.shape[-3:]) if is_video else crops
+
+
 def _run_dense_cpu_or_torch(
     src_t: torch.Tensor,
     ly0: np.ndarray,
@@ -589,7 +602,9 @@ def _run_dense_cpu_or_torch(
         and len(set(sr_arr.tolist())) == 1
     )
 
-    if uniform_bounds:
+    if ch_last and dev.type == "cpu" and src_t.dtype == torch.uint8 and src_t.shape[-1] == 3 and cpu_roi.available():
+        crops = _dense_crops_u8(src_t, ly0, lx0, vh, vw, frames_t, is_video, info)
+    elif uniform_bounds:
         if is_video:
             frames = src_t.permute(0, 1, 4, 2, 3) if ch_last else src_t
             frames = frames.reshape(b * frames_t, *frames.shape[-3:])

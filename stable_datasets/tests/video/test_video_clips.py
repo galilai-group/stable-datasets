@@ -11,9 +11,9 @@ import numpy as np
 import pytest
 
 from stable_datasets.codecs import H264, JpegFrames, get, yuv420_to_rgb
-from stable_datasets.codecs.video import decode_gops
+from stable_datasets.codecs.video import decode_gops, yuv420_to_rgb_into
 from stable_datasets.fast.registry import select_fast
-from stable_datasets.fast.video_decode import fast_decode_h264_cpu, yuv420_to_rgb_torch
+from stable_datasets.fast.video_decode import fast_decode_h264_cpu
 from stable_datasets.loading import ClipWindows, EpochSampler, Uniform, fetch
 from stable_datasets.loading.plan import decode_plan_canvas
 from stable_datasets.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
@@ -254,19 +254,20 @@ def test_epoch_sampler_resume_is_exact_with_random_windows(ds):
     assert len(tail) == 1 and np.array_equal(tail[0]["video"].numpy(), ref[1]["video"].numpy())
 
 
-def test_yuv420_to_rgb_box_is_a_crop_and_torch_agrees():
+def test_yuv420_to_rgb_box_is_a_crop_and_the_fused_pass_agrees():
     rng = np.random.default_rng(0)
     Y = rng.integers(16, 236, (18, 26), dtype=np.uint8)
     U, V = (rng.integers(16, 240, (9, 13), dtype=np.uint8) for _ in range(2))
     full = yuv420_to_rgb(Y, U, V)
     for box in [(0, 0, 18, 26), (3, 5, 11, 20), (17, 25, 18, 26), (0, 0, 1, 1)]:
         np.testing.assert_array_equal(yuv420_to_rgb(Y, U, V, box), full[box[0] : box[2], box[1] : box[3]])
-    import torch
-
-    t = yuv420_to_rgb_torch(
-        torch.from_numpy(Y)[None], torch.from_numpy(U)[None], torch.from_numpy(V)[None], (2, 3, 15, 22)
-    )
-    assert np.abs(t[0].numpy().astype(int) - full[2:15, 3:22]).max() <= 1
+    for box in [(0, 0, 18, 26), (3, 5, 11, 20), (17, 25, 18, 26)]:  # the fused pass: the same pixels, any out strides
+        out = np.zeros((box[2] - box[0], box[3] - box[1], 3), np.uint8)
+        yuv420_to_rgb_into(out, Y, U, V, box[:2])
+        np.testing.assert_array_equal(out, full[box[0] : box[2], box[1] : box[3]])
+        turned = np.zeros((box[3] - box[1], box[2] - box[0], 3), np.uint8)
+        yuv420_to_rgb_into(turned.transpose(1, 0, 2), Y, U, V, box[:2])
+        np.testing.assert_array_equal(turned.transpose(1, 0, 2), out)
     gray = yuv420_to_rgb(
         np.full((4, 4), 126, np.uint8), np.full((2, 2), 128, np.uint8), np.full((2, 2), 128, np.uint8)
     )
@@ -403,23 +404,91 @@ def test_fast_registry_selects_video_entries(ds):
         assert sel.entry is None and "unavailable" in sel.fallback_reason
 
 
-def test_gpu_batch_preparation_from_planned_frames(mp4):
-    """Host side of the CUDA entry: a run of planned frames starting on a keyframe becomes one Triton batch clip."""
-    from stable_datasets.codecs import h264
+def test_gpu_slice_table_of_a_planned_batch_equals_the_stores_clip_table(mp4):
+    """The CPU worker's half of the CUDA entry (vectorized, from the slice records) names the same slices and the same
+    payload bytes as the store's own clip read (``gpu_h264.gather``), for every clip of a planned batch."""
     from stable_datasets.fast import gpu_h264
+    from stable_datasets.fast.video_decode import prepare_h264_batch
+    from stable_datasets.storage._mp4_store import Mp4Store
+
+    store = Mp4Store(mp4._backend.store_path)
+    loader = mp4.loader(4, frames=4, stride=1)
+    planner, plan, buf, start = _plan(loader, [0, 1, 1, 0])
+    pre = prepare_h264_batch(plan, planner, buf, start)
+    H = pre.geom[0]
+    assert pre.geom == (H, store.slices(0)[2], store.slices(0)[3]) and len(pre.table) == len(plan.units.ids) * H
+    at = 0
+    for i in range(len(plan)):
+        ids = plan.units.of(i)
+        assert (np.diff(ids) == 1).all() and ids[0] % 4 == 0 and (pre.rows[i] >= 0).all()
+        assert (pre.rows[i] == at + plan.clip[i] - ids[0]).all()
+        want_bytes, want = gpu_h264.gather(store, [(int(plan.record[i]), int(ids[0]), len(ids))])[:2]
+        got = pre.table[at * H : (at + len(ids)) * H]
+        np.testing.assert_array_equal(got[:, 1:], want[:, 1:])
+        for g, w in zip(got, want):
+            assert bytes(buf[g[0] : g[0] + g[1]]) == bytes(want_bytes[w[0] : w[0] + w[1]])
+        at += len(ids)
+
+
+def test_gpu_slice_table_refuses_what_the_triton_decoder_cannot_take(mp4):
+    from stable_datasets.fast.video_decode import prepare_h264_batch
 
     loader = mp4.loader(2, frames=4, stride=1)
     planner, plan, buf, start = _plan(loader, [0, 1])
-    clips = []
-    for i in range(2):
-        header, ids, pieces = _pieces(plan, buf, start, i)
-        assert (np.diff(ids) == 1).all() and ids[0] % 4 == 0
-        clips.append((*h264.mp4_config(bytes(header)), [bytes(p) for p in pieces]))
-    batch = gpu_h264.prepare_samples(clips)
-    assert batch.mb_h == 6 and len(batch.ref_of) == sum(len(c[3]) for c in clips)
-    assert batch.ref_of[0] == -1 and (batch.step[: len(clips[0][3])] == np.arange(len(clips[0][3])) % 4).all()
-    with pytest.raises(ValueError, match="keyframe"):
-        gpu_h264.prepare_samples([(*clips[0][:3], clips[0][3][1:])])
+    records = planner.records
+    with pytest.raises(ValueError, match="slice records"):
+        prepare_h264_batch(plan, type("P", (), {"records": type("R", (), {"static": {}})()})(), buf, start)
+    mixed = {**records.meta, "mb_h": np.asarray(records.meta["mb_h"]) + np.arange(len(records.meta["mb_h"]))}
+    with pytest.raises(ValueError, match="coded size"):
+        prepare_h264_batch(
+            plan, type("P", (), {"records": type("R", (), {"static": records.static, "meta": mixed})()})(), buf, start
+        )
+
+
+def _cuda_with_triton():
+    try:
+        import torch
+        import triton  # noqa: F401
+    except ImportError:
+        return False
+    return torch.cuda.is_available()
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not _cuda_with_triton(), reason="needs a GPU and triton")
+def test_cuda_entry_equals_the_cpu_entry_on_planned_clips(mp4):
+    """The Triton decode of a planned batch (whole path: slice table, device escape-byte removal, parse, reconstruct,
+    fused RGB canvas) equals the PyAV + numba canvas, called directly and through a worker's prepared batch."""
+    from stable_datasets.fast.video_decode import fast_decode_h264_cuda, prepare_h264_batch
+
+    loader = mp4.loader(4, frames=4, stride=2, transforms=Compose(Flip(p=0.0)))
+    for rows in ([0, 1, 0, 1], [1, 1, 0, 0], [0, 0, 0, 1]):  # batches of different frame counts reuse the pool
+        planner, plan, buf, start = _plan(loader, rows)
+        want = fast_decode_h264_cpu(plan, planner, buf, start).to_numpy_slice
+        direct = fast_decode_h264_cuda(plan, planner, buf, start, device="cuda")
+        prepared = prepare_h264_batch(plan, planner, buf, start).to_tensors()
+        staged = fast_decode_h264_cuda(plan.slim(), planner, buf, start[:0], device="cuda", prepared=prepared)
+        for got in (direct, staged):
+            for i in range(len(rows)):
+                assert np.abs(got.to_numpy_slice(i).astype(int) - want(i).astype(int)).max() <= 1
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not _cuda_with_triton(), reason="needs a GPU and triton")
+def test_cuda_loader_equals_the_cpu_loader(mp4):
+    kw = {
+        "frames": 4,
+        "stride": 2,
+        "transforms": Compose(Resize((24, 24))),
+        "seed": 5,
+        "sampler": Uniform(),
+        "batches": 2,
+    }
+    cpu = list(mp4.loader(4, **kw))
+    gpu = list(mp4.loader(4, device="cuda", workers=2, **kw))
+    for a, b in zip(cpu, gpu):
+        assert np.abs(a["video"].numpy() - b["video"].cpu().numpy()).max() < 0.02
+        assert a["label"].tolist() == b["label"].cpu().tolist()
 
 
 def test_decode_gops_reference_equals_pyav(mp4):
