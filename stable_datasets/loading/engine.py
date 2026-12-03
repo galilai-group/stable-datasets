@@ -826,6 +826,7 @@ class _DatasetBatchSpec:
     modality: str | None = None
     cuda: _CudaStage | None = None
     cursor: int = 0
+    series: Any = None
 
 
 def _as_tensor(value: Any) -> Any:
@@ -1068,12 +1069,16 @@ def _read_dataset_samples(spec: _DatasetBatchSpec, b: int) -> tuple[list[dict[st
     logical_indices = records.tolist()
     physical = ds._indices[records] if ds._indices is not None else records
 
-    raw_cols = ds.storage.read_rows(ds, physical)
+    raw_cols = ds.storage.read_rows(ds, physical, spec.columns)
     return ds.storage.format_columns(ds, raw_cols, logical_indices, columns=spec.columns), rng
 
 
 def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
     """Build batch ``b`` from a dataset via its ``Storage`` read layer, slot compiler, Site-2 FAST, and collator."""
+    if spec.series is not None:
+        from .series import finish_series_cpu, read_series_batch
+
+        return finish_series_cpu(spec, read_series_batch(spec, b))
     samples, rng = _read_dataset_samples(spec, b)
     return build_samples_batch(samples, spec, rng)
 
@@ -1133,6 +1138,10 @@ def build_dataset_batch_staged(spec: _DatasetBatchSpec, b: int) -> StagedBatch:
     With a ``cuda`` split, the CPU-only prefix runs here and the GPU suffix is left for the main-process CUDA stream;
     otherwise the whole pipeline (including its CPU Site-2 fast path) runs here and the stream only copies the batch.
     """
+    if spec.series is not None:
+        from .series import read_series_batch, stage_series
+
+        return stage_series(spec, read_series_batch(spec, b), b)
     samples, rng = _read_dataset_samples(spec, b)
     return stage_samples_batch(samples, spec, rng, b)
 
@@ -1837,6 +1846,19 @@ class PlanLoader:
         )
         if isinstance(resolved_sampler, EpochSampler):
             resolved_sampler.set_epoch(epoch)
+        from .series import plan_series_site1
+
+        series = plan_series_site1(
+            base_ds,
+            active_transform,
+            compiled,
+            columns=col_tuple,
+            device=dev,
+            backend=eff_backend,
+            reference=bool(reference),
+            modality=pipe.modality,
+        )
+        cuda_stage = pipe.cuda if series is None else (series.stage if normalize_device(dev) == "cuda" else None)
         spec = _DatasetBatchSpec(
             dataset=base_ds,
             index=sampling_index,
@@ -1856,7 +1878,8 @@ class PlanLoader:
             backend=eff_backend,
             layout=eff_layout,
             modality=pipe.modality,
-            cuda=pipe.cuda,
+            cuda=cuda_stage,
+            series=series,
         )
         return cls(
             None,
@@ -2265,8 +2288,12 @@ class PlanLoader:
                 or ("sample rows", "read rows (storage)", "format columns")
             )
             cs = spec.cuda
+            if spec.series is not None:
+                worker = ["sample rows", "plan byte ranges (regions)", "read series ranges (pread)"]
+                if spec.series.others:
+                    worker += ["read other columns (storage)", "format columns"]
             if cs is not None:
-                if cs.prefix is not None:
+                if cs.prefix is not None and spec.series is None:
                     worker += [f"cpu-only op {_op_name(op)}" for op in cs.prefix.ops]
                 worker += ["stack site-2 inputs", "collate extras"]
                 label = f"site-2 view {_view_label(cs.view_fast, cs.branch_view_fast)}"
@@ -2459,6 +2486,32 @@ class PlanLoader:
             ds = spec.dataset
             for step in range(num_batches):
                 b = self.start + step
+                if spec.series is not None:
+                    from .series import finish_series_cpu, read_series_batch, stage_series
+
+                    sb = read_series_batch(spec, b)
+                    t3 = time.perf_counter()
+                    if spec.cuda is not None:
+                        import torch
+
+                        staged = stage_series(spec, sb, b)
+                        finish_dataset_staged(staged, spec, torch.device(self.device))
+                        _sync()
+                    else:
+                        finish_series_cpu(spec, sb)
+                    t4 = time.perf_counter()
+                    n = len(sb.rows)
+                    bytes_read += sb.stats.bytes_read + sb.other_bytes
+                    full_record_bytes += sb.stats.row_bytes + sb.other_bytes
+                    read_calls += sb.stats.reads + bool(spec.series.others)
+                    decoded_units += n
+                    total_units += n
+                    total_samples += n
+                    plan_s += sb.plan_s
+                    io_s += sb.io_s
+                    decode_s += sb.format_s
+                    tf_s += t4 - t3
+                    continue
                 t0 = time.perf_counter()
                 rows, rng = _dataset_rows_and_rngs(spec, b)
                 records = np.asarray(spec.index.record, dtype=np.int64)[rows]
@@ -2466,7 +2519,7 @@ class PlanLoader:
                 physical = ds._indices[records] if ds._indices is not None else records
                 t1 = time.perf_counter()
 
-                raw_cols = ds.storage.read_rows(ds, physical)
+                raw_cols = ds.storage.read_rows(ds, physical, spec.columns)
                 t2 = time.perf_counter()
 
                 col_bytes = _estimate_columns_bytes(raw_cols)

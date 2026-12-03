@@ -88,9 +88,11 @@ class Storage:
         """Read one raw row by physical index from ``dataset``'s backend."""
         return dataset._backend.get_row(physical_idx)
 
-    def read_rows(self, dataset: StableDataset, physical_indices):
-        """Read a batch of raw rows by physical indices from ``dataset``'s backend."""
-        return dataset._backend.take(physical_indices)
+    def read_rows(self, dataset: StableDataset, physical_indices, columns=None):
+        """Read a batch of raw rows by physical indices from ``dataset``'s backend (only ``columns``, if given)."""
+        if columns is None:
+            return dataset._backend.take(physical_indices)
+        return dataset._backend.take(physical_indices, list(columns))
 
     def format_row(self, dataset: StableDataset, raw_row: dict, *, sample_index: int | None = None) -> dict:
         """Decode/format one raw row dict for ``dataset``."""

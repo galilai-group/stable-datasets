@@ -36,8 +36,14 @@ class ArrowReads:
     def column_names(self) -> list[str]:
         return list(self.schema.names)
 
-    def take(self, indices: np.ndarray | list[int]) -> Columns:
-        return columns_of(self._arrow_take(indices))
+    def take(self, indices: np.ndarray | list[int], columns: list[str] | tuple[str, ...] | None = None) -> Columns:
+        """The rows at ``indices``; with ``columns``, only those columns (a backend that can skips reading the rest)."""
+        if columns is None:
+            return columns_of(self._arrow_take(indices))
+        return columns_of(self._arrow_take_columns(indices, list(columns)))
+
+    def _arrow_take_columns(self, indices: np.ndarray | list[int], columns: list[str]) -> pa.Table:
+        return self._arrow_take(indices).select(columns)
 
     def slice(self, start: int, length: int) -> Columns:
         return columns_of(self._arrow_slice(start, length))

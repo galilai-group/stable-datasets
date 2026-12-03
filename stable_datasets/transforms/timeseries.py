@@ -173,41 +173,102 @@ def _stateless_uniform(shape: tuple[int, ...], seeds, *, device, dtype):
     return u.reshape(shape).to(dtype=dtype)
 
 
-def _stateless_randn(shape: tuple[int, ...], seeds, *, device, dtype):
-    """Deterministic standard normal tensor (Box-Muller over Murmur3 hash) with CPU/GPU/compile parity."""
+_I32_GOLDEN = -1640531535  # 0x9E3779B1 as int32
+_I32_M1 = -2048144789  # 0x85EBCA6B
+_I32_M2 = -1028477387  # 0xC2B2AE35
+_NOISE_SALT = 0x7F4A7C15
+_INDEX_CACHE_MAX = 1 << 22
+
+
+def _fmix32_(z):
+    """MurmurHash3's 32-bit finalizer, in place on an int32 tensor (the same bits as :func:`_mix32`)."""
+    z.bitwise_xor_((z >> 16) & 0xFFFF)
+    z.mul_(_I32_M1)
+    z.bitwise_xor_((z >> 13) & 0x7FFFF)
+    z.mul_(_I32_M2)
+    z.bitwise_xor_((z >> 16) & 0xFFFF)
+    return z
+
+
+def _hash_to_unit(h):
+    """float32 ``(h + 0.5) / 2**32`` of the unsigned value whose bits are the int32 tensor ``h`` (consumes ``h``)."""
     import torch
 
-    if seeds.ndim == 0:
-        numel = math.prod(shape)
-        if numel == 0:
-            return torch.empty(shape, device=device, dtype=dtype)
-        half = (numel + 1) // 2
-        idx = torch.arange(half, device=device, dtype=torch.int64) & 0x7FFFFFFF
-        s = seeds.to(device=device, dtype=torch.int64) & _MASK32
-        k1 = (s ^ ((idx * 0x9E3779B1) & _MASK32)) & _MASK32
-        k2 = (((s + 0x7F4A7C15) & _MASK32) ^ (((idx + half) * 0x85EBCA6B) & _MASK32)) & _MASK32
-        u1 = (_mix32(k1).to(torch.float32) + 0.5) * (1.0 / 4294967296.0)
-        u2 = (_mix32(k2).to(torch.float32) + 0.5) * (1.0 / 4294967296.0)
-        r = torch.sqrt(-2.0 * torch.log(u1))
-        theta = (2.0 * math.pi) * u2
-        z = torch.cat([r * torch.cos(theta), r * torch.sin(theta)], dim=0)[:numel]
-        return z.reshape(shape).to(dtype=dtype)
+    return (h.to(torch.int64) & _MASK32).to(torch.float32).add_(0.5).mul_(1.0 / 4294967296.0)
 
-    b = shape[0]
-    per_sample = math.prod(shape[1:])
+
+def _noise_index_products(half: int, device):
+    """``(idx * 0x9E3779B1, (idx + half) * 0x85EBCA6B)`` as int32 for ``idx < half``: independent of the seed, so kept."""
+    import torch
+
+    key = (half, str(device))
+    hit = _INDEX_PRODUCTS.get(key)
+    if hit is None:
+        idx = torch.arange(half, device=device, dtype=torch.int32)
+        hit = (idx * _I32_GOLDEN, (idx + half) * _I32_M1)
+        if half <= _INDEX_CACHE_MAX:
+            if len(_INDEX_PRODUCTS) >= 8:
+                _INDEX_PRODUCTS.pop(next(iter(_INDEX_PRODUCTS)))
+            _INDEX_PRODUCTS[key] = hit
+    return hit
+
+
+_INDEX_PRODUCTS: dict[tuple[int, str], tuple[Any, Any]] = {}
+
+
+def _seed_words(seeds, device):
+    """The two int32 hash seeds of each noise seed: ``s & MASK32`` and ``(s + salt) & MASK32``."""
+    import torch
+
+    s = seeds.to(device=device, dtype=torch.int64)
+    return (s & _MASK32).to(torch.int32), ((s + _NOISE_SALT) & _MASK32).to(torch.int32)
+
+
+def _box_muller(k1, k2):
+    """``(r cos(theta), r sin(theta))`` for the two hash words ``k1``, ``k2`` (consumed)."""
+    import torch
+
+    u1 = _hash_to_unit(_fmix32_(k1))
+    theta = _hash_to_unit(_fmix32_(k2)).mul_(2.0 * math.pi)
+    r = torch.log(u1).mul_(-2.0).sqrt_()
+    return r * torch.cos(theta), r * torch.sin(theta)
+
+
+def _stateless_randn(shape: tuple[int, ...], seeds, *, device, dtype):
+    """Deterministic standard normal tensor (Box-Muller over Murmur3 hash) with CPU/GPU/compile parity.
+
+    Element ``j`` of a sample of ``N`` elements is ``r(j mod h) * cos(theta(j mod h))`` for ``j < h = ceil(N / 2)`` and
+    ``r * sin(theta)`` of the same pair above it, with ``r`` and ``theta`` from the hashes of ``(seed, j mod h)``.
+    """
+    import torch
+
+    scalar = seeds.ndim == 0
+    if scalar:
+        shape, seeds = (1, *shape), seeds.reshape(1)
+    b, per_sample = shape[0], math.prod(shape[1:])
     if b == 0 or per_sample == 0:
-        return torch.empty(shape, device=device, dtype=dtype)
+        return torch.empty(shape[1:] if scalar else shape, device=device, dtype=dtype)
     half = (per_sample + 1) // 2
-    idx = (torch.arange(half, device=device, dtype=torch.int64) & 0x7FFFFFFF).unsqueeze(0)
-    s = (seeds.to(device=device, dtype=torch.int64) & _MASK32).unsqueeze(1)
-    k1 = (s ^ ((idx * 0x9E3779B1) & _MASK32)) & _MASK32
-    k2 = (((s + 0x7F4A7C15) & _MASK32) ^ (((idx + half) * 0x85EBCA6B) & _MASK32)) & _MASK32
-    u1 = (_mix32(k1).to(torch.float32) + 0.5) * (1.0 / 4294967296.0)
-    u2 = (_mix32(k2).to(torch.float32) + 0.5) * (1.0 / 4294967296.0)
-    r = torch.sqrt(-2.0 * torch.log(u1))
-    theta = (2.0 * math.pi) * u2
-    z = torch.cat([r * torch.cos(theta), r * torch.sin(theta)], dim=1)[:, :per_sample]
-    return z.reshape(shape).to(dtype=dtype)
+    c1, c2 = _noise_index_products(half, device)
+    s1, s2 = _seed_words(seeds, device)
+    cos, sin = _box_muller(s1.unsqueeze(1) ^ c1, s2.unsqueeze(1) ^ c2)
+    z = torch.cat([cos, sin], dim=1)[:, :per_sample]
+    return z.reshape(shape[1:] if scalar else shape).to(dtype=dtype)
+
+
+def _stateless_randn_at(flat_index, per_sample: int, seeds, *, dtype):
+    """:func:`_stateless_randn` of samples of ``per_sample`` elements, evaluated only at ``flat_index`` ``(B, K)`` (positions
+    within each sample); the same values as the dense tensor, without generating the elements in between."""
+    import torch
+
+    device = flat_index.device
+    half = (per_sample + 1) // 2
+    k = flat_index.to(torch.int64) % half
+    s1, s2 = _seed_words(seeds, device)
+    k1 = s1.unsqueeze(1) ^ (k.to(torch.int32) * _I32_GOLDEN)
+    k2 = s2.unsqueeze(1) ^ ((k + half).to(torch.int32) * _I32_M1)
+    cos, sin = _box_muller(k1, k2)
+    return torch.where(flat_index >= half, sin, cos).to(dtype=dtype)
 
 
 def _pad_1d_tensor(x, pad_left: int, pad_right: int, axis: int, mode: str, value: float | int):

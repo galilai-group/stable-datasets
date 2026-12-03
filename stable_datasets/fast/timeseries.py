@@ -25,6 +25,7 @@ from ..transforms.timeseries import (
     InstanceNorm1D,
     NanFill,
     Pad1D,
+    PatchMask1D,
     RandomCrop1D,
     RandomScale,
     _apply_band_mask,
@@ -33,6 +34,7 @@ from ..transforms.timeseries import (
     _resolve_channel_axis,
     _resolve_time_axis,
     _stateless_randn,
+    _stateless_randn_at,
     _stateless_uniform,
 )
 from ._compile import maybe_compile
@@ -259,6 +261,191 @@ def _run_op_tensor_fast(
     return apply_staged(op, xs, p, key=key)
 
 
+_BLOCK_BYTES = 1 << 20
+
+
+def _fold_stage(op: Op) -> int | None:
+    """Where ``op`` may sit in a fused run: ``NanFill`` (constant), ``InstanceNorm1D``, any number of ``GaussianNoise`` /
+    ``RandomScale``, ``PatchMask1D``; ``None`` for an op that ends the run."""
+    if isinstance(op, NanFill):
+        return 0 if op.strategy == "constant" and op.time_axis == 0 else None
+    if isinstance(op, InstanceNorm1D):
+        return 1 if op.time_axis == 0 and op.channel_axis in (None, -1, 1) else None
+    if isinstance(op, GaussianNoise):
+        return 2 if op.time_axis == 0 else None
+    if isinstance(op, RandomScale):
+        ok = op.time_axis == 0 and (not op.per_channel or op.channel_axis in (None, -1, 1))
+        return 2 if ok else None
+    if isinstance(op, PatchMask1D):
+        return 3 if op.time_axis == 0 else None
+    return None
+
+
+def _fusable_run(items: list[tuple[Op, Any]], start: int, key: str, x) -> int:
+    """End of the run of ``items[start:]`` that :func:`_fold_run` computes in one pass over ``x`` (``start`` if none)."""
+    if not (hasattr(x, "ndim") and x.ndim == 3 and x.shape[0] > 0):
+        return start
+    stage, end = 0, start
+    for op, _ in items[start:]:
+        st = _fold_stage(op)
+        if st is None or st < stage or op.sources != (key,) or op.targets != (key,):
+            break
+        stage, end = st, end + 1
+        if st == 3:
+            break
+    return end
+
+
+def _fold_run(x, run: list[tuple[Op, Any]]):
+    """The ops of ``run`` (see :func:`_fold_stage`) on ``(B, T, C)`` windows as one affine pass plus noise.
+
+    ``NanFill`` and ``InstanceNorm1D`` see the data; the ``RandomScale`` factors and ``InstanceNorm1D`` gain / bias fold
+    into one per-sample, per-channel multiplier and offset, ``GaussianNoise`` terms are added scaled by the factors
+    that follow them, and ``PatchMask1D`` gathers its kept patches first so only those elements are normalised, scaled
+    and given noise (the noise is stateless, so each kept element gets the value it would have in the whole window).
+    On CPU the batch is processed in blocks of about a megabyte so every pass stays in cache; on CUDA it is one block.
+    """
+    import torch
+
+    x = x if x.is_floating_point() else x.float()
+    b, t, c = x.shape
+    dev = x.device
+    nan_fill = next((op for op, _ in run if isinstance(op, NanFill)), None)
+    inorm = next((op for op, _ in run if isinstance(op, InstanceNorm1D)), None)
+    pm, pm_p = next(((op, p) for op, p in run if isinstance(op, PatchMask1D)), (None, None))
+    steps: list[tuple[str, Any]] = []
+    for op, p in run:
+        if isinstance(op, GaussianNoise) and np.any(p["std"] != 0.0):
+            sig = torch.as_tensor(p["std"], dtype=x.dtype, device=dev).view(b, 1, 1)
+            steps.append(("noise", (sig, torch.as_tensor(p["seed"], dtype=torch.int64, device=dev), p["std"] != 0.0)))
+        elif isinstance(op, RandomScale):
+            if not op.per_channel:
+                if np.any(p["factor"] != 1.0):
+                    steps.append(("scale", torch.as_tensor(p["factor"], dtype=x.dtype, device=dev).view(b, 1, 1)))
+            elif np.any(p["apply"]):
+                seed_t = torch.as_tensor(p["seed"], dtype=torch.int64, device=dev)
+                u = _stateless_uniform((b, c), seed_t, device=dev, dtype=x.dtype)
+                fac = op.scale[0] + u * (op.scale[1] - op.scale[0])
+                act = torch.as_tensor(p["apply"], device=dev, dtype=torch.bool).unsqueeze(1)
+                steps.append(("scale", torch.where(act, fac, torch.ones_like(fac)).view(b, 1, c)))
+    if nan_fill is None and inorm is None and pm is None and not steps:
+        return x
+
+    gain = bias = None
+    if inorm is not None:
+        gain = _channel_param(inorm.weight, c, x)
+        bias = _channel_param(inorm.bias, c, x)
+    if pm is not None:
+        ps = pm.patch_size
+        if t % ps:
+            raise ValueError(f"Window length {t} not divisible by patch_size {ps}")
+        patch_idx = torch.as_tensor(pm_p["patch_idx"], dtype=torch.long, device=dev)
+        s_kept = patch_idx.shape[1]
+        out_shape = (b, s_kept, c * ps) if pm.flatten else (b, s_kept, c, ps)
+    else:
+        out_shape = (b, t, c)
+    out = torch.empty(out_shape, dtype=x.dtype, device=dev)
+
+    row_bytes = max(t * c * x.element_size(), 1)
+    k = b if dev.type != "cpu" else max(1, _BLOCK_BYTES // row_bytes)
+    for r0 in range(0, b, k):
+        r1 = min(r0 + k, b)
+        blk_steps = [
+            (kind, arg[r0:r1] if kind == "scale" else (arg[0][r0:r1], arg[1][r0:r1], arg[2][r0:r1]))
+            for kind, arg in steps
+        ]
+        _fold_block(
+            x[r0:r1],
+            nan_fill,
+            inorm,
+            gain,
+            bias,
+            blk_steps,
+            None if pm is None else (pm, patch_idx[r0:r1]),
+            out[r0:r1],
+        )
+    return out
+
+
+def _channel_param(value, c: int, x):
+    import torch
+
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return torch.tensor(float(value), dtype=x.dtype, device=x.device)
+    return torch.tensor(value, dtype=x.dtype, device=x.device).view(1, 1, -1)
+
+
+def _fold_block(xb, nan_fill, inorm, gain, bias, steps, patches, ov) -> None:
+    import torch
+
+    k, t, c = xb.shape
+    cur = xb
+    if nan_fill is not None:
+        nan = torch.isnan(cur)
+        if cur.device.type != "cpu" or bool(nan.any()):  # on a GPU, testing for NaNs would stall the stream
+            cur = torch.where(nan, torch.tensor(nan_fill.value, dtype=cur.dtype, device=cur.device), cur)
+    mul = add = None
+    if inorm is not None:
+        centered = cur - cur.mean(dim=1, keepdim=True)
+        mul = torch.rsqrt((centered * centered).mean(dim=1, keepdim=True) + inorm.eps)
+        if gain is not None:
+            mul = mul * gain
+        add = bias
+        cur = centered
+    noise: list[list[Any]] = []
+    for kind, arg in steps:
+        if kind == "noise":
+            noise.append([arg[0], arg[1], arg[2]])
+        else:
+            mul = arg if mul is None else mul * arg
+            add = None if add is None else add * arg
+            for term in noise:
+                term[0] = term[0] * arg
+
+    if patches is None:
+        value, flat = ov, None
+        if mul is not None:
+            torch.mul(cur, mul, out=value)
+        else:
+            value.copy_(cur)
+    else:
+        pm, idx = patches
+        ps = pm.patch_size
+        time_idx = (idx.unsqueeze(2) * ps + torch.arange(ps, device=idx.device)).reshape(k, -1)
+        value = cur.gather(1, time_idx.unsqueeze(2).expand(k, time_idx.shape[1], c))
+        if mul is not None:
+            value.mul_(mul)
+        flat = time_idx.unsqueeze(2) * c + torch.arange(c, device=idx.device)
+    if add is not None:
+        value.add_(add)
+    for coef, seeds, active in noise:
+        rows = torch.as_tensor(np.flatnonzero(active), device=value.device)
+        n_act = len(rows)
+        if n_act == k:
+            rows = None
+        elif n_act == 0:
+            continue
+        seeds_a = seeds if rows is None else seeds[rows]
+        if flat is None:
+            z = _stateless_randn((n_act, t, c), seeds_a, device=value.device, dtype=value.dtype)
+        else:
+            f = flat if rows is None else flat[rows]
+            z = _stateless_randn_at(f.reshape(n_act, -1), t * c, seeds_a, dtype=value.dtype).view(f.shape)
+        coef_a = coef if rows is None else coef[rows]
+        if rows is None:
+            value.addcmul_(z, coef_a)
+        else:
+            value.index_add_(0, rows, z * coef_a)
+    if patches is not None:
+        tok = value.reshape(k, -1, ps, c).permute(0, 1, 3, 2)
+        if pm.flatten:
+            ov.view(k, tok.shape[1], c, ps).copy_(tok)
+        else:
+            ov.copy_(tok)
+
+
 def window_norm_aug(
     batch: Mapping[str, Any],
     ops: tuple[Op, ...],
@@ -272,11 +459,26 @@ def window_norm_aug(
 
     Handles aligned per-step label/mask slicing when ``RandomCrop1D`` or ``Pad1D`` shares keys such as
     ``source=["series", "label"]``, preserves integer label dtypes, and matches reference ``Compose.apply``
-    within ``atol=1e-5`` for identical drawn ``params``.
+    within ``atol=1e-5`` for identical drawn ``params``. A run of ``NanFill`` (constant), ``InstanceNorm1D``,
+    ``GaussianNoise`` / ``RandomScale`` and a final ``PatchMask1D`` over ``(B, T, C)`` windows is fused
+    (:func:`_fold_run`); other ops run one by one.
     """
-    p_list = [params] if is_single_op else params
+    items = list(zip(ops, [params] if is_single_op else params))
     out = dict(batch)
-    for op, p in zip(ops, p_list):
+    i = 0
+    while i < len(items):
+        op, p = items[i]
+        key = op.sources[0]
+        j = _fusable_run(items, i, key, get_path(out, key)) if len(op.sources) == 1 else i
+        if j > i:
+            run = items[i:j]
+            out = set_path(out, key, _fold_run(get_path(out, key), run))
+            last_op, last_p = run[-1]
+            if last_op.extra_targets:
+                for ek, ev in zip(last_op.extra_targets, last_op.extra_outputs_batch(last_p, get_path(out, key))):
+                    out = set_path(out, ek, ev)
+            i = j
+            continue
         first = None
         for src, tgt in zip(op.sources, op.targets):
             val = get_path(out, src)
@@ -285,6 +487,7 @@ def window_norm_aug(
         if op.extra_targets:
             for ek, ev in zip(op.extra_targets, op.extra_outputs_batch(p, first)):
                 out = set_path(out, ek, ev)
+        i += 1
     return out
 
 

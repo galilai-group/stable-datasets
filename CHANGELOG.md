@@ -73,6 +73,15 @@
   - tests: slice table equals the store's clip table, numba RGB and `roi_align` parity, the data-movement kernels and
     buffer pool under Triton's interpreter, `@pytest.mark.gpu` end-to-end decode and loader parity
 
+- `ts1d` loader speed-up (EEG on the L40S 2x2 benchmark ran 0.26x of PyTorch on CPU)
+  - Site-1: a dataset loader whose chain starts with `RandomCrop1D` on a `Series` column reads only the window by byte
+    range from a flat `_series.*.bin` pack built once next to the Lance store (`storage/series_pack.py`,
+    `loading/series.py`); `PatchMask1D` after pointwise ops narrows the reads to the kept patches. The other columns
+    still come from Lance (`Storage.read_rows(..., columns=)`). `byte_ratio` is the window's share (0.25 for 1024 of
+    4000 steps), `io_ms` a few ms per 128-row batch instead of about 350
+  - Site-2: `ts1d.window_norm_aug` folds `NanFill`, `InstanceNorm1D`, `GaussianNoise`, `RandomScale` and a final
+    `PatchMask1D` into one in-cache pass (CPU) or one pass per batch (CUDA); `PatchMask1D` is `view_1d_fused`, not
+    `trailing_eager`, in `explain()`; the stateless noise stream is unchanged bit for bit but about 3x faster
 - M4.1 `ds.reencode(...)`: change how a store's media are encoded one Lance fragment at a time, so the disk never holds
   a second copy (`docs/source/introduction/reencode.rst`, `examples/reencode.py`,
   `stable_datasets/tests/storage/test_reencode.py`)

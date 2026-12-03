@@ -194,6 +194,12 @@ class LanceBackend(ArrowReads):
             return self.schema.empty_table()
         return self._dataset.take(indices)
 
+    def _arrow_take_columns(self, indices: np.ndarray | list[int], columns: list[str]) -> pa.Table:
+        rows = np.asarray(indices, dtype=np.int64)
+        if rows.size == 0:
+            return self.schema.empty_table().select(columns)
+        return self._dataset.take(rows.tolist(), columns=columns)
+
     def _arrow_slice(self, start: int, length: int) -> pa.Table:
         return self._dataset.to_table(offset=start, limit=length)
 
