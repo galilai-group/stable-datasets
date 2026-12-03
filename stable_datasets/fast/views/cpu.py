@@ -598,10 +598,10 @@ def _view_args(canvas, info, geometry):
     )
     tail = (
         np.float32(1.0 / 255.0 if canvas.dtype == np.uint8 else 1.0),
-        np.float32(info["sol_thresh"]),
+        np.float32(0.0 if info["sol_thresh"] is None else info["sol_thresh"]),
         bool(info["apply_norm"]),
-        np.asarray(info["mean"], np.float32),
-        np.asarray(info["std"], np.float32),
+        np.zeros(3, np.float32) if info["mean"] is None else np.asarray(info["mean"], np.float32),
+        np.ones(3, np.float32) if info["std"] is None else np.asarray(info["std"], np.float32),
     )
     return per_sample, tail
 
