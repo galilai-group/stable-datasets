@@ -122,9 +122,14 @@ class PackedViews:
 
     def to(self, device: Any) -> PackedViews:
         """The same views with ``buf`` copied to ``device`` (one non-blocking copy; a no-op when already there)."""
+        import torch
+
         if self.buf.device == device or str(self.buf.device) == str(device):
             return self
-        return PackedViews(self.buf.to(device, non_blocking=True), self.metas, self.layouts)
+        buf = self.buf
+        if torch.device(device).type == "cuda" and not buf.is_pinned():
+            buf = buf.pin_memory()  # a copy from pageable memory is not asynchronous
+        return PackedViews(buf.to(device, non_blocking=True), self.metas, self.layouts)
 
     def launch(self, i: int) -> ViewLaunch:
         """Branch ``i``'s inputs: its scalars and a free view of ``buf`` for each array."""

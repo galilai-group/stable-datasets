@@ -117,3 +117,23 @@ def test_pack_pickles_by_path(tmp_path):
     again = pickle.loads(pickle.dumps(pack))
     window, _ = again.read(np.array([3]), np.array([7]), 20)
     np.testing.assert_array_equal(window[0].numpy(), arrays[3][7:27])
+
+
+class _SharedProbe:
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        from stable_datasets.storage.series_pack import handoff_empty
+
+        return handoff_empty((4, 3), torch.float32).is_shared(), handoff_empty(
+            (4, 3), torch.float32, share=False
+        ).is_shared()
+
+
+def test_a_batch_is_allocated_in_shared_memory_only_inside_a_worker_and_only_when_asked():
+    from stable_datasets.storage.series_pack import handoff_empty
+
+    assert not handoff_empty((4, 3), torch.float32).is_shared()
+    loader = torch.utils.data.DataLoader(_SharedProbe(), batch_size=None, num_workers=1)
+    assert list(loader) == [[True, False]] * 2

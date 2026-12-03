@@ -743,6 +743,10 @@ class InstanceNorm1D(Op):
         if self.bias is not None and not isinstance(self.bias, (int, float)):
             object.__setattr__(self, "bias", tuple(float(v) for v in self.bias))
 
+    def device_arrays(self, params: Any) -> dict[str, np.ndarray]:
+        pairs = (("weight", self.weight), ("bias", self.bias))
+        return {name: np.atleast_1d(np.asarray(v, np.float32)) for name, v in pairs if v is not None}
+
     def _sample_shape(self, x: Any, *, key: str | None = None) -> np.ndarray:
         del key
         return _extract_1d_sample_shape(x, self.time_axis)

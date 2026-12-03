@@ -143,6 +143,7 @@ def read_series_batch(spec, b: int) -> SeriesBatch:
         boxes=boxes,
         pad_value=s.crop._pad_value_for(s.column),
         pin=spec.cuda is not None and torch.utils.data.get_worker_info() is None and torch.cuda.is_available(),
+        share=spec.cuda is not None and boxes is None,
     )
     other_bytes = 0
     samples: list[dict[str, Any]] = [{} for _ in rows]
@@ -183,16 +184,22 @@ def finish_series_cpu(spec, sb: SeriesBatch) -> dict[str, Any]:
 
 def stage_series(spec, sb: SeriesBatch, b: int) -> StagedBatch:
     """CPU-worker stage of a CUDA loader: the window and Site-2 parameters for the main-process CUDA stream (or, for
-    a chain that is only the crop, the finished batch)."""
+    a chain that is only the crop, the finished batch). A chain that ends in a ``PatchMask`` sends only the kept
+    patches (:func:`stable_datasets.fast.timeseries.gather_kept`): the window's statistics are computed here, where the
+    whole window already is, so a quarter of the bytes are handed over and copied to the device."""
+    from ..fast.timeseries import gather_kept
     from .engine import _collate_site2_extras, torch_default_convert
 
     s: SeriesSite1 = spec.series
     if s.stage is None:
         staged = StagedBatch("ready", batch=torch_default_convert(finish_series_cpu(spec, sb)))
     else:
-        src = {s.column: sb.window}
+        src, params = {s.column: sb.window}, sb.params
         extras = _collate_site2_extras(sb.samples, s.stage.suffix, src, spec.ragged_keys, spec.pad_value)
-        staged = StagedBatch("view", src=src, params=sb.params, extras=extras)
+        kept = gather_kept(sb.window, s.stage.suffix.ops, params)
+        if kept is not None:
+            src[s.column], params = kept
+        staged = StagedBatch("view", src=src, params=params, extras=extras)
     staged.index = b
     check_worker_stage_cpu(staged, stage="dataset batch")
     return staged

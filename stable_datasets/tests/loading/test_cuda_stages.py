@@ -278,7 +278,7 @@ def test_data_loader_is_cpu_with_spawn_persistent_pinned_options(tmp_path, fake_
     ds = _image_ds(tmp_path, n=8)
     loader = ds.loader(4, transforms=_fused_tf(), device="cuda", workers=2, prefetch=3)
     dl = loader._build_data_loader()
-    assert dl.num_workers == 2 and dl.persistent_workers and dl.prefetch_factor == 3 and dl.pin_memory
+    assert dl.num_workers == 2 and dl.persistent_workers and dl.prefetch_factor == 3 and not dl.pin_memory
     assert dl.multiprocessing_context.get_start_method() == "spawn"
     assert dl.dataset.stage == "cuda"
 

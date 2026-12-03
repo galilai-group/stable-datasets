@@ -353,7 +353,7 @@ class PatchMask(Op):
         if _is_torch_tensor(xs):
             import torch
 
-            return (torch.as_tensor(idx, dtype=torch.int64, device=xs.device),)
+            return (device_param("patch_idx", idx, device=xs.device, dtype=torch.int64),)
         return (idx.copy(),)
 
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):

@@ -64,13 +64,24 @@ class SeriesPack:
         """Steps (``T``) of each of ``rows``."""
         return np.asarray(self.index.columns["t"][np.asarray(rows, np.int64)], np.int64)
 
-    def read(self, rows, starts, length: int, *, boxes=None, pad_value: float | int = 0, pin: bool = False):
+    def read(
+        self,
+        rows,
+        starts,
+        length: int,
+        *,
+        boxes=None,
+        pad_value: float | int = 0,
+        pin: bool = False,
+        share: bool = False,
+    ):
         """``(B, length, *trailing)`` windows, row ``i`` holding steps ``[starts[i], starts[i] + length)`` of ``rows[i]``
         (short rows end in ``pad_value``), and the :class:`ReadStats`.
 
         ``boxes`` = ``(sample, t0, t1)`` reads only those step ranges of each row (a sparse window: the rest of the
         window is zeros, and the transforms never look at it); without it each row's whole window is read. ``pin``
-        reads into page-locked memory, for a host-to-device copy in this process.
+        reads into page-locked memory, for a host-to-device copy in this process. ``share`` reads, inside a DataLoader
+        worker, into shared memory, for a window that is handed to the main process as it is.
         """
         import torch
 
@@ -89,12 +100,11 @@ class SeriesPack:
 
         shape = (n, int(length), *self.trailing)
         dtype = torch.from_numpy(np.empty(0, self.dtype)).dtype
+        out = handoff_empty(shape, dtype, pin=pin, share=share)
         if (hi - lo < length).any():
-            out = torch.full(shape, pad_value, dtype=dtype, pin_memory=pin)
+            out.fill_(pad_value)
         elif len(t0) > n:
-            out = torch.zeros(shape, dtype=dtype, pin_memory=pin)
-        else:
-            out = torch.empty(shape, dtype=dtype, pin_memory=pin)
+            out.zero_()
         sb = self.step_bytes
         size = (t1 - t0) * sb
         offset = self.index.columns["pos"][rows[sample]] + t0 * sb
@@ -104,6 +114,19 @@ class SeriesPack:
                 np.zeros(len(size), np.int64), offset, size, out.view(torch.uint8).numpy().reshape(-1), dst
             )
         return out, ReadStats(int(size.sum()), len(size), int((t * sb).sum()))
+
+
+def handoff_empty(shape, dtype, *, pin: bool = False, share: bool = True):
+    """An uninitialised tensor for a batch that is about to leave this process.
+
+    In a DataLoader worker it is allocated in shared memory, so the worker fills it in place and the hand-off to the
+    main process copies nothing (a plain tensor is copied into shared memory when it is put on the result queue)."""
+    import torch
+
+    out = torch.empty(shape, dtype=dtype, pin_memory=pin)
+    if share and not pin and torch.utils.data.get_worker_info() is not None:
+        out.share_memory_()
+    return out
 
 
 def _merge(sample, t0, t1):
