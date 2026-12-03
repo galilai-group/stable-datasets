@@ -12,6 +12,7 @@ from __future__ import annotations
 import sys
 import types
 
+import numpy as np
 import pytest
 
 
@@ -194,3 +195,52 @@ def test_device_built_crop_indices_equal_the_host_built_ones(tmp_path_factory, m
     keys = ["image", "idx"] if sparse else ["image"]
     assert_same(dev, host, keys, atol=0.0)
     assert_same(dev, batches(ds, tf, reference=True), keys, atol=1e-5)
+
+
+def test_gpu_gather_makes_no_blocking_upload_from_pageable_memory(tmp_path_factory, interpreted, monkeypatch):
+    """``torch.as_tensor(arr, device="cuda")`` is a blocking pageable copy (a stream sync). The sparse epilogue's
+    ``patch_idx`` and every other host array of the batch must reach the device by another route."""
+    ds = make(tmp_path_factory, dtype="float32", compression="none", chunk=8, channels=2)
+    tf = sparse_pipeline(keep_ratio=0.25)
+    ref = batches(ds, tf, reference=True)
+    real, with_device = torch.as_tensor, []
+
+    def spy(*args, **kwargs):
+        if kwargs.get("device") is not None:
+            with_device.append(kwargs["device"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "as_tensor", spy)
+    got = batches(ds, tf)
+    monkeypatch.undo()
+    assert interpreted and all(interpreted)
+    assert not with_device, f"as_tensor(..., device=...) called with {with_device}"
+    assert_same(got, ref, ["image", "idx"], atol=1e-5)
+
+
+def test_cuda_parameter_uploads_are_pinned_and_non_blocking(monkeypatch):
+    from stable_datasets.transforms.ops.base import device_param, upload_param
+
+    pinned, copies = [], []
+    to = torch.Tensor.to
+
+    def fake_pin(self):
+        pinned.append(tuple(self.shape))
+        return self
+
+    def fake_to(self, *args, **kwargs):
+        if args and torch.device(args[0]).type == "cuda":
+            copies.append((str(args[0]), kwargs.get("non_blocking", False)))
+            return self
+        return to(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "pin_memory", fake_pin)
+    monkeypatch.setattr(torch.Tensor, "to", fake_to)
+    monkeypatch.setattr(torch.Tensor, "is_pinned", lambda self: False)
+    arr = np.arange(12, dtype=np.int64).reshape(3, 4)
+    assert upload_param(arr, "cuda").tolist() == arr.tolist()
+    assert device_param("patch_idx", arr, device="cuda:0", dtype=torch.int32).dtype == torch.int32
+    assert pinned == [(3, 4), (3, 4)]
+    assert copies == [("cuda", True), ("cuda:0", True)]
+    monkeypatch.undo()
+    assert upload_param(arr, "cpu").tolist() == arr.tolist()

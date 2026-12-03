@@ -10,7 +10,9 @@
     stays as the fallback (no C compiler, unsupported dtype or pipeline)
   - GPU: `vol3d` Site-2 kernels build crop and cubelet indices on the device from one packed pinned upload (no
     `(B, S, P)` host index, no pageable copies, no `.all()` sync); `gpu_decode=True` decompresses with nvcomp into one
-    device arena and gathers with one Triton launch per array instead of copying each chunk back to the CPU
+    device arena and gathers with one Triton launch per array instead of copying each chunk back to the CPU;
+    `device_param` uploads (e.g. the mask's `patch_idx`) go through pinned memory with a non-blocking copy, so a
+    batch makes no stream-synchronising pageable copy
   - zero-copy reads: `LocalSource.map_ranges` memory-maps the store files (cached per process within half the open-file
     cap, kept alive by the batch that uses them) and the native gather reads raw and zstd chunks straight from the
     mapping; volume batches that still need a buffer use a per-thread scratch buffer instead of a fresh allocation
