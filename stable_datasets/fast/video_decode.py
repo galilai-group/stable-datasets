@@ -29,7 +29,7 @@ from ..codecs import h264
 from ..codecs.base import Units
 from ..codecs.video import H264, JpegFrames, decode_gops, yuv420_to_rgb_into
 from ..fallbacks import warn_once
-from .gpu_jpeg import DecodedCanvas
+from .gpu_jpeg import CanvasPlan, DecodedCanvas, prepare_canvas
 
 
 def _clips(plan, buf, piece_start):
@@ -256,7 +256,7 @@ def fast_decode_h264_cuda(
         if len(pre.table):
             table = pre.table.numpy() if isinstance(pre.table, torch.Tensor) else pre.table
             batch = gpu_h264.prepare_device(buf, table, pre.geom, device=dev)
-            (Y, U, V), _ = gpu_h264.decode(batch, device=dev)
+            (Y, U, V), _ = gpu_h264.decode(batch, device=dev, defer=prepared is not None)
             rows, geo = (torch.as_tensor(x).to(canvas.device, non_blocking=True) for x in (pre.rows, pre.geo))
             gpu_h264.to_canvas(Y, U, V, rows, geo, canvas)
     except (ValueError, h264.UnsupportedStream) as e:
@@ -295,7 +295,10 @@ def _frame_plan(plan, planner, piece_start):
     )
     sample = plan.units.sample()
     frame_of = plan.units.ids // per[sample]
-    slot = (plan.clip[sample] == frame_of[:, None]).argmax(1)
+    big = int(frame_of.max(initial=0)) + 2
+    slot = (
+        np.searchsorted((np.arange(n)[:, None] * big + plan.clip).ravel(), sample * big + frame_of) - sample * frames
+    )
     expanded = sample * frames + slot
     count = np.bincount(expanded, minlength=n * frames)
     start = np.asarray(piece_start, np.int64)
@@ -313,10 +316,29 @@ def _frame_plan(plan, planner, piece_start):
     return ep, SimpleNamespace(meta=meta_e), np.concatenate([np.repeat(start[:n], frames), start[n:]])
 
 
-def _fast_decode_jpeg(plan, planner, buf, piece_start, decoder, **kwargs) -> DecodedCanvas:
-    n, frames = plan.clip.shape
+@dataclass(frozen=True)
+class JpegClipBatch:
+    """The CPU half of a clip batch's GPU decode, built in a loader worker: the canvas plan of its (clip, frame) images
+    (not a ``CanvasPlan`` of the clips: the view stage must not take it for one)."""
+
+    frames: CanvasPlan
+
+    def to_tensors(self) -> JpegClipBatch:
+        return JpegClipBatch(self.frames.to_tensors())
+
+
+def _prepare_jpeg_frames(plan, planner, buf, piece_start) -> JpegClipBatch:
     ep, records, start = _frame_plan(plan, planner, piece_start)
-    got = decoder(ep, records, buf, start, **kwargs)
+    return JpegClipBatch(prepare_canvas(ep, records, buf, start))
+
+
+def _fast_decode_jpeg(plan, planner, buf, piece_start, decoder, prepared=None, **kwargs) -> DecodedCanvas:
+    n, frames = plan.clip.shape
+    if prepared is None:
+        ep, records, start = _frame_plan(plan, planner, piece_start)
+        got = decoder(ep, records, buf, start, **kwargs)
+    else:
+        got = decoder(None, None, buf, None, prepared=prepared.frames, **kwargs)
     pixels = got.canvas.reshape(n, frames, *got.canvas.shape[1:])
     meta = planner.records.meta
     mh = np.asarray(meta["mcu_h"])[plan.record]
@@ -340,10 +362,12 @@ def fast_decode_jpeg_frames_cpu(plan, planner, buf, piece_start, *, device: str 
     return _fast_decode_jpeg(plan, planner, buf, piece_start, decode_canvas_np)
 
 
-def fast_decode_jpeg_frames_cuda(plan, planner, buf, piece_start, *, device: str | None = None) -> DecodedCanvas:
+def fast_decode_jpeg_frames_cuda(
+    plan, planner, buf, piece_start, *, device: str | None = None, prepared: JpegClipBatch | None = None
+) -> DecodedCanvas:
     from .gpu_jpeg import decode_canvas
 
-    return _fast_decode_jpeg(plan, planner, buf, piece_start, decode_canvas, device=device or "cuda")
+    return _fast_decode_jpeg(plan, planner, buf, piece_start, decode_canvas, prepared, device=device or "cuda")
 
 
 def register_video_fast_paths() -> None:
@@ -371,7 +395,7 @@ def register_video_fast_paths() -> None:
             "Selective MCU decode of the touched frames into a clip canvas (numpy)",
             "Selective MCU decode of the touched frames into a clip canvas (Triton)",
             False,
-            None,
+            _prepare_jpeg_frames,
         ),
     ):
         register_fast(

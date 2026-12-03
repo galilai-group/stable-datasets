@@ -114,7 +114,7 @@ def main():
     ap.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
     args = ap.parse_args()
 
-    from stable_datasets.loading import ClipWindows, fetch
+    from stable_datasets.loading import ClipWindows, Uniform, fetch
     from stable_datasets.loading.plan import decode_plan_canvas
     from stable_datasets.storage._mp4_store import Mp4Store
     from stable_datasets.transforms import Compose, Flip, Normalize, RandomResizedCrop
@@ -128,11 +128,13 @@ def main():
 
         def loader(device, workers):
             return ds.loader(
-                args.batch, windows=ClipWindows(args.frames, args.stride), transforms=chain, shuffle=True, seed=0,
-                drop_last=True, workers=workers, device=device,
+                args.batch, windows=ClipWindows(args.frames, args.stride), transforms=chain, sampler=Uniform(), seed=0,
+                batches=1 << 16, workers=workers, device=device,
             )  # fmt: skip
 
         def per_batch(ld):
+            # one long epoch: a short one (videos / batch) would restart the workers' pipeline every batch and time its
+            # latency (nothing to overlap) instead of its throughput
             it = iter(ld)
 
             def step():

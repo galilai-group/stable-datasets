@@ -62,6 +62,14 @@
     `fast.views.cpu_roi` (numba `roi_align` over the uint8 canvas for the dense view: no float copy of the canvas, equal
     to torchvision's up to float rounding, ~2x faster); on 4 vCPUs, in-process, 16 clips x 16 frames: 11.7 -> 17-19
     clips/s (decode stage 556 -> 362 ms per batch)
+  - worker hand-off (RTX 3090 / L40S profiling): the Restart-JPEG clip entry now has a worker half too
+    (`_prepare_jpeg_frames`: the frame plan and canvas plan were ~8-10 ms/batch of the main process, which capped the
+    loader near 1.5k clips/s whatever the worker count; now 2.7 ms in a worker, header parse once per clip instead of per
+    frame, searchsorted instead of a clips x units compare); the H.264 decode of a worker-prepared batch no longer
+    stalls the host: one pinned copy of the frame schedule instead of two pageable ones, and the unsupported-stream
+    flag is read one batch later (`decode(defer=True)`; a loud `UnsupportedStream`, no CPU fallback for a slimmed
+    plan). `profiling/video_h264_microbench.py` times a long epoch: with 24 videos and batch 16 an epoch was one
+    batch, so every worker row measured a cold pipeline's latency (on CPU: 17 vs 63 clips/s with 4 workers)
   - tests: slice table equals the store's clip table, numba RGB and `roi_align` parity, the data-movement kernels and
     buffer pool under Triton's interpreter, `@pytest.mark.gpu` end-to-end decode and loader parity
 

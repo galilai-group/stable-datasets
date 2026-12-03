@@ -1369,13 +1369,18 @@ def prepare_canvas(
     keys: list[bytes] = []
     headers: list[bytes] = []
     channels = np.full(n, 3, dtype=np.int64)
+    seen: dict[
+        tuple[int, int], tuple[bytes, bytes, int]
+    ] = {}  # a header piece shared by many images (a clip's frames)
     for i in range(n):
-        hs = int(piece_start[head_pieces[i]])
-        head_bytes = bytes(buf[hs : hs + int(piece_size[head_pieces[i]])])
-        key, hdr = _get_cached_header(head_bytes)
+        at = (int(piece_start[head_pieces[i]]), int(piece_size[head_pieces[i]]))
+        if at not in seen:
+            head_bytes = bytes(buf[at[0] : at[0] + at[1]])
+            key, hdr = _get_cached_header(head_bytes)
+            seen[at] = (key, head_bytes, 1 if len(hdr["comps"]) == 1 else 3)
+        key, head_bytes, channels[i] = seen[at]
         keys.append(key)
         headers.append(head_bytes)
-        channels[i] = 1 if len(hdr["comps"]) == 1 else 3
 
     mh_s, mw_s = mcu_h // d, mcu_w // d
     box = np.asarray(plan.boxes, dtype=np.int64)

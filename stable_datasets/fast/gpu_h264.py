@@ -989,11 +989,25 @@ def _buffers(dev, F, H, W, S):
     return a, pool["ref"][:F], pool["nnz"][:F], pool["scratch"][:S], pool["err"][:S], pool["Y"][:F], pool["C"][:F]
 
 
-def decode(batch, device="cuda", stream=None, clear=False):
+_PENDING = {}  # device -> (pinned flag, event) of the last deferred error check
+
+
+def _raise_pending(dev):
+    """The error check of the previous deferred decode on ``dev`` (its event has long passed: no stall)."""
+    flag, event = _PENDING.pop(dev, (None, None))
+    if flag is not None:
+        event.synchronize()
+        if int(flag):
+            raise h264.UnsupportedStream("I_PCM or a P sub-macroblock type past 3 (in the previous batch)")
+
+
+def decode(batch, device="cuda", stream=None, clear=False, defer=False):
     """A Batch -> (Y, U, V) uint8 CUDA tensors (frames, coded height, coded width) and the parse arrays; the planes are
     views of reused scratch arrays, valid until the next call. The coefficient array holds only what reconstruction
     reads (the levels of decoded blocks) unless clear. Raises h264.UnsupportedStream where a stream left the subset
-    (I_PCM, a P sub-macroblock type past 3): the one device-to-host read of a batch."""
+    (I_PCM, a P sub-macroblock type past 3): the one device-to-host read of a batch, which stalls the host until the
+    batch has decoded. ``defer``: copy the flag to pinned memory instead and raise at the next call, so the host keeps
+    queueing the next batch's work (a caller that cannot recover the batch, e.g. a loader worker's prepared batch)."""
     _require_triton()
     import torch
 
@@ -1015,9 +1029,10 @@ def decode(batch, device="cuda", stream=None, clear=False):
         T["ct"], T["cdc"], T["tz"], T["cdtz"], T["run"], T["zigzag"], T["intra_cbp"], T["inter_cbp"], T["blk_x"],
         T["blk_y"], T["lev"], H=H, W=W, LANES=lanes, num_warps=1,
     )  # fmt: skip
-    ref_of = torch.from_numpy(batch.ref_of).to(dev)
     step = np.asarray(batch.step)
-    order = torch.from_numpy(np.argsort(step, kind="stable").astype(np.int32)).to(dev)  # one copy for every step
+    sched = np.concatenate([batch.ref_of, np.argsort(step, kind="stable")]).astype(np.int32)
+    sched = torch.from_numpy(sched).pin_memory().to(dev, non_blocking=True)  # ref_of, then the frames by step
+    ref_of, order = sched[:F], sched[F:]
     bounds = np.concatenate([[0], np.cumsum(np.bincount(step))])
     for s in range(len(bounds) - 1):
         frames = order[int(bounds[s]) : int(bounds[s + 1])]
@@ -1031,7 +1046,14 @@ def decode(batch, device="cuda", stream=None, clear=False):
             frames, a["mbtype"], a["mbtype"], a["qp"], a["cbp"], a["modes"], a["i4"], a["coef"], Y, C, T["dq"],
             T["cqp"], batch.chroma_off, T["blk_x"], T["blk_y"], H=H, W=W, num_warps=1,
         )  # fmt: skip
-    if int(err.max()):
+    if defer and dev.type == "cuda":
+        _raise_pending(dev)
+        flag = torch.empty(1, dtype=torch.int32).pin_memory()
+        flag.copy_(err.max().view(1), non_blocking=True)
+        event = torch.cuda.Event()
+        event.record()
+        _PENDING[dev] = (flag, event)
+    elif int(err.max()):
         raise h264.UnsupportedStream("I_PCM or a P sub-macroblock type past 3")
     return (Y, C[:, 0], C[:, 1]), a
 

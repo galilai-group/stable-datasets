@@ -9,6 +9,7 @@ import subprocess
 
 import numpy as np
 import pytest
+import torch
 
 from stable_datasets.codecs import H264, JpegFrames, get, yuv420_to_rgb
 from stable_datasets.codecs.video import decode_gops, yuv420_to_rgb_into
@@ -489,6 +490,29 @@ def test_cuda_loader_equals_the_cpu_loader(mp4):
     for a, b in zip(cpu, gpu):
         assert np.abs(a["video"].numpy() - b["video"].cpu().numpy()).max() < 0.02
         assert a["label"].tolist() == b["label"].cpu().tolist()
+
+
+def test_jpeg_clip_batch_prepared_in_a_worker_decodes_like_the_inline_plan(jpeg):
+    """The Restart-JPEG CUDA entry's worker half (frame plan + canvas plan, through the staged-batch handoff) gives the
+    canvas the inline path builds, with the plan slimmed to what the main process needs."""
+    from stable_datasets.fast.gpu_jpeg import decode_canvas_np
+    from stable_datasets.fast.video_decode import _fast_decode_jpeg, _prepare_jpeg_frames
+    from stable_datasets.loading.stages import StagedBatch, pack_staged, unpack_staged
+
+    loader = jpeg.loader(4, frames=4, stride=2)
+    planner, plan, buf, start = _plan(loader, [0, 1, 1, 0])
+    want = _fast_decode_jpeg(plan, planner, buf, start, decode_canvas_np)
+    pre = _prepare_jpeg_frames(plan, planner, buf, start)
+    staged = unpack_staged(
+        pack_staged(StagedBatch("codec", plan=plan.slim(), canvas=pre.to_tensors(), buf=torch.from_numpy(buf)))
+    )
+    got = _fast_decode_jpeg(staged.plan, planner, buf, None, decode_canvas_np, staged.canvas)
+    np.testing.assert_array_equal(got.canvas, want.canvas)
+    for field in ("origins", "boxes", "channels", "dct_scales", "full_shapes"):
+        np.testing.assert_array_equal(getattr(got, field), getattr(want, field))
+    assert not isinstance(
+        staged.canvas, __import__("stable_datasets.fast.gpu_jpeg", fromlist=["CanvasPlan"]).CanvasPlan
+    )
 
 
 def test_decode_gops_reference_equals_pyav(mp4):
