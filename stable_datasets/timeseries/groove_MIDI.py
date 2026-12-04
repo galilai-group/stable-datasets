@@ -2,9 +2,9 @@ import csv
 import io
 import zipfile
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 from ._audio_utils import soundfile_bytes_to_series
 

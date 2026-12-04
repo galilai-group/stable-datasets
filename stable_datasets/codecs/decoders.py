@@ -30,7 +30,7 @@ class Decoder:
         the CUDA cores with Huffman decoding on this process's CPU (per-MCU chroma upsampling, which the splice
         needs); alias "tv"
     ``"triton"``
-        stable_datasets.fast.gpu_jpeg: the whole decode in Triton kernels on the CUDA cores, entropy decoding included
+        stable_datasets.codecs.gpu_jpeg: the whole decode in Triton kernels on the CUDA cores, entropy decoding included
         (one lane per MCU), for restart-coded frames (converted stores); libjpeg-turbo's pixels with plain upsampling,
         as nvJPEG
     """
@@ -54,7 +54,7 @@ class Decoder:
                 for f in frames
             ]
         if self.kind == "triton":
-            from ..fast.gpu_jpeg import decode_buffer
+            from .gpu_jpeg import decode_buffer
 
             frames = [_np(f) for f in frames]
             off = np.concatenate(([0], np.cumsum([len(f) for f in frames])))
@@ -69,7 +69,7 @@ class Decoder:
 def decoders(spec):
     """A loader's decoder spec -> {kind: count}: "nvjpeg:2,cpu:4" (a count of "auto" or none: None, the loader's
     choice). Kinds: nvjpeg (torchvision's nvJPEG: the NVJPG engines where the GPU has them, else the CUDA cores), triton
-    (stable_datasets.fast.gpu_jpeg: all of it on the CUDA cores; restart-coded frames), cpu (libjpeg-turbo; MP4 stores: ffmpeg),
+    (stable_datasets.codecs.gpu_jpeg: all of it on the CUDA cores; restart-coded frames), cpu (libjpeg-turbo; MP4 stores: ffmpeg),
     nvdec (MP4 stores: torchcodec on the GPU's video decoders)."""
     out = {}
     for part in [p.strip() for p in spec.split(",") if p.strip()]:

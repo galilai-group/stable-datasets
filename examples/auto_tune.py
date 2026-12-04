@@ -7,11 +7,11 @@ from pathlib import Path
 import numpy as np
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import DatasetInfo, Features, Volume
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import DatasetInfo, Features, Volume
+from stable_datasets.loading.tuning import SizeModel, StorageProfile, auto_tune, brief, derive, detect_storage
 from stable_datasets.storage import VolumeStorage
-from stable_datasets.tuning import SizeModel, StorageProfile, auto_tune, brief, derive, detect_storage
 
 
 SHAPE = (64, 96, 96)

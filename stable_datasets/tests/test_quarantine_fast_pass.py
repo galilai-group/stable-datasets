@@ -25,10 +25,10 @@ from stable_datasets import (
     Video,
     load_dataset,
 )
-from stable_datasets import quarantine as quarantine_module
 from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_header, reset_image_prep_stats
-from stable_datasets.quarantine import QUARANTINE_FILE, CorruptRatioExceeded, ErrorPolicy, classify
-from stable_datasets.splits import SplitGenerator
+from stable_datasets.core import quarantine as quarantine_module
+from stable_datasets.core.quarantine import QUARANTINE_FILE, CorruptRatioExceeded, ErrorPolicy, classify
+from stable_datasets.core.splits import SplitGenerator
 from stable_datasets.storage import RowStorage
 
 
@@ -430,7 +430,7 @@ def test_materialize_transient_error_is_retryable(kw, monkeypatch, tmp_path):
 
 
 def test_video_stores_reject_on_error(kw, tmp_path):
-    from stable_datasets.materialize import materialize_split
+    from stable_datasets.core.materialize import materialize_split
 
     with pytest.raises(ValueError, match="video store"):
         materialize_split(

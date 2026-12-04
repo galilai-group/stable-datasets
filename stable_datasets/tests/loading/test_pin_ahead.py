@@ -10,9 +10,9 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
+from stable_datasets.core.schema import Features, Series, Value
 from stable_datasets.loading import engine
 from stable_datasets.loading.stages import PIN_AHEAD_MIN_BYTES, pin_ahead
-from stable_datasets.schema import Features, Series, Value
 from stable_datasets.tests.loading.test_cuda_stages import _image_ds, fake_cuda  # noqa: F401
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
 

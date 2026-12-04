@@ -11,7 +11,6 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.fast import registry
 from stable_datasets.loading import PlanLoader
 from stable_datasets.loading._batches import write_control
 from stable_datasets.loading.stages import pin_ahead, unpack_staged
@@ -22,6 +21,7 @@ from stable_datasets.tests.loading.test_cuda_stages import (  # noqa: F401
     fake_cuda,
     needs_cuda,
 )
+from stable_datasets.transforms.kernels import registry
 
 
 use_fake_cuda = pytest.mark.usefixtures("fake_cuda")

@@ -19,9 +19,9 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ..features import ClassLabel, Image, Sequence, Value
-from ..schema import Features, infer_feature
-from ..sources.shards import RangeFile, ShardFile
+from ..core.features import ClassLabel, Image, Sequence, Value
+from ..core.schema import Features, infer_feature
+from .sources.shards import RangeFile, ShardFile
 
 
 def write_parquet_shard(

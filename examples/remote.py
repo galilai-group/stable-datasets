@@ -16,12 +16,12 @@ from obstore.store import LocalStore
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Value
-from stable_datasets.sources import LocalSource, ObjectSource
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value
 from stable_datasets.storage import ResizedImageStorage
 from stable_datasets.storage.packed import pack_loader, stage_pack
+from stable_datasets.storage.sources import LocalSource, ObjectSource
 
 
 FEATURES = Features({"image": Image(), "label": ClassLabel(names=["a", "b", "c"]), "id": Value("int64")})

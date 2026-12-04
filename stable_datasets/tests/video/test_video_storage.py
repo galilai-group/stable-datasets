@@ -9,9 +9,9 @@ import subprocess
 import numpy as np
 import pytest
 
-from stable_datasets.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
-from stable_datasets.splits import SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 pytest.importorskip("torchcodec")

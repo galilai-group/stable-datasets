@@ -27,7 +27,7 @@ or thrashes, so the sampler has a locality-aware order, ``shuffle="windowed"``, 
 
 .. code-block:: python
 
-    from stable_datasets.sources import CachedSource, ObjectSource
+    from stable_datasets.storage.sources import CachedSource, ObjectSource
 
     source = CachedSource(
         ObjectSource(files, "s3://my-bucket/demo"),

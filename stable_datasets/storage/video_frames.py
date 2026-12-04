@@ -15,8 +15,8 @@ from pathlib import Path
 import pyarrow as pa
 from loguru import logger as logging
 
-from .. import _uri
-from ..cache import (
+from ..core import _uri
+from ..core.cache import (
     _CACHE_FORMAT_VERSION,
     _METADATA_FILE,
     CacheOpenResult,
@@ -26,7 +26,7 @@ from ..cache import (
     _features_fingerprint,
     _writer_lock,
 )
-from ..schema import Features, Video
+from ..core.schema import Features, Video
 from .base import Storage, register_layout
 
 
@@ -57,7 +57,7 @@ class VideoFramesStorage(Storage):
 
     @classmethod
     def open(cls, cache_dir, features, metadata, *, backend_kwargs, storage_options=None) -> CacheOpenResult:
-        from ..backends.lance_video_frames import LanceVideoFramesBackend
+        from .backends.lance_video_frames import LanceVideoFramesBackend
 
         backend = LanceVideoFramesBackend(uri=cache_dir, **{"storage_options": storage_options, **backend_kwargs})
         _check_format_version(backend.metadata)
@@ -76,8 +76,8 @@ class VideoFramesStorage(Storage):
         **kwargs,
     ):
         """Return a unified :class:`~stable_datasets.loading.PlanLoader` yielding decoded WebP frame clip batches."""
+        from ..core.schema import VideoDecodeConfig
         from ..loading import PlanLoader
-        from ..schema import VideoDecodeConfig
 
         video_col = next((k for k, f in dataset.features.items() if isinstance(f, Video)), None)
         ds = dataset
@@ -269,7 +269,7 @@ def write_lance_video_frames_cache(
         if workers:
             n_workers = int(workers)
         else:  # the CPUs this process may use (os.cpu_count() is the host's, inside a container)
-            from .._native import usable_cpus
+            from ..core._native import usable_cpus
 
             n_workers = usable_cpus()
         video_records: list[dict] = []

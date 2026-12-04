@@ -42,7 +42,7 @@ limit. A single read spanning more files than the cap is served in groups of at 
 
 .. code-block:: python
 
-    from stable_datasets.sources import LocalSource
+    from stable_datasets.storage.sources import LocalSource
 
     source = LocalSource(files, max_open_files=64)    # default: min(256, RLIMIT_NOFILE // 4)
 

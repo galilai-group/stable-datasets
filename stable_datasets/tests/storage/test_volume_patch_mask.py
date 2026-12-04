@@ -16,14 +16,14 @@ pytest.importorskip("lz4")
 
 import stable_datasets.transforms as T
 from stable_datasets.codecs import VolumeChunks
-from stable_datasets.fast import registry, select_view_fast
-from stable_datasets.fast.views import execute_view_fast_dict
+from stable_datasets.core.schema import Features, Volume
 from stable_datasets.loading import EpochSampler
-from stable_datasets.schema import Features, Volume
 from stable_datasets.storage import VolumeStorage
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401  (a pytest fixture)
 from stable_datasets.tests.storage.test_volume_storage import build, decoder, spy_chunk_decodes  # noqa: F401
 from stable_datasets.transforms import compile_pipeline
+from stable_datasets.transforms.kernels import registry, select_view_fast
+from stable_datasets.transforms.kernels.views import execute_view_fast_dict
 from stable_datasets.transforms.signatures import match_ops_signature
 
 

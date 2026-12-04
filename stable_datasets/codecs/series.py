@@ -86,6 +86,6 @@ class SeriesPrep(Prep):
         return np.stack([x[s : s + self.window] for s in starts])
 
     def output_feature(self, feature):
-        from ..features.series import Series
+        from ..core.features.series import Series
 
         return Series(dtype=self.dtype or feature.dtype)

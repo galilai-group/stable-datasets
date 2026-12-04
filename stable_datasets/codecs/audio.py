@@ -65,7 +65,7 @@ class AudioPrep(Prep):
         return {"array": _from_float(x, out_dtype), "sample_rate": int(target if target is not None else 0)}
 
     def output_feature(self, feature):
-        from ..features.audio import Audio
+        from ..core.features.audio import Audio
 
         return Audio(sample_rate=self.sample_rate or feature.sample_rate, dtype=self.dtype or feature.dtype)
 

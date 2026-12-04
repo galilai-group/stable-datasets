@@ -1,4 +1,4 @@
-from stable_datasets.schema import ClassLabel, Sequence
+from stable_datasets.core.schema import ClassLabel, Sequence
 from stable_datasets.timeseries import (
     GTZAN,
     SONYCUST,

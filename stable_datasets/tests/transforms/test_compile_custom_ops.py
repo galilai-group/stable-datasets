@@ -9,14 +9,14 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.fast.trailing import (
+from stable_datasets.transforms._custom_ops import custom_ops_reference
+from stable_datasets.transforms.kernels.trailing import (
     TrailingCompiled,
     array_kind,
     compile_trailing_op,
     run_custom_callable_jax,
     run_trailing_ops,
 )
-from stable_datasets.transforms._custom_ops import custom_ops_reference
 from stable_datasets.transforms.ops import _UnmarkedCallable
 
 
@@ -241,7 +241,7 @@ def test_jax_jit_failure_warns_and_falls_back_to_eager(jax):
 
 
 def test_jax_trailing_callable_runs_per_sample_and_compiles_only_when_opted_in(jax):
-    from stable_datasets.fast.jax import run_trailing_ops_jax
+    from stable_datasets.transforms.kernels.jax import run_trailing_ops_jax
 
     jnp = jax.numpy
 

@@ -5,9 +5,9 @@ from pathlib import PurePosixPath
 from PIL import Image as PILImage
 from tqdm import tqdm
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 # Original release by the authors, linked as "MNIST-M" from https://yaroslav.ganin.net/ (Google Drive file

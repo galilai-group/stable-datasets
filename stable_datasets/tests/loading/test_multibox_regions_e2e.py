@@ -8,7 +8,7 @@ import torch
 
 from stable_datasets.codecs import Chunks, RestartJpeg
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Records, fetch_and_decode
-from stable_datasets.sources import LocalSource
+from stable_datasets.storage.sources import LocalSource
 from stable_datasets.transforms import Compose, Flip, MultiView, Normalize, PatchMask, RandomCrop, RandomResizedCrop
 from stable_datasets.transforms.regions import Regions
 
@@ -16,7 +16,7 @@ from stable_datasets.transforms.regions import Regions
 def _write_jpeg_store(tmp_path, n=6, h=128, w=128, seed=0):
     pytest.importorskip("numba")
     from stable_datasets.codecs import jpeg_restart as fcodec
-    from stable_datasets.tests.fast.test_gpu_jpeg import frames, restart_coded
+    from stable_datasets.tests.codecs.test_gpu_jpeg import frames, restart_coded
 
     imgs = frames(n=n, h=h, w=w, seed=seed)
     coded = restart_coded(imgs, quality=92, subsampling=2)

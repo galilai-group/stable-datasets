@@ -33,16 +33,16 @@ from pathlib import Path
 import pyarrow as pa
 from loguru import logger as logging
 
-from .. import _uri
-from ..backends._arrow import columns_of
-from ..cache import _METADATA_FILE, _features_fingerprint, _read_metadata, _writer_lock
-from ..schema import Features
+from ..core import _uri
+from ..core.cache import _METADATA_FILE, _features_fingerprint, _read_metadata, _writer_lock
+from ..core.schema import Features
+from .backends._arrow import columns_of
 from .rows import cache_metadata, encoded_batches, lance_counts
 
 
-PENDING = "stable_datasets.reencode"
-TOKEN = "stable_datasets.reencode.token"
-FRAGMENT = "stable_datasets.reencode.fragment"
+PENDING = "stable_datasets.core.reencode"
+TOKEN = "stable_datasets.core.reencode.token"
+FRAGMENT = "stable_datasets.core.reencode.fragment"
 
 # (first row, the fragment's (key, stored example) pairs, whether it is the last fragment) -> (key, example) pairs
 ConvertFragment = Callable[[int, Iterable, bool], Iterable]

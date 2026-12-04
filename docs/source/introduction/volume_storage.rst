@@ -73,7 +73,7 @@ ship only the crop or the kept cubelets, while whole raw chunks through worker I
 0.36x (masked) to 0.74x (dense) of that. The CPU workers only read the batch's chunk bytes, straight into shared
 memory (``workers=0``: pinned memory), plus the small per-batch plan. The CUDA stream copies those bytes once, ``nvcomp``
 decompresses every zstd chunk of an array in one call into one device arena (plain frames, nvcomp 5.x and 6.x), and one
-Triton launch per array (``fast/volume_triton.py``) gathers all samples' crops or kept cubelets, with flips and
+Triton launch per array (``transforms/kernels/volume_triton.py``) gathers all samples' crops or kept cubelets, with flips and
 ``Normalize`` fused, into device tensors, with no per-chunk host round trip and no synchronisation. No ``gpu_decode``
 flag is needed. A batch the kernel cannot take (a dtype outside float32/float16/int8/uint8/int16/int32, lz4 or zlib
 chunks, zstd chunks without ``nvcomp``, a pipeline it does not fuse) keeps the old route: the workers decode on the CPU and

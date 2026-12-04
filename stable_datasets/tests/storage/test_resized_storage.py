@@ -17,11 +17,11 @@ torch = pytest.importorskip("torch")
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import jpeg_restart
-from stable_datasets.dataset import StableDataset
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value
 from stable_datasets.loading import PlanLoader
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Value
 from stable_datasets.storage import ResizedImageStorage, RowStorage, layout_class
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401  (a pytest fixture)
 

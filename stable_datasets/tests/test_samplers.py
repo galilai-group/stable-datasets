@@ -1,4 +1,4 @@
-"""Tests for :mod:`stable_datasets.samplers`.
+"""Tests for :mod:`stable_datasets.loading.samplers`.
 
 Covers:
 * Coverage: every dataset index is yielded exactly once per epoch.
@@ -19,10 +19,10 @@ import pickle
 
 import pytest
 
-from stable_datasets.backends.lance_rows import LanceBackend
-from stable_datasets.dataset import StableDataset
-from stable_datasets.samplers import ShardShuffleSampler
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Value
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value
+from stable_datasets.loading.samplers import ShardShuffleSampler
+from stable_datasets.storage.backends.lance_rows import LanceBackend
 from stable_datasets.storage.rows import write_lance_cache
 from stable_datasets.tests._caches import cached_dataset
 
@@ -233,7 +233,7 @@ class TestFactoryMethod:
 
 
 def test_lance_sampler_reads_fragment_counts_from_metadata(tmp_path):
-    from stable_datasets.cache import open_cache
+    from stable_datasets.core.cache import open_cache
 
     features = Features({"x": Value("int32")})
     write_lance_cache(((i, {"x": i}) for i in range(30)), features, tmp_path / "lance", max_rows_per_file=8)

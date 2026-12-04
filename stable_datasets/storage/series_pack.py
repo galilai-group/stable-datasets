@@ -55,7 +55,7 @@ class SeriesPack:
     @property
     def source(self):
         if self._source is None:
-            from ..sources import LocalSource
+            from .sources import LocalSource
 
             self._source = LocalSource([self.blob])
         return self._source

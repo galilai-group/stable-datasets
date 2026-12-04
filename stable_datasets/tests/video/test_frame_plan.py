@@ -10,10 +10,9 @@ import numpy as np
 import pytest
 import torch
 
-from stable_datasets.codecs import h264
+from stable_datasets.codecs import gpu_h264, h264
 from stable_datasets.codecs.base import Units
-from stable_datasets.fast import gpu_h264
-from stable_datasets.fast.video_decode import _frame_plan, finish_deferred_h264
+from stable_datasets.codecs.video_decode import _frame_plan, finish_deferred_h264
 
 
 def _batch(clips, reads):

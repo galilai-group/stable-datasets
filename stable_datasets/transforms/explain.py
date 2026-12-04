@@ -18,7 +18,7 @@ import warnings
 from dataclasses import dataclass
 from typing import Any
 
-from ..fallbacks import PerformanceWarning
+from ..core.fallbacks import PerformanceWarning
 from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
 from .compose import Compose
 from .multiview import MultiView

@@ -9,7 +9,7 @@ planner, and reports what it costs:
 .. code-block:: python
 
     import stable_datasets.transforms as T
-    from stable_datasets import auto_tune          # lazy: the same function as stable_datasets.tuning.auto_tune
+    from stable_datasets import auto_tune          # lazy: the same function as stable_datasets.loading.tuning.auto_tune
 
     pipeline = T.Compose(T.RandomCrop((128, 128, 128)), T.Normalize(mean=0.0, std=400.0))
     report = auto_tune(pipeline, storage="auto", path="s3://bucket/kits23", shapes=(256, 256, 256), num_samples=500)
@@ -104,5 +104,5 @@ directory name); ``ResizedImageStorage`` is a ``materialize`` whose digest inclu
 12-hex digest of the layout and its settings, for logs and experiment names.
 
 Tests compare the simulator with measured ``explain(analyze=True)`` timings of local stores
-(``stable_datasets/tests/tuning``): its bytes and reads agree with the planner's, and its ranking of chunk sizes and
+(``stable_datasets/tests/loading/tuning``): its bytes and reads agree with the planner's, and its ranking of chunk sizes and
 image sizes matches the measured one wherever predictions differ by more than 20 to 30%.

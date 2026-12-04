@@ -32,7 +32,7 @@ from stable_datasets import (
     load_dataset,
 )
 from stable_datasets.codecs import ImagePrep
-from stable_datasets.splits import SplitGenerator
+from stable_datasets.core.splits import SplitGenerator
 
 
 ROOT = Path(stable_datasets.__file__).parent
@@ -129,7 +129,7 @@ def test_plain_load_is_canonical_and_never_materialized(kw):
 
 def test_load_dataset_finds_builders_by_name():
     from stable_datasets import images
-    from stable_datasets.load import _find
+    from stable_datasets.core.load import _find
 
     assert _find("cifar10") is images.CIFAR10 and _find("CIFAR10") is images.CIFAR10
     with pytest.raises(ValueError, match="no dataset builder named"):
@@ -339,7 +339,7 @@ def test_spec_and_keywords_are_exclusive(kw):
 
 
 def test_dataset_without_a_cache_cannot_materialize():
-    from stable_datasets.dataset import StableDataset
+    from stable_datasets.core.dataset import StableDataset
 
     features = Features({"x": Value("int32")})
     ds = StableDataset.from_dict({"x": [1, 2]}, features)
@@ -439,8 +439,8 @@ def test_resized_storage_cannot_be_combined_with_materialize(kw):
 @pytest.mark.parametrize(
     "path",
     [
-        "materialize.py",
-        "load.py",
+        "core/materialize.py",
+        "core/load.py",
         "storage/resized.py",
         *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "codecs").glob("*.py")),
     ],
@@ -456,7 +456,7 @@ def test_codecs_and_materialize_pass_the_pyarrow_ruff_rule():
     ruff = shutil.which("ruff") or str(Path(sys.executable).with_name("ruff"))
     if not Path(ruff).exists():
         pytest.skip("ruff is not installed")
-    paths = [str(ROOT / "materialize.py"), str(ROOT / "load.py"), str(ROOT / "codecs")]
+    paths = [str(ROOT / "core" / "materialize.py"), str(ROOT / "core" / "load.py"), str(ROOT / "codecs")]
     result = subprocess.run(
         [ruff, "check", "--select", "TID251", *paths], capture_output=True, text=True, cwd=ROOT.parent
     )
@@ -481,7 +481,7 @@ def test_concurrent_materializers_convert_once(kw, tmp_path, monkeypatch):
 
 
 def test_convert_keeps_a_bounded_number_of_examples_in_flight():
-    from stable_datasets.materialize import convert
+    from stable_datasets.core.materialize import convert
 
     features = Features({"x": Value("int32")})
     pulled = 0

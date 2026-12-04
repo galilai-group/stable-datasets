@@ -17,15 +17,16 @@ import torch
 from PIL import Image
 
 import stable_datasets
-from stable_datasets import PerformanceWarning, _native
-from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_restart, reset_image_prep_stats
+from stable_datasets import PerformanceWarning
+from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_restart, reset_image_prep_stats, video_decode
 from stable_datasets.codecs import volume as volume_codec
-from stable_datasets.fallbacks import active_fallbacks, reset_fallbacks, warn_once
-from stable_datasets.fast import registry, trailing, video_decode
-from stable_datasets.fast.views import runners
+from stable_datasets.core import _native
+from stable_datasets.core.fallbacks import active_fallbacks, reset_fallbacks, warn_once
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner
-from stable_datasets.sources import LocalSource, preads
+from stable_datasets.storage.sources import LocalSource, preads
 from stable_datasets.transforms import Compose, Normalize, RandomCrop
+from stable_datasets.transforms.kernels import registry, trailing
+from stable_datasets.transforms.kernels.views import runners
 
 
 def messages(rec):
@@ -523,7 +524,7 @@ def make_loader(records):
 @pytest.fixture
 def records(tmp_path):
     pytest.importorskip("numba")
-    from stable_datasets.tests.fast.test_fast_equivalence import build_heterogeneous_jpeg_store
+    from stable_datasets.tests.kernels.test_fast_equivalence import build_heterogeneous_jpeg_store
 
     return build_heterogeneous_jpeg_store(tmp_path)[0]
 

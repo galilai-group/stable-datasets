@@ -14,8 +14,8 @@ from collections.abc import Iterable, Sequence
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import BuilderConfig, ClassLabel, Features
-from stable_datasets.schema import Image as ImageFeature
+from stable_datasets.core.schema import BuilderConfig, ClassLabel, Features
+from stable_datasets.core.schema import Image as ImageFeature
 
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")

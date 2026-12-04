@@ -128,7 +128,7 @@ A shard can say what it must be:
 
 .. code-block:: python
 
-    from stable_datasets.sources.shards import ShardSpec
+    from stable_datasets.storage.sources.shards import ShardSpec
 
     shards = [ShardSpec("s3://b/train-000.tar", size=1_073_741_824, etag="9b2cf5...", sha256="1f0a...")]
     stream = stream_shards(shards, 256, fields=...)
@@ -141,7 +141,7 @@ checks, and ``stream.verify()`` runs them over every shard now.
 Bad data
 --------
 
-``on_error`` and ``max_corrupt_ratio`` are the same :class:`~stable_datasets.quarantine.ErrorPolicy` as in dataset
+``on_error`` and ``max_corrupt_ratio`` are the same :class:`~stable_datasets.core.quarantine.ErrorPolicy` as in dataset
 builds and ``materialize``:
 
 .. code-block:: python

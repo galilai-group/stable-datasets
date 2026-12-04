@@ -7,8 +7,8 @@ import pathlib
 import pytest
 
 from stable_datasets import images, timeseries, video
-from stable_datasets.schema import DatasetInfo, Features, FeatureType, Sequence, Value, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, Features, FeatureType, Sequence, Value, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _PACKAGES = (images, timeseries, video)

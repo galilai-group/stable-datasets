@@ -31,10 +31,10 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
-from ..features.base import Value
-from ..features.image import Image
-from ..features.mask import Mask
-from ..schema import Features
+from ..core.features.base import Value
+from ..core.features.image import Image
+from ..core.features.mask import Mask
+from ..core.schema import Features
 from ._slides import open_slide, tissue_fraction, tissue_threshold
 from .base import register_layout
 from .rows import RowStorage, write_lance_cache
@@ -158,7 +158,7 @@ class TileStorage(RowStorage):
 
     def _slide_tiles(self, key, slide, mask, example, with_mask, keep):
         from ..codecs.image import ImagePrep
-        from ..materialize import ordered_map
+        from ..core.materialize import ordered_map
 
         levels = range(len(slide.levels)) if self.levels is None else self.levels
         missing = [lv for lv in levels if lv >= len(slide.levels)]

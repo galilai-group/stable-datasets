@@ -80,7 +80,7 @@ def device_param(name: str | None, arr: Any, *, device: Any, dtype=None):
     fresh ``torch.as_tensor`` upload.
 
     A staged batch ships every trailing op's numeric parameters in one buffer and one host-to-device copy
-    (:func:`stable_datasets.fast.trailing.stage_trailing`), so ops that look their parameters up here never upload them one
+    (:func:`stable_datasets.transforms.kernels.trailing.stage_trailing`), so ops that look their parameters up here never upload them one
     small array at a time. The staged value must be exactly what the op would upload: same name, same host array
     (:meth:`Op.device_arrays`).
     """

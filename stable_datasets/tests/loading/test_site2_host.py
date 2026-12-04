@@ -16,8 +16,6 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.fast.views import PackedViews, execute, kernels, prepare_view_launches, runners
-from stable_datasets.fast.views.launch import pack_launches
 from stable_datasets.loading import PlanLoader
 from stable_datasets.loading._batches import PlanBatches, make_control
 from stable_datasets.loading.engine import (
@@ -29,6 +27,8 @@ from stable_datasets.loading.engine import (
 from stable_datasets.loading.plan import decode_plan_canvas, prepare_decode
 from stable_datasets.loading.stages import map_tensors
 from stable_datasets.tests.loading.test_cuda_stages import _image_ds, _jpeg_planner_with, fake_cuda  # noqa: F401
+from stable_datasets.transforms.kernels.views import PackedViews, execute, kernels, prepare_view_launches, runners
+from stable_datasets.transforms.kernels.views.launch import pack_launches
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -310,7 +310,7 @@ def test_endless_sampler_still_yields_exactly_the_requested_batches(tmp_path):
 # Every caller of the CUDA launch (dict-batch entries, paired image + mask) on a fake CUDA tensor
 # --------------------------------------------------------------------------------------------------------------
 def _site2_img2d_cases():
-    from stable_datasets.tests.fast.test_site2_views import SITE2_CASES
+    from stable_datasets.tests.kernels.test_site2_views import SITE2_CASES
 
     return [c for c in SITE2_CASES if c[1] == "img2d"]
 

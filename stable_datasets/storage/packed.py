@@ -57,11 +57,11 @@ def pack_loader(
     row, ``record``.
 
     ``remote``: where :func:`stage_pack` put the pack (``"s3://bucket/ds"``, or a key prefix inside ``store``). The
-    pack's bytes are then read with range GETs by an :class:`~stable_datasets.sources.ObjectSource`
+    pack's bytes are then read with range GETs by an :class:`~stable_datasets.storage.sources.ObjectSource`
     (``source_options``: its arguments; ``store``, ``storage_options``: see there) instead of from local disk; the
     node still reads the dataset's own (small) label columns.
 
-    ``cache_dir``: a node-local directory (NVMe, ``/dev/shm``) for a :class:`~stable_datasets.sources.CachedSource` block
+    ``cache_dir``: a node-local directory (NVMe, ``/dev/shm``) for a :class:`~stable_datasets.storage.sources.CachedSource` block
     cache between the loader and the pack (``cache_options``: its arguments, e.g. ``cache_limit``, ``block_size``,
     ``mode``); every process of the node shares it. ``shuffle`` is ``False``, ``True`` / ``"uniform"`` (a uniform
     permutation of each epoch), ``"windowed"`` (locality-aware: each node reads about ``1 / nodes`` of the pack and a few
@@ -70,7 +70,7 @@ def pack_loader(
     from ..codecs import RestartJpeg
     from ..loading import PlanLoader, Planner, SamplingIndex, coerce_sampler
     from ..loading.locality import layout_from_records, source_bytes
-    from ..sources import CachedSource, open_source
+    from .sources import CachedSource, open_source
 
     if remote is None:
         records = packed_records(dataset, column)
@@ -138,8 +138,8 @@ def pack_loader(
 def stage_pack(dataset, column: str, dest: str, *, store=None, storage_options: dict | None = None, **options):
     """Upload the restart-coded JPEG pack of ``column`` and its index to ``dest`` (``"s3://bucket/ds"``, ``"gs://..."``,
     ``"az://..."``, or a key prefix inside an ``obstore`` ``store``), the index's ``meta.json`` last, and return what
-    was written (:class:`~stable_datasets.sources.Staged`). The pack is built first if the node has none. Read it back
-    with ``pack_loader(dataset, column, ..., remote=dest)``. ``options``: :func:`~stable_datasets.sources.stage_files`'
+    was written (:class:`~stable_datasets.storage.sources.Staged`). The pack is built first if the node has none. Read it back
+    with ``pack_loader(dataset, column, ..., remote=dest)``. ``options``: :func:`~stable_datasets.storage.sources.stage_files`'
     ``chunk_size``, ``max_concurrency``, ``retries`` ... ."""
     records = packed_records(dataset, column)
     return records.source[0].upload(dest, store=store, storage_options=storage_options, **options)

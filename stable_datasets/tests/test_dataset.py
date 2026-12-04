@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Value, Version
-from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.tests._caches import cached_dataset
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -483,7 +483,7 @@ class TestFeatureInference:
     def test_add_column_infers_int(self, tmp_path):
         ds = _make_ds(tmp_path, n=5)
         ds2 = ds.add_column("idx", list(range(5)))
-        from stable_datasets.schema import Value
+        from stable_datasets.core.schema import Value
 
         assert isinstance(ds2.features["idx"], Value)
 
@@ -493,14 +493,14 @@ class TestFeatureInference:
         ds = _make_ds(tmp_path, n=3)
         col = pa.array([[1, 2], [3, 4], [5, 6]])
         ds2 = ds.add_column("emb", col)
-        from stable_datasets.schema import Sequence
+        from stable_datasets.core.schema import Sequence
 
         assert isinstance(ds2.features["emb"], Sequence)
 
     def test_infer_fails_on_struct(self):
         import pyarrow as pa
 
-        from stable_datasets.schema import infer_feature
+        from stable_datasets.core.schema import infer_feature
 
         with pytest.raises(TypeError, match="Cannot infer"):
             infer_feature(pa.struct([pa.field("a", pa.int32())]))
@@ -551,8 +551,8 @@ class TestColumnsAndFromDict:
             StableDataset(features, DatasetInfo(features=features), table=pa.table({"x": [4, 5]}))
 
     def test_dataset_module_does_not_import_pyarrow(self):
-        import stable_datasets.dataset as d
-        import stable_datasets.formatting as f
+        import stable_datasets.core.dataset as d
+        import stable_datasets.core.formatting as f
 
         for mod in (d, f):
             assert "pa" not in vars(mod) and "pyarrow" not in vars(mod)

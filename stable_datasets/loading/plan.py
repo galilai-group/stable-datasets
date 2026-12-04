@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from ..codecs.base import Units
-from ..sources.ranges import Coalesced, coalesce
+from ..storage.sources.ranges import Coalesced, coalesce
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice, Regions
 from ..transforms.compiler import CompiledPipeline
 from ..transforms.node import Combinator

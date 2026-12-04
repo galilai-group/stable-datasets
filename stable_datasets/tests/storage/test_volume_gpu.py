@@ -24,9 +24,6 @@ lz4_frame = pytest.importorskip("lz4.frame")
 import stable_datasets.codecs.volume as volume_codec
 import stable_datasets.loading.engine as engine
 import stable_datasets.transforms as T
-from stable_datasets.fast import volume as fast_volume
-from stable_datasets.fast import volume_triton
-from stable_datasets.fast.volume_triton import triton_usable
 from stable_datasets.tests.storage.test_volume_fused import (
     CROP,
     assert_same,
@@ -35,6 +32,9 @@ from stable_datasets.tests.storage.test_volume_fused import (
     make,
     sparse_pipeline,
 )
+from stable_datasets.transforms.kernels import volume as fast_volume
+from stable_datasets.transforms.kernels import volume_triton
+from stable_datasets.transforms.kernels.volume_triton import triton_usable
 
 
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
@@ -368,7 +368,7 @@ def test_nvcomp_chunks_that_miss_the_codec_alignment_are_repacked(tmp_path_facto
 def test_a_failing_nvcomp_decode_warns_once_with_the_exception_and_the_cpu_decodes(
     tmp_path_factory, interpreted, monkeypatch
 ):
-    from stable_datasets.fallbacks import PerformanceWarning, reset_fallbacks
+    from stable_datasets.core.fallbacks import PerformanceWarning, reset_fallbacks
 
     nv = fake_nvcomp(6)
 

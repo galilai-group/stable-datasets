@@ -30,7 +30,7 @@ from typing import Any
 
 import numpy as np
 
-from ..fallbacks import warn_once
+from ..core.fallbacks import warn_once
 
 
 SHUFFLE_MODES = ("uniform", "windowed", "auto")
@@ -303,7 +303,7 @@ def directory_bytes(path: str) -> int:
 
 
 def _cache_of(source: Any):
-    from ..sources.cached import CachedSource
+    from ..storage.sources.cached import CachedSource
 
     return source if isinstance(source, CachedSource) else None
 

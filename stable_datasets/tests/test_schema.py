@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 
-from stable_datasets.schema import Features, Value
+from stable_datasets.core.schema import Features, Value
 
 
 def test_features_is_explicitly_ordered():
@@ -24,7 +24,7 @@ def test_features_arrow_schema_preserves_insertion_order():
 
 
 def test_class_label_fingerprint_keeps_every_name():
-    from stable_datasets.schema import ClassLabel, Sequence
+    from stable_datasets.core.schema import ClassLabel, Sequence
 
     names = [f"class_{i}" for i in range(10)]
     renamed = [*names[:-1], "other"]
@@ -45,7 +45,7 @@ def test_mask_audio_series_roundtrip_in_lance(tmp_path):
     import torch
 
     from stable_datasets import Audio, DatasetInfo, Mask, Sequence, Series, StableDataset
-    from stable_datasets.cache import open_cache
+    from stable_datasets.core.cache import open_cache
     from stable_datasets.storage.rows import write_lance_cache
 
     features = Features(

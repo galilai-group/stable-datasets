@@ -11,9 +11,9 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
+from stable_datasets.core.schema import Features, Image, Value
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner
-from stable_datasets.schema import Features, Image, Value
-from stable_datasets.sources import CachedSource, LocalSource
+from stable_datasets.storage.sources import CachedSource, LocalSource
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
 
 

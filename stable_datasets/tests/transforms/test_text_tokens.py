@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from stable_datasets import Audio, ClassLabel, DatasetInfo, Features, Image, StableDataset, Text, Tokens, Value
-from stable_datasets.cache import open_cache
+from stable_datasets.core.cache import open_cache
 from stable_datasets.storage import RowStorage
 from stable_datasets.storage.rows import write_lance_cache
 from stable_datasets.transforms import (

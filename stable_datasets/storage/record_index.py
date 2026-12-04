@@ -175,11 +175,11 @@ class RecordIndex:
         files as ``dest/<name>`` and the index under ``dest/_index/``, its ``meta.json`` last, so a reader that finds
         it finds everything. ``names`` are the objects' names (default: the files' base names); ``data=False``
         uploads the index only (the files are already there under ``names``). Returns
-        :class:`~stable_datasets.sources.Staged`; ``options`` are :func:`~stable_datasets.sources.stage_files`'.
+        :class:`~stable_datasets.storage.sources.Staged`; ``options`` are :func:`~stable_datasets.storage.sources.stage_files`'.
 
         Read it back with :meth:`open_remote`; the files' ``fid`` column keeps indexing ``files``.
         """
-        from ..sources.stage import stage_files
+        from .sources.stage import stage_files
 
         names = [os.path.basename(f) for f in self.files] if names is None else list(names)
         if len(names) != len(self.files) or len(set(names)) != len(names):
@@ -204,7 +204,7 @@ class RecordIndex:
         process fetches it, the others wait and map it) with ``files`` rewritten to the staged objects' locations
         (``dest/<name>``), ready for ``ObjectSource(index.files, store=...)`` or ``open_source``. Re-staging the
         dataset makes a new index; the old one is removed."""
-        from ..sources.stage import fetch_files, head_sizes
+        from .sources.stage import fetch_files, head_sizes
 
         with tempfile.TemporaryDirectory() as tmp:
             fetch_files(dest, [f"{REMOTE_INDEX}/meta.json"], tmp, store=store, storage_options=storage_options)

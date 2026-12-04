@@ -11,8 +11,8 @@ from pathlib import Path
 import pyarrow as pa
 from loguru import logger as logging
 
-from .. import _uri
-from ..cache import (
+from ..core import _uri
+from ..core.cache import (
     _CACHE_FORMAT_VERSION,
     _METADATA_FILE,
     DEFAULT_MAX_ROWS_PER_FILE,
@@ -26,7 +26,7 @@ from ..cache import (
     _writer_lock,
     lance_cache_meta,
 )
-from ..schema import Features
+from ..core.schema import Features
 from .base import Storage, register_layout
 
 
@@ -63,7 +63,7 @@ class RowStorage(Storage):
 
     @classmethod
     def open(cls, cache_dir, features, metadata, *, backend_kwargs, storage_options=None) -> CacheOpenResult:
-        from ..backends.lance_rows import LanceBackend
+        from .backends.lance_rows import LanceBackend
 
         meta = lance_cache_meta(metadata, cache_dir)
         _check_schema_fingerprint(meta.schema_fingerprint, features, cache_dir)

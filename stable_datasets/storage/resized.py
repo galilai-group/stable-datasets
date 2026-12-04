@@ -66,7 +66,7 @@ class ResizedImageStorage(RowStorage):
         return {name: dict(options) for name in self._columns(features)}
 
     def _columns(self, features) -> tuple[str, ...]:
-        from ..features.image import Image
+        from ..core.features.image import Image
 
         images = tuple(name for name, f in features.items() if isinstance(f, Image))
         columns = images if self.columns is None else self.columns
@@ -81,9 +81,9 @@ class ResizedImageStorage(RowStorage):
         return {**settings, "columns": list(self._columns(features))}
 
     def write(self, generator, features, cache_dir, *, lineage=None, storage_options=None, errors=None, append=False):
-        """``errors``: an :class:`~stable_datasets.quarantine.ErrorPolicy` for the images that cannot be converted.
+        """``errors``: an :class:`~stable_datasets.core.quarantine.ErrorPolicy` for the images that cannot be converted.
         ``append``: add the rows to the store at ``cache_dir`` instead of replacing it."""
-        from ..materialize import convert
+        from ..core.materialize import convert
 
         prep = self.prep
         columns = self._columns(features)

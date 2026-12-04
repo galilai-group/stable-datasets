@@ -14,10 +14,11 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from stable_datasets import PerformanceWarning, _native, load_dataset
+from stable_datasets import PerformanceWarning, load_dataset
 from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_header, jpeg_restart, reset_image_prep_stats
-from stable_datasets.fallbacks import active_fallbacks
-from stable_datasets.quarantine import QUARANTINE_FILE
+from stable_datasets.core import _native
+from stable_datasets.core.fallbacks import active_fallbacks
+from stable_datasets.core.quarantine import QUARANTINE_FILE
 from stable_datasets.tests.test_quarantine_fast_pass import (
     Scrape,
     baseline,

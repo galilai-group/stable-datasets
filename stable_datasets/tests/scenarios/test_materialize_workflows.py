@@ -36,7 +36,7 @@ from stable_datasets import (
 )
 from stable_datasets.codecs import ImagePrep
 from stable_datasets.codecs import jpeg_restart as _jpeg_restart
-from stable_datasets.splits import SplitGenerator
+from stable_datasets.core.splits import SplitGenerator
 from stable_datasets.tests.scenarios import _support as S
 
 

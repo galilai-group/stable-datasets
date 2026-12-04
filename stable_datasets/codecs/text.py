@@ -62,7 +62,7 @@ class TextPrep(Prep):
         return np.asarray(ids, dtype=self.dtype)
 
     def output_feature(self, feature):
-        from ..features.text import Tokens
+        from ..core.features.text import Tokens
 
         return Tokens(
             self.dtype,

@@ -13,14 +13,14 @@ import torch
 
 from stable_datasets.codecs import H264, JpegFrames, get, yuv420_to_rgb
 from stable_datasets.codecs.video import decode_gops, yuv420_to_rgb_into
-from stable_datasets.fast.registry import select_fast
-from stable_datasets.fast.video_decode import fast_decode_h264_cpu
+from stable_datasets.codecs.video_decode import fast_decode_h264_cpu
+from stable_datasets.core.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.loading import ClipWindows, EpochSampler, Uniform, fetch
 from stable_datasets.loading.plan import decode_plan_canvas
-from stable_datasets.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
-from stable_datasets.splits import SplitGenerator
 from stable_datasets.transforms import Compose, Flip, PatchMask, RandomResizedCrop, Resize
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.transforms.kernels.registry import select_fast
 
 
 pytest.importorskip("torchcodec")
@@ -408,8 +408,8 @@ def test_fast_registry_selects_video_entries(ds):
 def test_gpu_slice_table_of_a_planned_batch_equals_the_stores_clip_table(mp4):
     """The CPU worker's half of the CUDA entry (vectorized, from the slice records) names the same slices and the same
     payload bytes as the store's own clip read (``gpu_h264.gather``), for every clip of a planned batch."""
-    from stable_datasets.fast import gpu_h264
-    from stable_datasets.fast.video_decode import prepare_h264_batch
+    from stable_datasets.codecs import gpu_h264
+    from stable_datasets.codecs.video_decode import prepare_h264_batch
     from stable_datasets.storage._mp4_store import Mp4Store
 
     store = Mp4Store(mp4._backend.store_path)
@@ -432,7 +432,7 @@ def test_gpu_slice_table_of_a_planned_batch_equals_the_stores_clip_table(mp4):
 
 
 def test_gpu_slice_table_refuses_what_the_triton_decoder_cannot_take(mp4):
-    from stable_datasets.fast.video_decode import prepare_h264_batch
+    from stable_datasets.codecs.video_decode import prepare_h264_batch
 
     loader = mp4.loader(2, frames=4, stride=1)
     planner, plan, buf, start = _plan(loader, [0, 1])
@@ -460,7 +460,7 @@ def _cuda_with_triton():
 def test_cuda_entry_equals_the_cpu_entry_on_planned_clips(mp4):
     """The Triton decode of a planned batch (whole path: slice table, device escape-byte removal, parse, reconstruct,
     fused RGB canvas) equals the PyAV + numba canvas, called directly and through a worker's prepared batch."""
-    from stable_datasets.fast.video_decode import fast_decode_h264_cuda, prepare_h264_batch
+    from stable_datasets.codecs.video_decode import fast_decode_h264_cuda, prepare_h264_batch
 
     loader = mp4.loader(4, frames=4, stride=2, transforms=Compose(Flip(p=0.0)))
     for rows in ([0, 1, 0, 1], [1, 1, 0, 0], [0, 0, 0, 1]):  # batches of different frame counts reuse the pool
@@ -495,8 +495,8 @@ def test_cuda_loader_equals_the_cpu_loader(mp4):
 def test_jpeg_clip_batch_prepared_in_a_worker_decodes_like_the_inline_plan(jpeg):
     """The Restart-JPEG CUDA entry's worker half (frame plan + canvas plan, through the staged-batch handoff) gives the
     canvas the inline path builds, with the plan slimmed to what the main process needs."""
-    from stable_datasets.fast.gpu_jpeg import decode_canvas_np
-    from stable_datasets.fast.video_decode import _fast_decode_jpeg, _prepare_jpeg_frames
+    from stable_datasets.codecs.gpu_jpeg import decode_canvas_np
+    from stable_datasets.codecs.video_decode import _fast_decode_jpeg, _prepare_jpeg_frames
     from stable_datasets.loading.stages import StagedBatch, pack_staged, unpack_staged
 
     loader = jpeg.loader(4, frames=4, stride=2)
@@ -511,12 +511,12 @@ def test_jpeg_clip_batch_prepared_in_a_worker_decodes_like_the_inline_plan(jpeg)
     for field in ("origins", "boxes", "channels", "dct_scales", "full_shapes"):
         np.testing.assert_array_equal(getattr(got, field), getattr(want, field))
     assert not isinstance(
-        staged.canvas, __import__("stable_datasets.fast.gpu_jpeg", fromlist=["CanvasPlan"]).CanvasPlan
+        staged.canvas, __import__("stable_datasets.codecs.gpu_jpeg", fromlist=["CanvasPlan"]).CanvasPlan
     )
 
 
 def test_decode_gops_reference_equals_pyav(mp4):
-    from stable_datasets.fast.video_decode import _planes_av
+    from stable_datasets.codecs.video_decode import _planes_av
 
     loader = mp4.loader(1, frames=4, stride=1)
     planner, plan, buf, start = _plan(loader, [0])

@@ -56,7 +56,7 @@ def test_public_api_tensor_range_and_cache(tmp_path, monkeypatch):
     ev, _ = _archive(tmp_path, "evaluation")
     paths = {Omniglot.SOURCE.assets["background"].url: bg, Omniglot.SOURCE.assets["evaluation"].url: ev}
     monkeypatch.setattr(
-        "stable_datasets.utils.bulk_download", lambda assets, **kwargs: [paths[asset.url] for asset in assets]
+        "stable_datasets.core.utils.bulk_download", lambda assets, **kwargs: [paths[asset.url] for asset in assets]
     )
     kwargs = {"download_dir": tmp_path / "raw", "processed_cache_dir": tmp_path / "processed"}
     datasets = Omniglot(**kwargs)
@@ -70,7 +70,7 @@ def test_public_api_tensor_range_and_cache(tmp_path, monkeypatch):
     def no_download(*args, **kwargs):
         pytest.fail("Reopening a complete processed cache must not download")
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", no_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
     assert Omniglot(split="evaluation", **kwargs)[0]["label"] == 964
 
 

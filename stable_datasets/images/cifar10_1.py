@@ -6,10 +6,10 @@ from pathlib import Path
 
 import numpy as np
 
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 from stable_datasets.images._cifar10 import CIFAR10_LABELS, validate_cifar10_arrays
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
 
 
 class CIFAR10_1(BaseDatasetBuilder):

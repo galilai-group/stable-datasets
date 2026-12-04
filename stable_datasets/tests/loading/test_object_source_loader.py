@@ -19,8 +19,8 @@ from obstore.store import LocalStore, MemoryStore
 import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner
-from stable_datasets.sources import LocalSource, ObjectSource
-from stable_datasets.tests.fast.test_fast_equivalence import build_heterogeneous_jpeg_store
+from stable_datasets.storage.sources import LocalSource, ObjectSource
+from stable_datasets.tests.kernels.test_fast_equivalence import build_heterogeneous_jpeg_store
 
 
 CHAINS = {

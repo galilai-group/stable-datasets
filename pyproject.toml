@@ -36,7 +36,7 @@ packages = { find = { include = ["stable_datasets*"] } }
 
 [tool.setuptools.package-data]
 "stable_datasets.codecs" = ["csrc/*.c"]
-"stable_datasets.sources" = ["csrc/*.c"]
+"stable_datasets.storage.sources" = ["csrc/*.c"]
 
 [tool.setuptools.dynamic]
 version = {attr = "stable_datasets.__version__"}
@@ -52,7 +52,7 @@ jax = ["jax"]
 # Video decoding and Video(storage="frames") caches
 video = ["opencv-python-headless", "torch", "torchcodec"]
 
-# Fast JPEG/H.264 codecs and GPU view kernels (stable_datasets.codecs, stable_datasets.fast)
+# Fast JPEG/H.264 codecs and GPU view kernels (stable_datasets.codecs, stable_datasets.transforms.kernels)
 fast = ["numba", "simplejpeg", "torchvision"]
 
 # Chunked N-D arrays compressed with zstd (stable_datasets.codecs.chunks)
@@ -64,7 +64,7 @@ slides = ["tifffile", "imagecodecs"]
 # 3D volumes: zstd/lz4 chunks, NIfTI and DICOM readers (stable_datasets.storage.VolumeStorage)
 volumes = ["zstandard", "lz4", "nibabel", "pydicom"]
 
-# Remote object stores (S3, GCS, Azure, HTTP) through obstore: stable_datasets.sources.ObjectSource
+# Remote object stores (S3, GCS, Azure, HTTP) through obstore: stable_datasets.storage.sources.ObjectSource
 remote = ["obstore>=0.8"]
 
 # Benchmark dependencies (profiling + SSL evaluation suite)
@@ -197,13 +197,14 @@ extend-safe-fixes = ["UP006"]
 [tool.ruff.lint.per-file-ignores]
 # Only dataset builders are required to have docstrings for now.
 "!stable_datasets/{images,timeseries,video,tabular}/*.py" = ["D101", "D102", "D103"]
-# Arrow is a Lance dependency: only the storage layer (backends, storage, features, schema, and URI helpers) imports it.
-"stable_datasets/{backends,storage,features}/*.py" = ["TID251"]
-"stable_datasets/{schema,_uri}.py" = ["TID251"]
+# Arrow is a Lance dependency: only the storage layer (storage and its backends, features, schema, and URI helpers) imports it.
+"stable_datasets/storage/**/*.py" = ["TID251"]
+"stable_datasets/core/features/*.py" = ["TID251"]
+"stable_datasets/core/{schema,_uri}.py" = ["TID251"]
 "stable_datasets/tests/**/*.py" = ["TID251"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"pyarrow".msg = "Arrow stays inside the storage layer; return numpy arrays or backends.Columns"
+"pyarrow".msg = "Arrow stays inside the storage layer; return numpy arrays or storage.backends.Columns"
 
 # old: config
 # select = ["E4", "E7", "E9", "F", "D"]

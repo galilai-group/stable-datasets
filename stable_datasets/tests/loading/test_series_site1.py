@@ -14,8 +14,8 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
+from stable_datasets.core.schema import Features, Series, Value
 from stable_datasets.loading._batches import DatasetPlanBatches, make_control
-from stable_datasets.schema import Features, Series, Value
 from stable_datasets.tests.loading.test_cuda_stages import _same, fake_cuda  # noqa: F401
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
 
@@ -305,7 +305,7 @@ def test_unified_patch_mask_is_fused_and_reads_only_the_kept_patches(tmp_path, s
 
 
 def test_unified_patch_mask_hits_the_fused_ts1d_kernel():
-    from stable_datasets.fast import timeseries as fts
+    from stable_datasets.transforms.kernels import timeseries as fts
     from stable_datasets.transforms.signatures import match_ops_signature
 
     for pm in (
@@ -322,7 +322,7 @@ def test_a_read_only_dataset_directory_falls_back_to_lance_rows_with_a_warning(t
     import os
     import warnings
 
-    from stable_datasets.fallbacks import PerformanceWarning
+    from stable_datasets.core.fallbacks import PerformanceWarning
 
     ds = _eeg_ds(tmp_path)
     cache = ds._cache_dir

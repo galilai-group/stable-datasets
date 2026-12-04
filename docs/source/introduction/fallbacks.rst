@@ -40,7 +40,7 @@ so the paths the reads and decodes use are included:
         - [native:pread_many] batched reads run on a Python os.pread thread pool (the GIL is held between reads) because ...
         - [fast:jpeg_restart.gpu_canvas] FAST path 'jpeg_restart.gpu_canvas' is unavailable (Triton is not installed): ...
 
-The same list is ``stable_datasets.fallbacks.active_fallbacks()`` (``{key: message}``); ``reset_fallbacks()`` forgets it
+The same list is ``stable_datasets.core.fallbacks.active_fallbacks()`` (``{key: message}``); ``reset_fallbacks()`` forgets it
 (tests). Library code reports a fallback with ``warn_once(key, message, fix=...)``.
 
 What falls back, and what to install

@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from ..fallbacks import warn_once
+from ..core.fallbacks import warn_once
 from .base import Units, cover_grid_or_regions, grid_cover, ragged_unit_ranges
 from .chunks import COMPRESSIONS, _compressor, _decompressor, chunk_boxes
 from .prepare import Prep

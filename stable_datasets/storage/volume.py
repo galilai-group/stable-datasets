@@ -8,7 +8,7 @@
     )
 
 It is the row layout (one Lance row per example, so ``ds[i]`` and every other reader work) with each
-:class:`~stable_datasets.features.Volume` column stored as a chunk grid: volumes are resampled to ``spacing``, cast to
+:class:`~stable_datasets.core.features.Volume` column stored as a chunk grid: volumes are resampled to ``spacing``, cast to
 ``dtype``, cut into ``chunk``-voxel cubes and compressed with zstd or lz4, and label volumes record foreground voxel
 coordinates. ``loader`` reads the store through the planner (``Planner`` + ``VolumeChunks``), so a crop reads and
 decompresses only the chunks it touches, and ``Foreground`` oversamples foreground-centred crops.
@@ -64,7 +64,7 @@ class VolumeStorage(RowStorage):
 
     @classmethod
     def from_features(cls, features):
-        from ..features.volume import Volume
+        from ..core.features.volume import Volume
 
         return cls() if any(isinstance(f, Volume) for f in features.values()) else None
 
@@ -84,8 +84,8 @@ class VolumeStorage(RowStorage):
         }
 
     def apply(self, features):
-        from ..features.volume import Volume
-        from ..schema import Features
+        from ..core.features.volume import Volume
+        from ..core.schema import Features
 
         settings = {k: v for k, v in self.__dict__.items() if v is not None}
 
@@ -157,10 +157,10 @@ class VolumeStorage(RowStorage):
         from ..loading import Foreground, PlanLoader, Planner, SamplingIndex, coerce_sampler
         from ..loading.engine import _V2_TRANSFORM_TYPES
         from ..loading.locality import layout_from_records, source_bytes
-        from ..sources import open_source
         from ..transforms.compiler import CompiledPipeline
         from ..transforms.random import fold_random_apply
         from ..transforms.sources import resolve_sources
+        from .sources import open_source
 
         features = dataset.features
         available = volume_columns(features)
@@ -215,7 +215,7 @@ class VolumeStorage(RowStorage):
 
 
 def volume_columns(features) -> tuple[str, ...]:
-    from ..features.volume import Volume
+    from ..core.features.volume import Volume
 
     return tuple(name for name, f in features.items() if isinstance(f, Volume))
 

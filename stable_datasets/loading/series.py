@@ -18,12 +18,12 @@ from typing import Any
 import numpy as np
 import torch
 
-from ..fallbacks import warn_once
-from ..fast.registry import normalize_device
-from ..fast.views import execute_view_fast_dict
+from ..core.fallbacks import warn_once
 from ..storage.series_pack import ReadStats, SeriesPack, series_pack
 from ..transforms import Compose
 from ..transforms.compiler import CompiledPipeline
+from ..transforms.kernels.registry import normalize_device
+from ..transforms.kernels.views import execute_view_fast_dict
 from ..transforms.node import walk
 from ..transforms.timeseries import RandomCrop1D
 from ._rng import draw_params
@@ -73,7 +73,7 @@ def plan_series_site1(
     """The Site-1 range reader of ``transform`` over ``dataset``, or ``None`` when the loader reads rows through
     ``Storage`` as usual (not a leading ``RandomCrop1D`` over a ``Series`` column of a local Lance store, a chain
     with another source or a reference run, or a rest of the chain that no fused view matches)."""
-    from ..features.series import Series
+    from ..core.features.series import Series
     from .engine import _cuda_stage_for
 
     if reference or backend != "torch" or compiled is None or transform is None:
@@ -123,7 +123,7 @@ def _in_main_process_with_cuda() -> bool:
 
 def read_series_batch(spec, b: int) -> SeriesBatch:
     """Batch ``b`` of a dataset loader with a :class:`SeriesSite1`: rows, parameters, byte ranges, window."""
-    from ..fast.timeseries import gathers_kept
+    from ..transforms.kernels.timeseries import gathers_kept
     from .engine import _dataset_rows_and_rngs, _estimate_columns_bytes
 
     s: SeriesSite1 = spec.series
@@ -193,9 +193,9 @@ def finish_series_cpu(spec, sb: SeriesBatch) -> dict[str, Any]:
 def stage_series(spec, sb: SeriesBatch, b: int) -> StagedBatch:
     """CPU-worker stage of a CUDA loader: the window and Site-2 parameters for the main-process CUDA stream (or, for
     a chain that is only the crop, the finished batch). A chain that ends in a ``PatchMask`` sends only the kept
-    patches (:func:`stable_datasets.fast.timeseries.gather_kept`): the window's statistics are computed here, where the
+    patches (:func:`stable_datasets.transforms.kernels.timeseries.gather_kept`): the window's statistics are computed here, where the
     whole window already is, so a quarter of the bytes are handed over and copied to the device."""
-    from ..fast.timeseries import gather_kept
+    from ..transforms.kernels.timeseries import gather_kept
     from .engine import _collate_site2_extras, torch_default_convert
 
     s: SeriesSite1 = spec.series

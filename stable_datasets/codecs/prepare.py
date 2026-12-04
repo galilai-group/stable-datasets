@@ -7,7 +7,7 @@
 
 A prep is a frozen dataclass of the options (validated when it is built, so a bad option fails before any download or
 write) with ``__call__(raw)`` for one value, ``output_feature(feature)`` for the feature that stores the result, and
-``describe()`` for the JSON that ``materialize.json`` records. :mod:`stable_datasets.materialize` maps preps over
+``describe()`` for the JSON that ``materialize.json`` records. :mod:`stable_datasets.core.materialize` maps preps over
 the columns of a dataset; nothing here knows about datasets, storage layouts or Arrow.
 """
 

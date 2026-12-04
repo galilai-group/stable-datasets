@@ -12,8 +12,8 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
+from stable_datasets.core.schema import Audio, Features, Sequence, Series, Tokens, Value, Video
 from stable_datasets.loading._batches import DatasetPlanBatches, make_control
-from stable_datasets.schema import Audio, Features, Sequence, Series, Tokens, Value, Video
 from stable_datasets.storage import VideoFramesStorage
 from stable_datasets.tests.loading.test_cuda_stages import _same, fake_cuda, needs_cuda  # noqa: F401
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset

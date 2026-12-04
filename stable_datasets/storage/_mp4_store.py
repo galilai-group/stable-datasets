@@ -85,7 +85,7 @@ def video_format(schema):
 
 def encode(chunks, h, w, fps, crf=18, keyint=4, preset="medium"):
     """MP4 bytes of the frames in `chunks` (an iterable of (n, h, w, 3) uint8 arrays; h and w even), at `fps`: libx264
-    in the subset fast.gpu_h264 decodes (baseline profile, CAVLC, no deblocking filter, one reference frame, one slice
+    in the subset codecs.gpu_h264 decodes (baseline profile, CAVLC, no deblocking filter, one reference frame, one slice
     per macroblock row, a closed keyframe every `keyint` frames, no B-frames), BT.601 4:2:0, moov first. One thread
     (the builder runs one encoder per CPU). Every H.264 decoder reads it, at 0-11% more bytes than libx264's default."""
     extra = ["-profile:v", "baseline", "-x264-params", f"ref=1:slices={(h + 15) // 16}"]
@@ -111,7 +111,7 @@ def encode(chunks, h, w, fps, crf=18, keyint=4, preset="medium"):
             return f.read()
 
 
-# slice index (fast.gpu_h264's input, built with the store): a header (frames, mb_h, mb_w, chroma qp offset), each
+# slice index (codecs.gpu_h264's input, built with the store): a header (frames, mb_h, mb_w, chroma qp offset), each
 # frame's sample offset in the MP4, then per frame and slice (macroblock row order) a record: payload offset in the
 # sample, payload size (escaped), the bit where the slice data starts (after the header, in the unescaped payload),
 # qp | intra << 7

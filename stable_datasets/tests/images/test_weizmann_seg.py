@@ -3,9 +3,9 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
+from stable_datasets.core.schema import Mask
 from stable_datasets.images import WeizmannSegmentation
 from stable_datasets.images.weizmann_seg import _marks_to_mask
-from stable_datasets.schema import Mask
 
 
 def test_weizmann_mask_roundtrip():
@@ -68,7 +68,7 @@ def test_weizmann_dataset():
                 assert set(np.unique(mask).tolist()) == labels, f"{image_id}: mask labels {np.unique(mask)}."
 
     # Test 4: A second load comes from the cache and does not download again
-    with patch("stable_datasets.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
+    with patch("stable_datasets.core.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
         cached = WeizmannSegmentation(split="one_object")
     assert len(cached) == 100
 

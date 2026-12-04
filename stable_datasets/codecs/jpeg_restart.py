@@ -176,7 +176,7 @@ def _restart():
         if _restart_lib is None:
             import os
 
-            from .. import _native
+            from ..core import _native
 
             _here = os.path.dirname(os.path.abspath(__file__))
             try:
@@ -300,13 +300,13 @@ def decode_mcus(buf, head, seg_off, seg_len, out_off, canvas, stride_y, stride_x
     straight into ``canvas`` (a C-contiguous uint8 array): MCU k's entropy segment is ``buf[seg_off[k]:seg_off[k] +
     seg_len[k]]``, its mcu_h x mcu_w pixels go to byte ``out_off[k]`` of the canvas, rows ``stride_y`` and pixels
     ``stride_x`` bytes apart. libjpeg-turbo does the whole decode (SIMD), without the GIL; plain chroma upsampling and
-    the accurate integer IDCT make the pixels identical to the numpy / Triton decoders' in ``fast.gpu_jpeg`` (full
+    the accurate integer IDCT make the pixels identical to the numpy / Triton decoders' in ``codecs.gpu_jpeg`` (full
     resolution only: reduced DCT scales round differently). Returns False, writing nothing, when the helper is
     unavailable or libjpeg rejects the frames (the caller decodes them in numpy)."""
     try:
         lib = _restart()
     except OSError as e:
-        from .._native import fallback
+        from ..core._native import fallback
 
         fallback(
             "decoding restart-coded JPEGs on the CPU runs in numpy, about 20x slower, because the C helper could not "
@@ -341,7 +341,7 @@ def decode_mcus(buf, head, seg_off, seg_len, out_off, canvas, stride_y, stride_x
 
 def install_hint(*, jpegtran):
     """What to install, for the JPEG warnings: prebuilt wheels and packages first, then the compiler route."""
-    from .._native import HOW
+    from ..core._native import HOW
 
     steps = []
     if numba is None:
@@ -370,7 +370,7 @@ def _pillow_restart(rgb, quality, interval):
 
 
 def _encode_without_c(rgb, quality, interval, err):
-    from .._native import fallback
+    from ..core._native import fallback
 
     fallback(
         "encoding restart-marker JPEGs runs in Pillow, one frame at a time, because the C helper could not be built",
@@ -396,7 +396,7 @@ def _encode_without_c(rgb, quality, interval, err):
 def _without_c(buf, off, interval, err):
     """to_restart where the C re-coder could not be built: the fast path's numba port (_jpeg_recode.py, the same bytes,
     interval 1 only), and jpegtran (libjpeg, as restart_many) for the frames it does not handle."""
-    from .._native import fallback
+    from ..core._native import fallback
     from . import _jpeg_recode as recode
 
     have_jpegtran = shutil.which("jpegtran") is not None

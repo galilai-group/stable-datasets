@@ -1,6 +1,6 @@
-"""Builds native C helpers (``sources/csrc`` and ``codecs/csrc``) into the wheel; everything else is in pyproject.toml.
+"""Builds native C helpers (``storage/sources/csrc`` and ``codecs/csrc``) into the wheel; everything else is in pyproject.toml.
 
-They are plain shared libraries loaded with ctypes (``stable_datasets._native``), not Python extension modules, so a
+They are plain shared libraries loaded with ctypes (``stable_datasets.core._native``), not Python extension modules, so a
 wheel does not depend on the Python version: one per platform, tagged ``py3-none-<platform>``. Each is stamped with
 the hash of its source, and ``_native.load`` uses it only if that still matches (an editable install whose C changed
 compiles the new source instead). Both are optional: where they cannot be built (no compiler, no libjpeg headers),
@@ -20,7 +20,8 @@ from setuptools.command.build_ext import build_ext
 
 
 def helper(package, name, jpeg=False):
-    src = os.path.join("stable_datasets", package, "csrc", f"{name}.c")
+    """``package`` is the dotted path under ``stable_datasets`` (``storage.sources``) whose ``csrc/<name>.c`` to build."""
+    src = os.path.join("stable_datasets", *package.split("."), "csrc", f"{name}.c")
     with open(src, "rb") as f:
         key = hashlib.sha1(f.read()).hexdigest()[:12]  # _native.source_key
     kw = {}
@@ -66,7 +67,7 @@ setup(
     ext_modules=[]
     if os.name == "nt"
     else [
-        helper("sources", "pread_many"),
+        helper("storage.sources", "pread_many"),
         helper("codecs", "jpeg_restart", jpeg=True),
         helper("codecs", "volume_gather"),
     ],

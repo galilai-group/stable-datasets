@@ -111,8 +111,8 @@ def test_flip_before_rrc_end_to_end_with_restart_jpeg_planner(tmp_path):
     from stable_datasets.codecs import RestartJpeg
     from stable_datasets.codecs import jpeg_restart as fcodec
     from stable_datasets.loading import Planner, Records, fetch_and_decode
-    from stable_datasets.sources import LocalSource
-    from stable_datasets.tests.fast.test_gpu_jpeg import frames, restart_coded
+    from stable_datasets.storage.sources import LocalSource
+    from stable_datasets.tests.codecs.test_gpu_jpeg import frames, restart_coded
 
     imgs = frames(n=3, h=200, w=240)
     coded = restart_coded(imgs, quality=85, subsampling=2)

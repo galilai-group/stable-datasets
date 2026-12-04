@@ -9,11 +9,10 @@ import numpy as np
 import pytest
 import torch
 
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import RestartJpeg
-from stable_datasets.dataset import StableDataset
-from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Records, Uniform
-from stable_datasets.schema import (
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import (
     Array3D,
     Audio,
     ClassLabel,
@@ -26,9 +25,10 @@ from stable_datasets.schema import (
     Video,
     VideoStorage,
 )
-from stable_datasets.sources import LocalSource
+from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Records, Uniform
 from stable_datasets.storage import RowStorage, VideoFramesStorage
 from stable_datasets.storage.rows import write_lance_cache
+from stable_datasets.storage.sources import LocalSource
 from stable_datasets.transforms import (
     ColorJitter,
     Compose,
@@ -318,7 +318,7 @@ def test_worker_count_invariance_dataset_loader_workers_0_vs_4(tmp_path):
 def test_worker_count_invariance_codec_loader_workers_0_vs_4(tmp_path):
     pytest.importorskip("numba")
     from stable_datasets.codecs import jpeg_restart as fcodec
-    from stable_datasets.tests.fast.test_gpu_jpeg import frames, restart_coded
+    from stable_datasets.tests.codecs.test_gpu_jpeg import frames, restart_coded
 
     n = 18
     imgs = frames(n=n, h=64, w=64, seed=11)

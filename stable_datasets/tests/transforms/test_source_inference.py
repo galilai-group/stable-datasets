@@ -12,7 +12,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("torchvision")
 
 import stable_datasets.transforms as T  # noqa: E402
-from stable_datasets.schema import Audio, ClassLabel, Features, Image, Sequence, Value, Video  # noqa: E402
+from stable_datasets.core.schema import Audio, ClassLabel, Features, Image, Sequence, Value, Video  # noqa: E402
 from stable_datasets.transforms.node import walk  # noqa: E402
 
 

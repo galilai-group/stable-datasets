@@ -29,9 +29,9 @@ from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
 from stable_datasets import DatasetMixer
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image
 from stable_datasets.storage import ResizedImageStorage
 from stable_datasets.storage.packed import pack_loader, stage_pack
 

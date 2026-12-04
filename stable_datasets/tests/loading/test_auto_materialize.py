@@ -22,7 +22,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("numba")
 from PIL import Image as PILImage
 
-import stable_datasets.auto as auto
+import stable_datasets.core.auto as auto
 import stable_datasets.transforms as T
 from stable_datasets import (
     BaseDatasetBuilder,
@@ -35,13 +35,13 @@ from stable_datasets import (
     Series,
     Version,
 )
-from stable_datasets.auto import DeferredLoader, LoaderPlan, infer_storage
 from stable_datasets.codecs import ImagePrep
 from stable_datasets.codecs.jpeg_header import jpeg_header
-from stable_datasets.lazy import LazyStableDataset
+from stable_datasets.core.auto import DeferredLoader, LoaderPlan, infer_storage
+from stable_datasets.core.lazy import LazyStableDataset
+from stable_datasets.core.materialize import read_provenance
+from stable_datasets.core.splits import SplitGenerator
 from stable_datasets.loading import ClipWindows, PlanLoader
-from stable_datasets.materialize import read_provenance
-from stable_datasets.splits import SplitGenerator
 from stable_datasets.storage import RowStorage, VideoStorage, VolumeStorage
 
 
@@ -329,7 +329,7 @@ def test_columns_without_a_layout_infer_nothing(kw):
 
 class Videos(_Builder):
     def _info(self):
-        from stable_datasets.schema import Video
+        from stable_datasets.core.schema import Video
 
         return DatasetInfo(features=Features({"video": Video(), "label": ClassLabel(names=["a", "b"])}))
 
@@ -341,7 +341,7 @@ class Volumes(_Builder):
     chunk = 16
 
     def _info(self):
-        from stable_datasets.schema import Volume
+        from stable_datasets.core.schema import Volume
 
         return DatasetInfo(
             features=Features(

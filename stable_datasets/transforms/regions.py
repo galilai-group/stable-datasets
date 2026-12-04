@@ -280,7 +280,7 @@ def token_footprints(
 ) -> Regions:
     """Compute exact input pixel footprint boxes for kept ViT patches through ``roi_align``.
 
-    Matches ``levjepa_tokens`` / ``fast.views`` semantics:
+    Matches ``levjepa_tokens`` / ``transforms.kernels.views`` semantics:
     - ``crop_boxes``: ``(N, 4)`` float32 ``[y0, x0, y1, x1]`` in input pixel coordinates
     - ``patch_idx``: ``(N, S)`` int64 raster patch indices in ``[0, Gh * Gw)``
     - ``out_size``: ``size`` or ``(out_h, out_w)`` of the resampled view
@@ -312,7 +312,7 @@ def token_footprints(
     fy1 = fy0 + bh
     fx1 = fx0 + bw
 
-    # Same bilinear tap + border-rule margin as RandomResizedCrop.region() and fast.views._view_kernel.
+    # Same bilinear tap + border-rule margin as RandomResizedCrop.region() and transforms.kernels.views._view_kernel.
     h_lim = shapes[:, 0:1]
     w_lim = shapes[:, 1:2]
     lo_y = np.clip(np.floor(fy0 - 0.5).astype(np.int64) - 1, 0, h_lim)

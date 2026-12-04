@@ -3,9 +3,9 @@
 from collections.abc import Iterator
 from pathlib import Path
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _EXTENSIONS = (".mp4", ".mkv", ".webm", ".avi", ".mov")

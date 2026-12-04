@@ -5,11 +5,11 @@ import json
 import numpy as np
 import pytest
 
-from stable_datasets.schema import ClassLabel, Sequence
+from stable_datasets.core.schema import ClassLabel, Sequence
+from stable_datasets.core.utils import download
 from stable_datasets.timeseries import FSD50K, fsd50k
 from stable_datasets.timeseries._freesound_vocabularies import FSD50K_VOCABULARY
 from stable_datasets.timeseries._zip_utils import SplitZipFile
-from stable_datasets.utils import download
 
 
 MODULE = "stable_datasets.timeseries.fsd50k"

@@ -53,7 +53,7 @@ def config_name(dtype: str, compression: str, chunk: int) -> str:
 
 
 def build(args) -> None:
-    from stable_datasets.schema import Features, Volume
+    from stable_datasets.core.schema import Features, Volume
     from stable_datasets.storage import VolumeStorage
 
     root = Path(args.root)
@@ -88,9 +88,9 @@ def build(args) -> None:
 
 
 def open_dataset(root: Path, dtype: str, compression: str, chunk: int):
-    from stable_datasets.cache import open_cache
-    from stable_datasets.dataset import StableDataset
-    from stable_datasets.schema import DatasetInfo, Features, Volume
+    from stable_datasets.core.cache import open_cache
+    from stable_datasets.core.dataset import StableDataset
+    from stable_datasets.core.schema import DatasetInfo, Features, Volume
     from stable_datasets.storage import VolumeStorage
 
     cache = root / "sds" / config_name(dtype, compression, chunk) / "store"

@@ -16,7 +16,7 @@ from stable_datasets.loading import (  # noqa: E402
     fetch_and_decode,
 )
 from stable_datasets.loading.plan import COALESCE_GAP  # noqa: E402
-from stable_datasets.sources import LocalSource  # noqa: E402
+from stable_datasets.storage.sources import LocalSource  # noqa: E402
 from stable_datasets.transforms import Compose, Flip, Normalize, RandomCrop, RandomResizedCrop  # noqa: E402
 
 
@@ -37,7 +37,7 @@ class CountingSource(LocalSource):
 @pytest.fixture(scope="module")
 def jpeg_store(tmp_path_factory):
     from stable_datasets.codecs import jpeg_restart as fcodec
-    from stable_datasets.tests.fast.test_gpu_jpeg import frames, restart_coded
+    from stable_datasets.tests.codecs.test_gpu_jpeg import frames, restart_coded
 
     imgs = frames(n=3, h=136, w=200) + frames(n=2, h=77, w=133, seed=4)
     coded = restart_coded(imgs[:3], quality=90, subsampling=2) + restart_coded(imgs[3:], quality=80, subsampling=0)

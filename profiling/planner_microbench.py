@@ -38,7 +38,7 @@ import numpy as np
 from stable_datasets.codecs import RestartJpeg
 from stable_datasets.loading import Planner, Records, fetch
 from stable_datasets.loading._rng import SampleRngs
-from stable_datasets.sources import LocalSource
+from stable_datasets.storage.sources import LocalSource
 from stable_datasets.transforms import (
     ColorJitter,
     Compose,
@@ -54,8 +54,8 @@ from stable_datasets.transforms import (
 
 def build_store(tmp: Path, *, images: int, distinct: int, size: int) -> tuple[Records, LocalSource]:
     from stable_datasets.codecs import jpeg_restart as fcodec
-    from stable_datasets.tests.fast.test_fast_equivalence import _natural_img
-    from stable_datasets.tests.fast.test_gpu_jpeg import restart_coded
+    from stable_datasets.tests.codecs.test_gpu_jpeg import restart_coded
+    from stable_datasets.tests.kernels.test_fast_equivalence import _natural_img
 
     rng = np.random.default_rng(0)
     coded = []
@@ -135,7 +135,7 @@ def fake_cuda_site2(counts: dict[str, int]):
     """
     import torch
 
-    from stable_datasets.fast.views import execute, kernels, runners
+    from stable_datasets.transforms.kernels.views import execute, kernels, runners
 
     for k in ("kernel_launches", "host_tensors", "device_allocs"):
         counts.setdefault(k, 0)
@@ -187,9 +187,9 @@ def site2_host(planner, plan, buf, piece_start, reps: int) -> dict[str, dict[str
 
     import torch
 
-    from stable_datasets.fast import views
     from stable_datasets.loading.engine import _select_site1_decode, _select_site2_view
     from stable_datasets.loading.plan import decode_plan_canvas
+    from stable_datasets.transforms.kernels import views
 
     sel = _select_site1_decode(planner, "cpu", False)
     canvas, _, eff_params, _, _ = decode_plan_canvas(plan, planner, buf, piece_start, decode_fast=sel, device="cpu")
@@ -214,7 +214,7 @@ def site2_host(planner, plan, buf, piece_start, reps: int) -> dict[str, dict[str
         res.update({k: float(v) for k, v in per_batch.items()})
         return res
 
-    from stable_datasets.fast.trailing import run_trailing_ops, stage_trailing, trailing_arrays
+    from stable_datasets.transforms.kernels.trailing import run_trailing_ops, stage_trailing, trailing_arrays
 
     x = torch.rand(len(plan), 3, 32, 32)
     branch_params = [eff_params] if view_plan.kind == "single" else eff_params["branches"]
@@ -277,7 +277,7 @@ def main() -> None:
     ap.add_argument("--json", type=str, default=None)
     args = ap.parse_args()
 
-    from stable_datasets.fast import gpu_jpeg
+    from stable_datasets.codecs import gpu_jpeg
 
     prepare = gpu_jpeg.prepare_canvas
     out: dict[str, dict[str, dict[str, float]]] = {}

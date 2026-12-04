@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 
 from stable_datasets import StableDataset, write_lance
-from stable_datasets.cache import open_cache
-from stable_datasets.features import ClassLabel, Image, Value
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.features import ClassLabel, Image, Value
+from stable_datasets.core.schema import Features
 from stable_datasets.loading import PlanLoader
-from stable_datasets.schema import Features
 from stable_datasets.storage.lance_writer import infer_features
 from stable_datasets.tests._shards import png
 

@@ -1,6 +1,6 @@
 """The Storage interface and the registry of cache layouts.
 
-This module imports nothing from stable_datasets at import time: features/video.py imports VideoStorage, so
+This module imports nothing from stable_datasets at import time: core/features/video.py imports VideoStorage, so
 the storage modules must load before the schema does. A layout module loads when the registry first needs it.
 """
 
@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 
 if TYPE_CHECKING:
-    from ..cache import CacheOpenResult, LanceCacheMeta
-    from ..dataset import StableDataset
-    from ..schema import Features
+    from ..core.cache import CacheOpenResult, LanceCacheMeta
+    from ..core.dataset import StableDataset
+    from ..core.schema import Features
 
 
 _BUILTIN = {
@@ -110,7 +110,7 @@ class Storage:
         """Decode/format a batch of backend ``Columns`` into per-sample dicts."""
         cols = raw_columns
         if columns is not None:
-            from ..backends.protocol import Columns
+            from .backends.protocol import Columns
 
             cols = Columns({k: raw_columns[k] for k in columns if k in raw_columns}, raw_columns.num_rows)
         rows = dataset._formatter.format_batch(cols)

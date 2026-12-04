@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from stable_datasets.schema import Features, Series, Value
+from stable_datasets.core.schema import Features, Series, Value
 from stable_datasets.storage.series_pack import _merge, series_pack
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
 

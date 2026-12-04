@@ -26,19 +26,25 @@ from typing import Any, Literal
 
 import numpy as np
 
-from ..auto import hint
-from ..fallbacks import active_fallbacks, warn_once
-from ..fast.jax._core import resolve_backend_layout
-from ..fast.registry import FastSelection, cuda_available, decode_signature, normalize_device, select_fast
-from ..fast.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
-from ..fast.volume import execute_regions, fused_batch, fused_batch_gpu, gpu_gather_ok
-from ..sources.stats import CacheStats, SourceStats
+from ..core.auto import hint
+from ..core.fallbacks import active_fallbacks, warn_once
+from ..storage.sources.stats import CacheStats, SourceStats
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
 from ..transforms._paths import get_path
 from ..transforms.compiler import CompiledPipeline, compile_pipeline, unflat_patch_target_keys
 from ..transforms.explain import ExplainReport, emit_fusion_break_warnings
 from ..transforms.explain import explain as explain_transform
+from ..transforms.kernels.jax._core import resolve_backend_layout
+from ..transforms.kernels.registry import (
+    FastSelection,
+    cuda_available,
+    decode_signature,
+    normalize_device,
+    select_fast,
+)
+from ..transforms.kernels.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
+from ..transforms.kernels.volume import execute_regions, fused_batch, fused_batch_gpu, gpu_gather_ok
 from ..transforms.node import first_ops_by_key, node_of, walk
 from ..transforms.random import fold_random_apply
 from ..transforms.sources import resolve_sources
@@ -112,8 +118,8 @@ def _infer_loader_modality(planner: Planner | None, dataset: Any, transform: Any
             return "video"
         return None
     if dataset is not None and transform is not None and hasattr(dataset, "features"):
-        from ..features.image import Image
-        from ..features.video import Video
+        from ..core.features.image import Image
+        from ..core.features.video import Video
 
         raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
         sources = getattr(raw, "sources", ())
@@ -235,9 +241,9 @@ class LoaderExplainReport:
     source: str | None = None
     """``describe()`` of the loader's byte source, when it has one (``ObjectSource``)."""
     fallbacks: tuple[tuple[str, str], ...] = ()
-    """``(key, message)`` of every ``PerformanceWarning`` fallback taken in this process (``stable_datasets.fallbacks``)."""
+    """``(key, message)`` of every ``PerformanceWarning`` fallback taken in this process (``stable_datasets.core.fallbacks``)."""
     tip: str | None = None
-    """What materializing would change, when it would speed this loader up (see :mod:`stable_datasets.auto`)."""
+    """What materializing would change, when it would speed this loader up (see :mod:`stable_datasets.core.auto`)."""
 
     def __str__(self) -> str:
         lines = [
@@ -380,7 +386,7 @@ def _finalize_batch_backend(
 ) -> dict[str, Any]:
     unflat = unflat_patch_target_keys(transform)
     if backend == "jax":
-        from ..fast.jax import convert_batch_to_jax_layout
+        from ..transforms.kernels.jax import convert_batch_to_jax_layout
 
         return convert_batch_to_jax_layout(batch, layout, modality=modality, unflat_patch_keys=unflat)
     if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
@@ -413,7 +419,7 @@ def _finalize_batch_backend(
 
 def _block_jax(obj: Any) -> None:
     """Wait for any asynchronously dispatched ``jax.Array`` leaves (accurate ``explain(analyze=True)`` timings)."""
-    from ..fast.jax import is_jax_array
+    from ..transforms.kernels.jax import is_jax_array
 
     if is_jax_array(obj):
         obj.block_until_ready()
@@ -434,7 +440,7 @@ def _wrap_codec_fast_output(
     backend: str = "torch",
 ) -> dict[str, Any]:
     if backend == "jax":
-        from ..fast.jax import to_jax_array, to_jax_batch
+        from ..transforms.kernels.jax import to_jax_array, to_jax_batch
 
         if isinstance(fast_res, Mapping):
             out: dict[str, Any] = to_jax_batch(dict(fast_res))
@@ -520,8 +526,8 @@ def prepare_site2(plan: Plan, planner: Planner, prepared: Any, view_plan: Any) -
 
     Safe in a CPU worker: it needs the canvas geometry (not pixels) and the drawn parameters rescaled for the batch's
     DCT scales, exactly what :func:`decode_batch_bytes` derives from the decoded canvas."""
-    from ..fast.gpu_jpeg import CanvasPlan, DecodedCanvas
-    from ..fast.views import prepare_view_launches
+    from ..codecs.gpu_jpeg import CanvasPlan, DecodedCanvas
+    from ..transforms.kernels.views import prepare_view_launches
 
     if view_plan is None or not isinstance(prepared, CanvasPlan):
         return None
@@ -563,7 +569,7 @@ def decode_batch_bytes(
     a worker already built them (see ``prepare_decode`` and ``prepare_site2``)."""
     eff_backend, eff_layout = resolve_backend_layout(backend, layout)
     if eff_backend == "jax":
-        from ..fast.jax import require_jax
+        from ..transforms.kernels.jax import require_jax
 
         require_jax()
 
@@ -1010,7 +1016,7 @@ def _try_dataset_site2_batch(
     if spec.backend == "jax":
         extras_only = {k: v for k, v in fast_out.items() if not _is_jax_value(v)}
         if extras_only:
-            from ..fast.jax import to_jax_batch
+            from ..transforms.kernels.jax import to_jax_batch
 
             for k, v in extras_only.items():
                 fast_out[k] = to_jax_batch(v)
@@ -1022,7 +1028,7 @@ def _try_dataset_site2_batch(
 
 
 def _is_jax_value(v: Any) -> bool:
-    from ..fast.jax import is_jax_array
+    from ..transforms.kernels.jax import is_jax_array
 
     if isinstance(v, Mapping):
         return all(_is_jax_value(x) for x in v.values())
@@ -1200,9 +1206,9 @@ def finish_dataset_staged(staged: StagedBatch, spec: _DatasetBatchSpec, device: 
 
 
 def _detect_ragged_keys(features, columns: Sequence[str] | None) -> tuple[str, ...]:
-    from ..features.audio import Audio
-    from ..features.series import Series
-    from ..features.text import Tokens
+    from ..core.features.audio import Audio
+    from ..core.features.series import Series
+    from ..core.features.text import Tokens
 
     active = list(features.keys()) if columns is None else list(columns)
     return tuple(k for k in active if isinstance(features.get(k), (Series, Audio, Tokens)))
@@ -1213,7 +1219,7 @@ def _resolve_pad_value(
     columns: Sequence[str] | None,
     pad_value: float | int | Mapping[str, float | int] | None,
 ) -> float | int | dict[str, float | int]:
-    from ..features.text import Tokens
+    from ..core.features.text import Tokens
 
     if pad_value is not None:
         return dict(pad_value) if isinstance(pad_value, Mapping) else pad_value
@@ -1372,7 +1378,7 @@ def _pack_canvas(xs: list[Any], origin: np.ndarray, base: np.ndarray, scales: np
     ``pin`` allocates the canvas in pinned host memory, so the host-to-device copy needs no staging copy."""
     import torch
 
-    from ..fast.gpu_jpeg import DecodedCanvas
+    from ..codecs.gpu_jpeg import DecodedCanvas
 
     if not xs or not all(isinstance(x, torch.Tensor) and x.ndim == 3 for x in xs):
         return None
@@ -1492,7 +1498,7 @@ def stage_codec_hybrid(
 
 def finish_codec_hybrid(staged: StagedBatch, hybrid: _HybridStage, key: str, device: Any, layout: str):
     """CUDA stage of hybrid codec mode: copy the packed canvas to ``device`` and run the fused Site-2 view."""
-    from ..fast.gpu_jpeg import DecodedCanvas
+    from ..codecs.gpu_jpeg import DecodedCanvas
 
     meta = staged.params["meta"]
     canvas = DecodedCanvas(canvas=to_device(staged.src["canvas"], device), **meta)
@@ -1659,7 +1665,7 @@ class PlanLoader:
             backend, layout = _dataset_spec.backend, _dataset_spec.layout  # type: ignore[assignment]
         self.array_backend, self.layout = resolve_backend_layout(backend, layout)
         if self.array_backend == "jax":
-            from ..fast.jax import require_jax
+            from ..transforms.kernels.jax import require_jax
 
             require_jax()
         self.optimization = resolve_optimization(optimize, disable, reference)
@@ -1816,7 +1822,7 @@ class PlanLoader:
         reference = not optimization.fused_views
         eff_backend, eff_layout = resolve_backend_layout(backend, layout)
         if eff_backend == "jax":
-            from ..fast.jax import require_jax
+            from ..transforms.kernels.jax import require_jax
 
             require_jax()
         dev = _canonical_device(device, eff_backend)
@@ -2188,12 +2194,12 @@ class PlanLoader:
         """Bytes of the tensors one batch hands from the workers to the CUDA stage, from what is known without reading a
         batch; ``0`` when that is not known (compressed image and video bytes, volumes, any other pipeline), which stays
         below :data:`PIN_AHEAD_MIN_BYTES`. A series window crosses as its kept patches only when the chain ends in a
-        ``PatchMask`` (:func:`stable_datasets.fast.timeseries.gather_kept`)."""
+        ``PatchMask`` (:func:`stable_datasets.transforms.kernels.timeseries.gather_kept`)."""
         spec = self._dataset_spec
         s = None if spec is None else spec.series
         if s is None:
             return 0
-        from ..fast.timeseries import gathers_kept
+        from ..transforms.kernels.timeseries import gathers_kept
 
         steps = int(s.crop.length)
         if s.stage is not None and spec.cuda is not None and gathers_kept(s.stage.suffix.ops):
@@ -2267,7 +2273,7 @@ class PlanLoader:
         if not self.cuda:
             if self.array_backend == "jax" and self.workers > 0:
                 # Workers cross IPC as NumPy/torch (never pickling jax.Arrays); re-wrap as jax.Array here.
-                from ..fast.jax import to_jax_batch
+                from ..transforms.kernels.jax import to_jax_batch
 
                 for batch in loader:
                     yield to_jax_batch(batch)
@@ -2284,7 +2290,7 @@ class PlanLoader:
             batches = pin_ahead(batches, device)
 
         def check_deferred() -> None:
-            from ..fast.video_decode import finish_deferred_h264
+            from ..codecs.video_decode import finish_deferred_h264
 
             finish_deferred_h264(device)
 
@@ -2299,7 +2305,7 @@ class PlanLoader:
     def materialize(
         self, mode: Literal["separate", "in_place"], *, into=None, storage=None, **overrides
     ) -> PlanLoader:
-        """This loader over the layout its pipeline wants (see :mod:`stable_datasets.auto`), written once.
+        """This loader over the layout its pipeline wants (see :mod:`stable_datasets.core.auto`), written once.
 
         ``mode="separate"`` writes another dataset (``ds.materialize``: a repeat call finds it and writes nothing) and
         leaves ``ds`` as it is; ``mode="in_place"`` replaces the store of ``ds``, which then reads the new one. There is
@@ -2308,7 +2314,7 @@ class PlanLoader:
         it. Returns a new loader (this one is closed) over the same ``ds.loader(...)`` arguments, or this one when the
         dataset already has the layout. Call it before iterating: the new loader starts from the first batch.
         """
-        from ..auto import plan_of
+        from ..core.auto import plan_of
 
         plan = plan_of(self)
         made = plan.materialize(mode, into=into, storage=storage, **overrides)

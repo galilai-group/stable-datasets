@@ -18,9 +18,9 @@ import numpy as np
 from PIL import Image as PILImage
 
 from stable_datasets import MaterializeWarning
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Text, Value
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Text, Value
 from stable_datasets.storage.rows import write_lance_cache
 from stable_datasets.transforms import Compose, Flip, Normalize, RandomResizedCrop
 

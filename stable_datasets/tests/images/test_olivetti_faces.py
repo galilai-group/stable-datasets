@@ -3,8 +3,8 @@ from collections import Counter
 import numpy as np
 from PIL import Image
 
+from stable_datasets.core.utils import download
 from stable_datasets.images import OlivettiFaces
-from stable_datasets.utils import download
 
 
 def test_olivetti_faces_dataset():

@@ -26,8 +26,8 @@ from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
 from stable_datasets import stream_shards
-from stable_datasets.fallbacks import PerformanceWarning, reset_fallbacks
-from stable_datasets.fast.gpu_jpeg import DecodedCanvas
+from stable_datasets.codecs.gpu_jpeg import DecodedCanvas
+from stable_datasets.core.fallbacks import PerformanceWarning, reset_fallbacks
 from stable_datasets.loading import engine, shards
 from stable_datasets.tests._shards import labels, make_tar_shards
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401
@@ -291,8 +291,8 @@ def test_ragged_cuda_streams_mix(ragged_tar, ragged_parquet, fake_cuda):  # noqa
 
 
 def test_a_plan_loader_over_unequal_images_takes_the_same_canvas_path(tmp_path, fake_cuda, staged_kinds):  # noqa: F811
+    from stable_datasets.core.schema import Features, Image, Value
     from stable_datasets.loading import PlanLoader
-    from stable_datasets.schema import Features, Image, Value
     from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
 
     rng = np.random.default_rng(1)

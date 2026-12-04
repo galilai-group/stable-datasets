@@ -148,7 +148,7 @@ The library has four main layers:
    Each dataset defines provenance, schema, and example generation. Builders are responsible for sourcing raw data and yielding Python examples.
 
 2. Cache writers
-   The cache layer turns builder output into a processed on-disk representation. Most datasets use the generic row-per-example writers in `stable_datasets/cache.py`.
+   The cache layer turns builder output into a processed on-disk representation. Most datasets use the generic row-per-example writers in `stable_datasets/core/cache.py`.
 
 3. Storage backends
    Backends reopen processed caches and provide row access. The main layouts today are:
@@ -167,22 +167,22 @@ Builder -> cache writer -> backend -> formatter -> StableDataset
 
 ### Repository shape
 
-- `stable_datasets/schema.py`
+- `stable_datasets/core/schema.py`
   Public schema surface plus dataset metadata/config types.
-- `stable_datasets/features/`
+- `stable_datasets/core/features/`
   Feature implementations such as `Image`, `Video`, `Array3D`, `ClassLabel`, and `Value`.
-- `stable_datasets/backends/`
+- `stable_datasets/storage/backends/`
   Physical storage layouts and read-side logic.
-- `stable_datasets/cache.py`
+- `stable_datasets/core/cache.py`
   Cache writers, metadata, and cache opening.
-- `stable_datasets/dataset.py`
+- `stable_datasets/core/dataset.py`
   `StableDataset`, `StableDatasetDict`, and read-time video decode integration.
 
 ### Features and schema
 
-The distinction between `schema.py` and `features/` is deliberate:
+The distinction between `schema.py` and `core/features/` is deliberate:
 
-- `features/` owns modality behavior
+- `core/features/` owns modality behavior
   This is where encode/decode/format logic for concrete feature types lives.
 - `schema.py` owns dataset description
   This is where dataset metadata types, `Features`, versioning, and the stable import surface live.

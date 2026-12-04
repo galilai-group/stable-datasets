@@ -17,7 +17,7 @@ import stable_pretraining as spt
 import torch
 
 import stable_datasets as sds
-from stable_datasets.schema import ClassLabel
+from stable_datasets.core.schema import ClassLabel
 
 
 log = logging.getLogger(__name__)

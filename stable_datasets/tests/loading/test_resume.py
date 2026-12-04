@@ -16,10 +16,10 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
-from stable_datasets.fast import registry
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Uniform
 from stable_datasets.loading._rng import CounterRng, SampleRngs, UnsupportedRngCall, merge_params
 from stable_datasets.tests.loading.test_cuda_stages import _fused_tf, _image_ds, _jpeg_planner, fake_cuda  # noqa: F401
+from stable_datasets.transforms.kernels import registry
 
 
 N_IMAGES = 30

@@ -7,8 +7,8 @@ import pytest
 lance = pytest.importorskip("lance")
 pa = pytest.importorskip("pyarrow")
 
-from stable_datasets.sources import LocalSource  # noqa: E402
 from stable_datasets.storage.lance_files import blob_files, blob_locations  # noqa: E402
+from stable_datasets.storage.sources import LocalSource  # noqa: E402
 
 
 def test_blob_bytes_are_where_the_layout_says(tmp_path):

@@ -2,15 +2,9 @@
 
 import pandas as pd
 
-from stable_datasets.schema import (
-    DatasetInfo,
-    DatasetSource,
-    Features,
-    Value,
-    Version,
-)
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 
 class Forex(BaseDatasetBuilder):

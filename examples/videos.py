@@ -7,11 +7,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from stable_datasets.core.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.loading import ClipWindows
-from stable_datasets.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
-from stable_datasets.splits import SplitGenerator
 from stable_datasets.transforms import Compose, PatchMask, RandomResizedCrop
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 class Toy(BaseDatasetBuilder):

@@ -4,10 +4,10 @@ import io
 import numpy as np
 import pytest
 
-from stable_datasets.schema import ClassLabel, Sequence, Value
+from stable_datasets.core.schema import ClassLabel, Sequence, Value
+from stable_datasets.core.utils import download
 from stable_datasets.timeseries import FSDnoisy18k, fsdnoisy18k
 from stable_datasets.timeseries._freesound_vocabularies import FSDNOISY18K_VOCABULARY
-from stable_datasets.utils import download
 
 
 MODULE = "stable_datasets.timeseries.fsdnoisy18k"

@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import threading
 
-from .._native import usable_cpus
+from ..core._native import usable_cpus
 
 
 GB = 1e9

@@ -164,7 +164,7 @@ class FrameStore:
         files, self.data_fid, self.side_fid = blob_files(path, frags)
         _allow_open_files(len(files) + 256)  # one descriptor per file (maps hold one too)
         if self.read in ("pread", "ranges", "spans"):  # bufs are the batch's buffer instead (_fetch)
-            from ..sources import LocalSource
+            from .sources import LocalSource
 
             threads = int(os.environ.get("SDS_READ_THREADS", "16"))
             direct = os.environ.get("SDS_ODIRECT") == "1"

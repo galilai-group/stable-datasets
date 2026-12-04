@@ -73,7 +73,7 @@ def _for_worker_ipc(batch, backend):
     """Spawned workers hand jax batches to the parent as NumPy so no ``jax.Array`` is ever pickled over IPC."""
     if backend != "jax" or torch.utils.data.get_worker_info() is None:
         return batch
-    from ..fast.jax import to_numpy_batch
+    from ..transforms.kernels.jax import to_numpy_batch
 
     return to_numpy_batch(batch)
 

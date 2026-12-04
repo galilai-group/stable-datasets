@@ -25,12 +25,12 @@ from PIL import Image as PILImage
 
 import stable_datasets
 from stable_datasets import MaterializeWarning
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import jpeg_restart
-from stable_datasets.dataset import StableDataset
-from stable_datasets.materialize import read_provenance
-from stable_datasets.quarantine import CorruptRatioExceeded, read_entries
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Text, Value
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.materialize import read_provenance
+from stable_datasets.core.quarantine import CorruptRatioExceeded, read_entries
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Text, Value
 from stable_datasets.storage import ResizedImageStorage, RowStorage
 from stable_datasets.storage import rewrite as rewrite_module
 from stable_datasets.storage.rows import write_lance_cache
@@ -239,7 +239,7 @@ def test_peak_disk_is_the_store_plus_one_fragment(tmp_path, monkeypatch):
 def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_work(tmp_path, monkeypatch):
     ds = build(tmp_path)
     converted = []
-    real = stable_datasets.reencode.convert
+    real = stable_datasets.core.reencode.convert
 
     def flaky(examples, features, spec, **kwargs):
         for key, example in real(examples, features, spec, **kwargs):
@@ -248,7 +248,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
                 raise RuntimeError("power cut")
             yield key, example
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", flaky)
+    monkeypatch.setattr(stable_datasets.core.reencode, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
         ds.reencode(max_side=24)
 
@@ -263,7 +263,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
     assert meta["version"] == lance.dataset(str(tmp_path / "store")).version
 
     converted.clear()
-    monkeypatch.setattr(stable_datasets.reencode, "convert", real)
+    monkeypatch.setattr(stable_datasets.core.reencode, "convert", real)
     counting = []
 
     def counted(examples, features, spec, **kwargs):
@@ -271,7 +271,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
             counting.append(key)
             yield key, example
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", counted)
+    monkeypatch.setattr(stable_datasets.core.reencode, "convert", counted)
     new = opened(tmp_path / "store", FEATURES).reencode(max_side=24)
     assert len(counting) == ROWS - 3 * PER_FRAGMENT
     assert ids(new) == list(range(ROWS))  # the order is back
@@ -282,7 +282,7 @@ def test_interrupted_run_leaves_a_readable_store_and_resumes_without_redoing_wor
 
 def test_unfinished_run_refuses_other_options(tmp_path, monkeypatch):
     ds = build(tmp_path)
-    real = stable_datasets.reencode.convert
+    real = stable_datasets.core.reencode.convert
     seen = []
 
     def flaky(examples, features, spec, **kwargs):
@@ -292,10 +292,10 @@ def test_unfinished_run_refuses_other_options(tmp_path, monkeypatch):
                 raise RuntimeError("power cut")
             yield pair
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", flaky)
+    monkeypatch.setattr(stable_datasets.core.reencode, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
         ds.reencode(max_side=24)
-    monkeypatch.setattr(stable_datasets.reencode, "convert", real)
+    monkeypatch.setattr(stable_datasets.core.reencode, "convert", real)
     with pytest.raises(ValueError, match="unfinished re-encode with other options"):
         opened(tmp_path / "store", FEATURES).reencode(max_side=32)
     assert len(opened(tmp_path / "store", FEATURES).reencode(max_side=24)) == ROWS
@@ -375,7 +375,7 @@ def test_tagged_versions_and_video_stores_are_refused_before_anything_changes(tm
         ds.reencode(max_side=24)
     assert lance.dataset(str(tmp_path / "store")).version == version
 
-    from stable_datasets.schema import Video
+    from stable_datasets.core.schema import Video
     from stable_datasets.storage.rewrite import is_pending
 
     assert not is_pending(tmp_path / "store")
@@ -472,7 +472,7 @@ def test_sibling_store_changes_the_schema_fragment_by_fragment(tmp_path):
 
 def test_sibling_run_resumes_without_redoing_finished_fragments(tmp_path, monkeypatch):
     ds = text_store(tmp_path)
-    real = stable_datasets.reencode.convert
+    real = stable_datasets.core.reencode.convert
     converted = []
 
     def flaky(examples, features, spec, **kwargs):
@@ -482,7 +482,7 @@ def test_sibling_run_resumes_without_redoing_finished_fragments(tmp_path, monkey
                 raise RuntimeError("power cut")
             yield key, example
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", flaky)
+    monkeypatch.setattr(stable_datasets.core.reencode, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
         ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize)
     assert not (tmp_path / "tokens").exists()
@@ -496,7 +496,7 @@ def test_sibling_run_resumes_without_redoing_finished_fragments(tmp_path, monkey
             resumed.append(key)
             yield key, example
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", counted)
+    monkeypatch.setattr(stable_datasets.core.reencode, "convert", counted)
     new = ds.reencode(into=tmp_path / "tokens", tokenizer=tokenize)
     assert sorted(resumed) == list(range(4 * PER_FRAGMENT, ROWS))
     assert len(new) == ROWS and ids(new) == list(range(ROWS))
@@ -563,7 +563,7 @@ def test_free_source_keeps_both_stores_near_the_larger_one(tmp_path, monkeypatch
 
 def test_free_source_run_killed_midway_resumes_from_the_shrunken_source(tmp_path, monkeypatch):
     ds = text_store(tmp_path)
-    real = stable_datasets.reencode.convert
+    real = stable_datasets.core.reencode.convert
     seen = []
 
     def flaky(examples, features, spec, **kwargs):
@@ -573,13 +573,13 @@ def test_free_source_run_killed_midway_resumes_from_the_shrunken_source(tmp_path
                 raise RuntimeError("power cut")
             yield pair
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", flaky)
+    monkeypatch.setattr(stable_datasets.core.reencode, "convert", flaky)
     with pytest.raises(Exception, match="power cut"):
         ds.reencode(into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
     left = opened(tmp_path / "docs", TOKEN_FEATURES)
     assert len(left) == ROWS - 2 * PER_FRAGMENT and ids(left) == list(range(2 * PER_FRAGMENT, ROWS))
 
-    monkeypatch.setattr(stable_datasets.reencode, "convert", real)
+    monkeypatch.setattr(stable_datasets.core.reencode, "convert", real)
     new = left.reencode(into=tmp_path / "tokens", free_source=True, tokenizer=tokenize)
     assert len(new) == ROWS and ids(new) == list(range(ROWS))
     assert lance.dataset(str(tmp_path / "docs")).count_rows() == 0
@@ -595,7 +595,7 @@ def test_sibling_of_images_keeps_the_source_and_quarantines(tmp_path):
 
 
 def test_split_dict_reencodes_every_split(tmp_path):
-    from stable_datasets.dataset import StableDatasetDict
+    from stable_datasets.core.dataset import StableDatasetDict
 
     first = build(tmp_path, name="train")
     second = build(tmp_path, name="test")

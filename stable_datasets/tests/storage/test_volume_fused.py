@@ -17,10 +17,10 @@ pytest.importorskip("lz4")
 import stable_datasets.codecs.volume_gather as volume_gather
 import stable_datasets.loading.engine as engine
 import stable_datasets.transforms as T
-from stable_datasets.fast.volume import fused_batch
-from stable_datasets.schema import Features, Volume
+from stable_datasets.core.schema import Features, Volume
 from stable_datasets.storage import VolumeStorage
 from stable_datasets.tests.storage.test_volume_storage import build
+from stable_datasets.transforms.kernels.volume import fused_batch
 
 
 pytestmark = pytest.mark.skipif(volume_gather.native() is None, reason="needs the C helper (a C compiler)")
@@ -267,7 +267,7 @@ def test_chunks_that_need_a_python_decompressor_are_read_into_a_buffer(tmp_path_
 
 
 def test_a_source_that_cannot_map_falls_back_to_reads(tmp_path_factory, seen_buffers, monkeypatch):
-    from stable_datasets.sources import LocalSource
+    from stable_datasets.storage.sources import LocalSource
 
     ds = make(tmp_path_factory, compression="none")
     monkeypatch.setattr(LocalSource, "map_ranges", lambda self, *a: None)

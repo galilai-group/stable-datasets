@@ -7,20 +7,13 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from stable_datasets.cache import DEFAULT_SHARD_SIZE_BYTES, open_cache, read_lance_cache_meta
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import (
-    ClassLabel,
-    DatasetInfo,
-    Features,
-    Image,
-    Value,
-    Version,
-)
-from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.core.cache import DEFAULT_SHARD_SIZE_BYTES, open_cache, read_lance_cache_meta
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.storage.rows import write_lance_cache, write_lance_table
 from stable_datasets.tests._caches import cached_dataset
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 # Helpers
@@ -217,7 +210,7 @@ class TestSchemaChanges:
         assert len([p for p in tmp_path.iterdir() if p.is_dir()]) == 2
 
     def test_lance_cache_rejects_other_features(self, tmp_path):
-        from stable_datasets.cache import open_cache
+        from stable_datasets.core.cache import open_cache
         from stable_datasets.storage.rows import write_lance_cache
 
         written = Features({"y": ClassLabel(names=[f"c{i}" for i in range(6)])})
@@ -231,8 +224,8 @@ class TestSchemaChanges:
     def test_video_frames_cache_rejects_other_features(self, tmp_path, monkeypatch):
         pytest.importorskip("lance")
         import stable_datasets.storage.video_frames as cache
-        from stable_datasets.cache import open_cache
-        from stable_datasets.schema import Video
+        from stable_datasets.core.cache import open_cache
+        from stable_datasets.core.schema import Video
         from stable_datasets.storage.video_frames import write_lance_video_frames_cache
 
         monkeypatch.setattr(
@@ -255,7 +248,7 @@ class TestSchemaChanges:
             open_cache(tmp_path / "frames", written)
 
     def test_flatten_indices_output_opens_with_open_cache(self, tmp_path):
-        from stable_datasets.cache import open_cache
+        from stable_datasets.core.cache import open_cache
 
         ds = cached_dataset(_simple_gen(10), _simple_features(), tmp_path / "cache")
         flat = ds.select([4, 2, 0]).flatten_indices(cache_dir=tmp_path / "flat")
@@ -266,7 +259,7 @@ class TestSchemaChanges:
 
 class TestLocking:
     def test_lock_name_keeps_dotted_config_names(self, tmp_path):
-        from stable_datasets.cache import _writer_lock
+        from stable_datasets.core.cache import _writer_lock
 
         a = _writer_lock(str(tmp_path / "cifar_v1.0_train_abc")).lock_file
         b = _writer_lock(str(tmp_path / "cifar_v1.5_train_abc")).lock_file
@@ -277,7 +270,7 @@ class TestLocking:
 def test_download_keeps_lock_file(tmp_path):
     from unittest.mock import patch
 
-    from stable_datasets.utils import download
+    from stable_datasets.core.utils import download
 
     class _Response:
         status_code = 200
@@ -312,7 +305,7 @@ def test_download_keeps_lock_file(tmp_path):
         def __exit__(self, *a):
             pass
 
-    with patch("stable_datasets.utils.requests.Session", return_value=_Session()):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=_Session()):
         dest = download("https://example.com/f.bin", dest_folder=tmp_path, progress_bar=False)
     assert dest.read_bytes() == b"data"
     assert dest.with_suffix(dest.suffix + ".lock").exists()

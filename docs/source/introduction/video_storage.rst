@@ -33,7 +33,7 @@ Store                      Size               Loader, clips/s   What it allows
 =========================  =================  ================  ==================================================
 
 On the CPU alone, JPEG decodes faster (MP4: about 600 clips/s on the same node). MP4 is decoded on the GPU's CUDA
-cores by Triton kernels (``fast.gpu_h264``, bit-exact with ffmpeg; needs Triton 3.6 or newer), with the CPU
+cores by Triton kernels (``codecs.gpu_h264``, bit-exact with ffmpeg; needs Triton 3.6 or newer), with the CPU
 joining in.
 
 How an MP4 store is written

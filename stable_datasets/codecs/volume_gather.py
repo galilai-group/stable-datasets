@@ -64,7 +64,7 @@ class GatherSpec:
 @lru_cache(maxsize=1)
 def native():
     """The loaded helper, or None (one ``PerformanceWarning``) where it cannot be built."""
-    from .. import _native
+    from ..core import _native
 
     here = os.path.dirname(os.path.abspath(__file__))
     try:

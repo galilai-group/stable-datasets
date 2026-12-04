@@ -32,10 +32,10 @@ cannot be resumed.
   offsets, which this does not build.
 
 **Errors.** ``on_error="raise" | "skip" | "quarantine"`` and ``max_corrupt_ratio`` are
-:class:`~stable_datasets.quarantine.ErrorPolicy`'s: a corrupt member, a row that does not decode, a truncated tar or an
+:class:`~stable_datasets.core.quarantine.ErrorPolicy`'s: a corrupt member, a row that does not decode, a truncated tar or an
 unreadable row group is dropped (and recorded in ``quarantine.jsonl`` under ``quarantine_dir``), and the stream stops with
 ``CorruptRatioExceeded`` past the ratio. A shard whose size, ETag or SHA-256 does not match its
-:class:`~stable_datasets.sources.shards.ShardSpec` always raises ``ShardIntegrityError``.
+:class:`~stable_datasets.storage.sources.shards.ShardSpec` always raises ``ShardIntegrityError``.
 """
 
 from __future__ import annotations
@@ -55,14 +55,14 @@ from typing import Any, Literal
 
 import numpy as np
 
-from ..fallbacks import warn_once
-from ..formatting import TorchFormatter
-from ..quarantine import FAILED, ErrorPolicy
-from ..quarantine import report as quarantine_report
-from ..schema import Features
-from ..sources.shards import MiB, ShardFile, ShardResolver, check_digest, detect_format
-from ..sources.stats import SourceStats
-from ..sources.webdataset import TarFormatError, TarSample, iter_tar_samples, open_tar
+from ..core.fallbacks import warn_once
+from ..core.formatting import TorchFormatter
+from ..core.quarantine import FAILED, ErrorPolicy
+from ..core.quarantine import report as quarantine_report
+from ..core.schema import Features
+from ..storage.sources.shards import MiB, ShardFile, ShardResolver, check_digest, detect_format
+from ..storage.sources.stats import SourceStats
+from ..storage.sources.webdataset import TarFormatError, TarSample, iter_tar_samples, open_tar
 from . import engine
 from ._rng import SampleRngs
 from .engine import AnalyzeStats as _AnalyzeStats
@@ -206,7 +206,7 @@ def _split_exts(spec) -> tuple[str, ...]:
 
 
 def _infer_member_feature(ext: str):
-    from ..features import Image, Value
+    from ..core.features import Image, Value
 
     if ext in IMAGE_EXTS:
         return Image()
@@ -220,7 +220,7 @@ def _infer_member_feature(ext: str):
 def _coerce_member(feature, data: bytes):
     """The stored value of a tar member's bytes for a column of ``feature``: numbers, labels and text are parsed from
     their text form, everything else (images, audio, ``npy``) stays bytes for the feature's own decoder."""
-    from ..features import ClassLabel, Value
+    from ..core.features import ClassLabel, Value
 
     if isinstance(feature, ClassLabel):
         text = data.decode("utf-8").strip()
@@ -782,11 +782,11 @@ class ShardStream:
 
 
 def _resolve_backend(backend: str, layout: str | None):
-    from ..fast.jax._core import resolve_backend_layout
+    from ..transforms.kernels.jax._core import resolve_backend_layout
 
     eff_backend, eff_layout = resolve_backend_layout(backend, layout)
     if eff_backend == "jax":
-        from ..fast.jax import require_jax
+        from ..transforms.kernels.jax import require_jax
 
         require_jax()
     return eff_backend, eff_layout
@@ -840,7 +840,7 @@ class TarShardStream(ShardStream):
         if not self._fields:
             raise ValueError("a tar stream needs at least one field")
         self._want = frozenset(e for exts in self._fields.values() for e in exts if not e.startswith("__"))
-        from ..features import Value
+        from ..core.features import Value
 
         stored = Features()
         for col, exts in self._fields.items():
@@ -973,7 +973,7 @@ class TarShardStream(ShardStream):
 
 
 def _compressed(shard: ShardFile) -> bool:
-    from ..sources.webdataset import compression_of
+    from ..storage.sources.webdataset import compression_of
 
     return compression_of(shard.uri) is not None
 
@@ -1228,7 +1228,7 @@ def stream_shards(
     """Stream batches from WebDataset ``.tar`` or HuggingFace Parquet shards, where they are: no download, no index.
 
     ``shards``: a path or URL pattern (``"s3://b/train-{000000..000511}.tar"``, a glob, a directory or a store prefix
-    that is listed), a list of paths / URLs / :class:`~stable_datasets.sources.shards.ShardSpec` (a shard with the size,
+    that is listed), a list of paths / URLs / :class:`~stable_datasets.storage.sources.shards.ShardSpec` (a shard with the size,
     ETag or SHA-256 it must have), or keys inside ``store``. ``store``: an ``obstore`` store (``LocalStore``, ``S3Store``,
     ``MemoryStore`` ...) or the URL of one; ``storage_options``: its credentials and settings. ``format``: ``"tar"`` or
     ``"parquet"`` (from the extensions by default).

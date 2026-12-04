@@ -31,7 +31,7 @@ class PatchMask(Op):
     reads only the chunks a kept cubelet touches).
 
     ``apply()`` gathers the kept patches in ``PatchEmbed`` ``(c, *patch)`` order: ``(..., S, C * prod(patch))`` when
-    ``flatten=True`` (matching ``fast.views.view_patches``) or ``(..., S, C, *patch)`` otherwise. 1D windows are
+    ``flatten=True`` (matching ``transforms.kernels.views.view_patches``) or ``(..., S, C, *patch)`` otherwise. 1D windows are
     ``(T, C)`` (``time_axis=0``) or ``(C, T)`` (``time_axis=-1``).
 
     **Block masking.** ``block_size=b`` (an int or one size per axis, in patches) keeps whole blocks of patches on the

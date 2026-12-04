@@ -11,13 +11,13 @@ from obstore.store import LocalStore, MemoryStore
 
 import stable_datasets.transforms as T
 from stable_datasets import stream_shards, write_lance
+from stable_datasets.core.quarantine import CorruptRatioExceeded
 from stable_datasets.loading import ParquetShardStream, PlanLoader
 from stable_datasets.loading.locality import windowed_epoch_order
-from stable_datasets.quarantine import CorruptRatioExceeded
-from stable_datasets.sources.shards import ShardIntegrityError, ShardSpec
+from stable_datasets.storage.sources.shards import ShardIntegrityError, ShardSpec
 from stable_datasets.tests._shards import labels, make_parquet_shards, parquet_bytes
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401
-from stable_datasets.tests.sources.range_server import range_server
+from stable_datasets.tests.storage.sources.range_server import range_server
 
 
 N_SHARDS, PER, RG = 3, 12, 5

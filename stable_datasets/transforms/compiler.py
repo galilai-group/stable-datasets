@@ -572,7 +572,7 @@ class CompiledPipeline:
         reference: bool = False,
     ):
         """Statically resolve Site-2 ``FAST`` selection for this compiled pipeline."""
-        from ..fast.views import select_view_fast
+        from .kernels.views import select_view_fast
 
         return select_view_fast(self.transform, device=device, modality=modality, reference=reference)
 
@@ -639,7 +639,7 @@ class CompiledPipeline:
         """Convert JAX/numpy arrays in ``batch`` into NCHW PyTorch tensors for reference fallback execution."""
         import torch
 
-        from ..fast.jax._core import is_jax_array, to_numpy
+        from .kernels.jax._core import is_jax_array, to_numpy
 
         def _conv(node: Any) -> Any:
             if isinstance(node, Mapping):
@@ -708,11 +708,11 @@ class CompiledPipeline:
         When ``reference=True`` or unmatched, runs the PyTorch reference path and converts outputs to ``jax.Array``
         in the requested layout.
         """
-        from ..fast.jax._core import resolve_backend_layout
+        from .kernels.jax._core import resolve_backend_layout
 
         eff_backend, eff_layout = resolve_backend_layout(backend, layout)
         if eff_backend == "jax":
-            from ..fast.jax._core import require_jax
+            from .kernels.jax._core import require_jax
 
             require_jax()
 
@@ -722,7 +722,7 @@ class CompiledPipeline:
             or not is_batched_tensor_mapping(batch, self.transform.sources)
         ):
             if eff_backend == "jax":
-                from ..fast.jax import convert_batch_to_jax_layout
+                from .kernels.jax import convert_batch_to_jax_layout
 
                 mod = self._infer_modality_for_batch(batch) if isinstance(batch, Mapping) else None
                 work = self._to_torch_nchw_batch(batch, mod) if isinstance(batch, Mapping) else batch
@@ -756,7 +756,7 @@ class CompiledPipeline:
                         return self._apply_torch_layout(fast_out, eff_layout, mod)
 
         if eff_backend == "jax":
-            from ..fast.jax import convert_batch_to_jax_layout
+            from .kernels.jax import convert_batch_to_jax_layout
 
             torch_batch = self._to_torch_nchw_batch(batch, mod)
             torch_out = self.apply_batch(
@@ -815,7 +815,7 @@ class CompiledPipeline:
     ) -> dict[str, Any] | None:
         """Run the statically matched Site-2 ``FAST`` entries on ``device`` (``"jax"`` or a torch device string);
         ``None`` when nothing matches so the caller falls back to the reference slot executor."""
-        from ..fast.views import execute_view_fast_dict, match_view_plan
+        from .kernels.views import execute_view_fast_dict, match_view_plan
 
         plan = match_view_plan(self.transform, modality=modality)
         if not plan.matched_all:

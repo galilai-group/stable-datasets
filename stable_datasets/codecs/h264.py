@@ -1,4 +1,4 @@
-"""A bit-exact reference decoder for the subset of H.264 that MP4 stores are written in (storage._mp4_store.encode): the reference the GPU decoder (fast.gpu_h264) is
+"""A bit-exact reference decoder for the subset of H.264 that MP4 stores are written in (storage._mp4_store.encode): the reference the GPU decoder (codecs.gpu_h264) is
 checked against, and its tests' oracle against ffmpeg. Pure Python and numpy: slow (~1 s per 384 x 682 frame); for tests and for working out the GPU stages.
 
 The subset, which the builder's encoder settings guarantee (and this decoder checks, raising on anything else):

@@ -12,8 +12,8 @@ from .base import Storage, register_layout
 
 
 if TYPE_CHECKING:
-    from ..cache import CacheOpenResult, LanceCacheMeta
-    from ..schema import Features
+    from ..core.cache import CacheOpenResult, LanceCacheMeta
+    from ..core.schema import Features
 
 
 @register_layout
@@ -27,7 +27,7 @@ class VideoStorage(Storage):
     ``codec="h264"`` (alias ``"mp4"``, the default) keeps one H.264 MP4 per video, re-encoded so that every
     ``keyint``-th frame is a keyframe a clip can start on with no earlier frame decoded, every video coded at one
     size (``canvas``; portrait videos transposed, readers return each video as it was) and decodable on the GPU
-    (``fast.gpu_h264``) as well as by ffmpeg or NVDEC. ``codec="jpeg"`` (alias ``"restart-jpeg"``) keeps every frame
+    (``codecs.gpu_h264``) as well as by ffmpeg or NVDEC. ``codec="jpeg"`` (alias ``"restart-jpeg"``) keeps every frame
     as a JPEG with a restart marker after each MCU, so any part of a frame decodes alone: a sparse spatial and
     temporal region (a tubelet ``PatchMask``) decodes only the frames and blocks it touches.
 
@@ -80,7 +80,7 @@ class VideoStorage(Storage):
 
     @classmethod
     def from_features(cls, features: Features) -> VideoStorage | None:
-        from ..features.video import Video
+        from ..core.features.video import Video
 
         return next(
             (f.settings for f in features.values() if isinstance(f, Video) and f.storage in Video.STORES), None
@@ -88,7 +88,7 @@ class VideoStorage(Storage):
 
     def spec(self, features: Features) -> dict:
         """The ``materialize`` options that mean this layout: ``{video column: VideoPrep options}``."""
-        from ..features.video import Video
+        from ..core.features.video import Video
 
         options = {
             "codec": self.codec,
@@ -105,8 +105,8 @@ class VideoStorage(Storage):
         return {name: dict(options) for name in columns}
 
     def apply(self, features: Features) -> Features:
-        from ..features.video import Video
-        from ..schema import Features
+        from ..core.features.video import Video
+        from ..core.schema import Features
 
         return Features(
             (name, Video(storage=self.format, allowed_extensions=f.allowed_extensions, settings=self))
@@ -123,8 +123,8 @@ class VideoStorage(Storage):
 
     @classmethod
     def open(cls, cache_dir, features, metadata, *, backend_kwargs, storage_options=None) -> CacheOpenResult:
-        from ..backends.video_store import VideoStoreBackend
-        from ..cache import CacheOpenResult, _check_format_version, _check_schema_fingerprint
+        from ..core.cache import CacheOpenResult, _check_format_version, _check_schema_fingerprint
+        from .backends.video_store import VideoStoreBackend
 
         backend = VideoStoreBackend(uri=cache_dir, **{"storage_options": storage_options, **backend_kwargs})
         _check_format_version(backend.metadata)
@@ -165,8 +165,8 @@ class VideoStorage(Storage):
         from ..codecs import get
         from ..loading import ClipWindows, PlanLoader, Planner, SamplingIndex, coerce_sampler
         from ..loading.locality import layout_from_records, source_bytes
-        from ..sources import open_source
         from ._video_records import clip_records
+        from .sources import open_source
 
         backend = dataset._backend
         if dataset._cache_dir is None:

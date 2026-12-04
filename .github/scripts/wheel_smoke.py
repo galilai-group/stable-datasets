@@ -16,12 +16,12 @@ from PIL import Image
 
 
 pkg = importlib.util.find_spec("stable_datasets").submodule_search_locations[0]  # without importing the package
-spec = importlib.util.spec_from_file_location("_native", os.path.join(pkg, "_native.py"))
+spec = importlib.util.spec_from_file_location("_native", os.path.join(pkg, "core", "_native.py"))
 native = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(native)
 
-for package, name in (("sources", "pread_many"), ("codecs", "jpeg_restart")):
-    pkg_dir = os.path.join(pkg, package)
+for package, name in (("storage/sources", "pread_many"), ("codecs", "jpeg_restart")):
+    pkg_dir = os.path.join(pkg, *package.split("/"))
     src = os.path.join(pkg_dir, "csrc", f"{name}.c")
     lib = native.prebuilt(name, src, prebuilt_dir=pkg_dir)
     assert lib is not None, f"the wheel's _{name}.so is missing, or was built from other source"

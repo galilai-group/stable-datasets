@@ -5,9 +5,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from torch.utils.data import DataLoader
 
-from stable_datasets.dataset import StableDataset
-from stable_datasets.iterable import StableIterableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Value, Video
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value, Video
+from stable_datasets.loading.iterable import StableIterableDataset
 from stable_datasets.tests._caches import cached_dataset
 
 
@@ -274,7 +274,7 @@ class TestShardDefaults:
         assert blocks == [list(range(i, i + 10)) for i in range(0, 40, 10)]
 
     def test_lance_fragments_with_workers_yield_each_row_once(self, tmp_path):
-        from stable_datasets.cache import open_cache
+        from stable_datasets.core.cache import open_cache
         from stable_datasets.storage.rows import write_lance_cache
 
         features = Features({"x": Value("int32")})

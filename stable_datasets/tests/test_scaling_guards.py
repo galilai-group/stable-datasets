@@ -23,9 +23,9 @@ import numpy as np
 import pytest
 
 from stable_datasets.loading import Records, ShmEstimate, ShmHeadroomWarning, estimate_shm, scaling
-from stable_datasets.sources import LocalSource
-from stable_datasets.sources.local import default_max_open_files
 from stable_datasets.storage.record_index import RecordIndex
+from stable_datasets.storage.sources import LocalSource
+from stable_datasets.storage.sources.local import default_max_open_files
 from stable_datasets.tests.scenarios import _support as S
 
 

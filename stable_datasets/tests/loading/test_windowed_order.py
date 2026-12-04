@@ -18,7 +18,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from stable_datasets import PerformanceWarning
-from stable_datasets.fallbacks import active_fallbacks, reset_fallbacks
+from stable_datasets.core.fallbacks import active_fallbacks, reset_fallbacks
 from stable_datasets.loading import (
     EpochSampler,
     ShardLayout,
@@ -28,8 +28,8 @@ from stable_datasets.loading import (
     resolve_shuffle,
     windowed_epoch_order,
 )
-from stable_datasets.sources import CachedSource, LocalSource
-from stable_datasets.tests.sources import _cache_workers as w
+from stable_datasets.storage.sources import CachedSource, LocalSource
+from stable_datasets.tests.storage.sources import _cache_workers as w
 
 
 # ---- the order ----------------------------------------------------------------------------------------------------

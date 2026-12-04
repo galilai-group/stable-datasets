@@ -145,7 +145,7 @@ class StagedBatch:
         half, the worker ran it: ``canvas`` holds its result (offsets as tensors), ``plan`` is ``Plan.slim()`` and
         ``piece_start`` is empty, so the main process unpickles a few KB instead of every unit's arrays. ``views`` is the
         Site-2 half of the same idea: every view's launch arrays packed into one buffer
-        (:func:`stable_datasets.fast.views.prepare_view_launches`), so the main process makes one host-to-device copy
+        (:func:`stable_datasets.transforms.kernels.views.prepare_view_launches`), so the main process makes one host-to-device copy
         and no per-view parameter extraction.
       * ``"hybrid"``: codec-planned and decoded on the CPU; ``src["canvas"]`` is the padded pixel canvas after the CPU
         prefix, ``params`` its geometry and the drawn Site-2 parameters. The CUDA stage runs the fused Site-2 view.

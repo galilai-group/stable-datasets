@@ -22,10 +22,10 @@ torch = pytest.importorskip("torch")
 
 import stable_datasets
 from stable_datasets import DatasetMixer, stream_shards
+from stable_datasets.core.schema import Features, Image, Value
 from stable_datasets.loading import PlanLoader
 from stable_datasets.loading.mixing import MixedLoader
-from stable_datasets.schema import Features, Image, Value
-from stable_datasets.sources import CachedSource
+from stable_datasets.storage.sources import CachedSource
 from stable_datasets.tests import _shards as shards
 from stable_datasets.tests.loading import _mixer_support as support
 from stable_datasets.tests.loading._mixer_support import view_tf

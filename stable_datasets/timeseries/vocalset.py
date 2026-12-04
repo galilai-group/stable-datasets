@@ -1,7 +1,7 @@
 import zipfile
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 from ._audio_utils import wav_bytes_to_series
 

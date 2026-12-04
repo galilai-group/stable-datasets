@@ -24,12 +24,12 @@ import stable_datasets.codecs.volume_gather as volume_gather
 import stable_datasets.loading.engine as engine
 import stable_datasets.transforms as T
 from stable_datasets import PerformanceWarning
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import VolumeChunks, VolumeData, load_volume
 from stable_datasets.codecs.volume import decode_region, encode_volume, foreground_points
-from stable_datasets.dataset import StableDataset
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import DatasetInfo, Features, Value, Volume
 from stable_datasets.loading import Foreground
-from stable_datasets.schema import DatasetInfo, Features, Value, Volume
 from stable_datasets.storage import RowStorage, VolumeStorage, layout_class, storage_of
 
 
@@ -391,7 +391,7 @@ def test_a_crop_larger_than_the_volume_is_zero_padded_like_the_reference(ds, tf)
 
 
 def test_the_fused_crop_kernel_pads_when_the_source_is_smaller_or_empty():
-    from stable_datasets.fast.volume import _crop_kernel
+    from stable_datasets.transforms.kernels.volume import _crop_kernel
 
     x = torch.arange(2 * 4 * 4 * 4, dtype=torch.float32).reshape(2, 1, 4, 4, 4) + 1
     r = torch.arange(6)[None].expand(2, 6)
@@ -624,8 +624,8 @@ def test_kits23_reads_a_case_folder_and_explains_the_manual_download(tmp_path):
 def test_pyarrow_stays_behind_its_boundary():
     files = [
         "stable_datasets/codecs/volume.py",
-        "stable_datasets/features/volume.py",
-        "stable_datasets/fast/volume.py",
+        "stable_datasets/core/features/volume.py",
+        "stable_datasets/transforms/kernels/volume.py",
         "stable_datasets/storage/volume.py",
         "stable_datasets/loading/sampling.py",
         "stable_datasets/images/kits23.py",

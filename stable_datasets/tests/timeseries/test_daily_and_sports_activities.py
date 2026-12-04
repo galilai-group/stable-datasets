@@ -7,7 +7,7 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from stable_datasets.schema import ClassLabel, Sequence
+from stable_datasets.core.schema import ClassLabel, Sequence
 from stable_datasets.timeseries.daily_and_sports_activities import DailyAndSportsActivities
 
 
@@ -105,7 +105,7 @@ def test_cache_reload_and_formats(tmp_path, monkeypatch):
         calls.append(specs)
         return [path]
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", download)
     data = DailyAndSportsActivities(processed_cache_dir=tmp_path / "cache", download_dir=tmp_path / "raw")
     assert set(data) == {"train", "test"}
     assert len(calls) == 1 and len(calls[0]) == 1

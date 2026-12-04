@@ -92,7 +92,7 @@ def test_uci_har_splits_values_and_cache(tmp_path, monkeypatch):
         assert specs[0].checksum.startswith("sha256:")
         return [archive]
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", download)
     cache = tmp_path / "cache"
     data = UCIHAR(processed_cache_dir=cache, download_dir=tmp_path)
     assert set(data) == {"train", "test"}
@@ -112,7 +112,7 @@ def test_uci_har_splits_values_and_cache(tmp_path, monkeypatch):
     def no_download(*args, **kwargs):
         pytest.fail("A complete processed cache must not download again")
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", no_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
     cached = UCIHAR(split="train", processed_cache_dir=cache, download_dir=tmp_path)
     np.testing.assert_array_equal(cached[1]["series"], data["train"][1]["series"])
     with pytest.raises(ValueError, match="Split 'validation' not found"):

@@ -1,8 +1,8 @@
 """Small Lance caches for the tests."""
 
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import DatasetInfo
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import DatasetInfo
 from stable_datasets.storage.rows import write_lance_cache
 
 

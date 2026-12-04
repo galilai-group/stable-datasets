@@ -45,9 +45,9 @@ def make_sources(d: Path, n: int, seconds: int = 5, size: str = "480x360", fps: 
 
 
 def open_dataset(paths: list[Path], cache: Path, fps: float, short_edge: int):
-    from stable_datasets.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
-    from stable_datasets.splits import SplitGenerator
-    from stable_datasets.utils import BaseDatasetBuilder
+    from stable_datasets.core.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
+    from stable_datasets.core.splits import SplitGenerator
+    from stable_datasets.core.utils import BaseDatasetBuilder
 
     class SynthVideo(BaseDatasetBuilder):
         VERSION = Version("0.1.0")

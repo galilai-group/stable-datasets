@@ -17,10 +17,10 @@ torch = pytest.importorskip("torch")
 import stable_datasets.transforms as T
 from stable_datasets import PerformanceWarning
 from stable_datasets.codecs import RestartJpeg
-from stable_datasets.fallbacks import active_fallbacks
+from stable_datasets.core.fallbacks import active_fallbacks
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner, ShardLayout
 from stable_datasets.loading.locality import layout_from_records
-from stable_datasets.sources import CachedSource, CacheStats, LocalSource
+from stable_datasets.storage.sources import CachedSource, CacheStats, LocalSource
 from stable_datasets.tests.loading.test_cuda_stages import _image_ds, _jpeg_planner
 
 
@@ -126,7 +126,7 @@ def test_an_object_store_upstream_is_asked_once_per_block_over_two_epochs(store,
     pytest.importorskip("obstore")
     from obstore.store import LocalStore
 
-    from stable_datasets.sources import ObjectSource
+    from stable_datasets.storage.sources import ObjectSource
 
     records, local = store
     bucket = tmp_path / "bucket"
@@ -153,7 +153,7 @@ def test_explain_analyze_reports_the_cache_and_the_upstream(store, cached, tmp_p
     pytest.importorskip("obstore")
     from obstore.store import LocalStore
 
-    from stable_datasets.sources import ObjectSource
+    from stable_datasets.storage.sources import ObjectSource
 
     records, _ = store
     bucket = tmp_path / "bucket"
@@ -387,7 +387,7 @@ def test_shuffle_true_over_a_small_cache_warns_once_through_the_loader_and_shows
     assert len(messages) == 1 and "cache holds" in messages[0] and 'shuffle="windowed"' in messages[0]
     assert warned(lambda: build(True)) == [], "once per process"
     assert "shuffle:uniform-exceeds-cache" in active_fallbacks()
-    from stable_datasets.fallbacks import reset_fallbacks
+    from stable_datasets.core.fallbacks import reset_fallbacks
 
     reset_fallbacks()
     assert warned(lambda: build("uniform")) == []

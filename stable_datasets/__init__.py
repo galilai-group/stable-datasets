@@ -1,15 +1,11 @@
 __version__ = "0.0.0a1"
 
-from . import features, images, timeseries, video
-from .auto import infer_storage
+from . import images, timeseries, video
 from .codecs import AudioPrep, ImagePrep, SeriesPrep, TextPrep, VideoPrep
-from .dataset import StableDataset, StableDatasetDict
-from .fallbacks import PerformanceWarning
-from .load import load_dataset
-from .materialize import MaterializeWarning
-from .schema import (
+from .core import (
     Array3D,
     Audio,
+    BaseDatasetBuilder,
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -18,8 +14,12 @@ from .schema import (
     Features,
     Image,
     Mask,
+    MaterializeWarning,
+    PerformanceWarning,
     Sequence,
     Series,
+    StableDataset,
+    StableDatasetDict,
     Text,
     Tokens,
     Value,
@@ -30,16 +30,18 @@ from .schema import (
     VideoDecodeFnBatched,
     VideoRef,
     VideoStorage,
+    features,
+    infer_storage,
+    load_dataset,
 )
 from .storage import ResizedImageStorage
-from .utils import BaseDatasetBuilder
 
 
 def __getattr__(name):
     # Lazy exports: each pulls in the planner or loader machinery, so import it on first use and keep
     # ``import stable_datasets`` light.
     if name == "auto_tune":
-        from .tuning import auto_tune
+        from .loading.tuning import auto_tune
 
         return auto_tune
     if name == "stream_shards":

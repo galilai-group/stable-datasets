@@ -1,6 +1,6 @@
 """The parse stage of the MP4 stores' H.264 decoder, compiled (numba): a frame's slices -> per-macroblock arrays
 (types, quantizers, intra modes, motion vectors per 4x4 block, coefficient levels) in the layout the reconstruction
-stage takes (fast.gpu_h264 on the GPU; codecs.h264.reconstruct_arrays on the CPU, for checking). Same
+stage takes (codecs.gpu_h264 on the GPU; codecs.h264.reconstruct_arrays on the CPU, for checking). Same
 results as codecs.h264's SliceParser (the reference), ~100x faster.
 
 Arrays of one frame (H x W macroblocks)::

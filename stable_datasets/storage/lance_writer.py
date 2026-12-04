@@ -19,9 +19,9 @@ from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from .. import _uri
-from ..cache import _METADATA_FILE, DEFAULT_MAX_ROWS_PER_FILE, open_cache
-from ..schema import DatasetInfo, Features
+from ..core import _uri
+from ..core.cache import _METADATA_FILE, DEFAULT_MAX_ROWS_PER_FILE, open_cache
+from ..core.schema import DatasetInfo, Features
 from .rows import write_lance_cache
 
 
@@ -36,7 +36,7 @@ def infer_features(sample: Mapping[str, Any]) -> Features:
     """Features for one stored sample: ``bool`` / ``int`` / ``float`` / ``str`` scalars, and ``bytes`` that start like an
     image (JPEG, PNG, GIF, WebP, BMP, TIFF) as ``Image``, other bytes as ``Value("binary")``. Anything else needs
     ``features=``."""
-    from ..features import Image, Value
+    from ..core.features import Image, Value
 
     out = Features()
     for name, value in sample.items():
@@ -95,7 +95,7 @@ def write_lance(
     missing from a sample raises ``KeyError``. Writing is one Lance commit followed by ``_metadata.json``, so a store
     without that file is an interrupted write.
     """
-    from ..dataset import StableDataset
+    from ..core.dataset import StableDataset
 
     path = os.fspath(path)
     if not overwrite and _uri.exists(_uri.join(path, _METADATA_FILE), storage_options):

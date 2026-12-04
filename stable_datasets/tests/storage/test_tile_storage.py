@@ -23,11 +23,11 @@ pytest.importorskip("imagecodecs")
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import ImagePrep, jpeg_restart
-from stable_datasets.dataset import StableDataset
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Mask
 from stable_datasets.loading import PlanLoader, SamplingIndex, Tissue, coerce_sampler
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Mask
 from stable_datasets.storage import TileStorage, layout_class
 from stable_datasets.storage._slides import ArraySlide, OpenSlideSlide, TiffSlide, open_slide, otsu, saturation
 

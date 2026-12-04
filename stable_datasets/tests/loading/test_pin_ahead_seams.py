@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 import torch
 
-from stable_datasets.fast.gpu_jpeg import CanvasGroup, CanvasPlan
-from stable_datasets.fast.video_decode import H264Batch, JpegClipBatch
+from stable_datasets.codecs.gpu_jpeg import CanvasGroup, CanvasPlan
+from stable_datasets.codecs.video_decode import H264Batch, JpegClipBatch
 from stable_datasets.loading.stages import PackedStaged, StagedBatch, empty_bytes, map_tensors, pack_staged, pin_ahead
 
 

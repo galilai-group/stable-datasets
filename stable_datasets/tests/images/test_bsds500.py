@@ -3,8 +3,8 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
+from stable_datasets.core.schema import Mask
 from stable_datasets.images import BSDS500
-from stable_datasets.schema import Mask
 
 
 def test_bsds500_mask_roundtrip():
@@ -59,7 +59,7 @@ def test_bsds500_dataset():
     assert set(np.unique(bdry)) <= {0, 1}, f"Boundaries should be 0/1, got {np.unique(bdry)}."
 
     # Test 5: A second load comes from the cache and does not download again
-    with patch("stable_datasets.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
+    with patch("stable_datasets.core.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
         cached = BSDS500(split="train")
     assert len(cached) == expected_sizes["train"]
 
