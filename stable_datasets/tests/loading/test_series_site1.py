@@ -7,6 +7,8 @@ CPU and on the CUDA stream (``fake_cuda``), and across a preemption resume.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -213,3 +215,86 @@ def test_the_cuda_stage_receives_the_window_and_matches_the_reference(tmp_path, 
     assert len(got) == len(want)
     for a, b in zip(got, want):
         _same(a, b, atol=2e-5)
+
+
+def _unified(norm=False, **kw):
+    return T.Compose(
+        T.RandomCrop1D(WINDOW),
+        T.NanFill(0.0),
+        *([T.InstanceNorm1D()] if norm else []),
+        T.GaussianNoise(0.05, p=0.5),
+        T.RandomScale((0.8, 1.2), p=0.5, per_channel=True),
+        T.PatchMask(patch_size=(16,), keep_ratio=0.25, mask_target="keep_idx", **kw),
+        warn_fusion_breaks=False,
+    )
+
+
+@pytest.mark.parametrize("norm", [False, True], ids=["sparse", "dense-norm"])
+def test_unified_patch_mask_equals_patch_mask_1d_bit_for_bit(tmp_path, norm):
+    ds = _eeg_ds(tmp_path)
+    alias = list(_loader(ds, _masked(norm=norm)))
+    unified = _loader(ds, _unified(norm=norm))
+    assert unified._dataset_spec.series is not None and unified._dataset_spec.series.stage is not None
+    got = list(unified)
+    assert len(got) == len(alias)
+    for a, b in zip(got, alias):
+        assert a.keys() == b.keys()
+        for k in a:
+            assert (
+                torch.equal(a[k], b[k])
+                if not a[k].is_floating_point()
+                else torch.equal(torch.nan_to_num(a[k]), torch.nan_to_num(b[k]))
+            ), k
+    _assert_close(got, list(_loader(ds, _unified(norm=norm), reference=True)))
+
+
+def test_unified_patch_mask_is_fused_and_reads_only_the_kept_patches(tmp_path):
+    ds = _eeg_ds(tmp_path)
+    report = _loader(ds, _unified(), columns=["series"]).explain(analyze=True, batches=3)
+    tr = report.transform_report
+    assert "view_1d_fused" in {o.role for br in tr.branches for o in br.ops}
+    assert tr.sparse_patches
+    assert report.analyze.byte_ratio == pytest.approx(0.25 * WINDOW / STEPS)
+    alias = _loader(ds, _masked(norm=False), columns=["series"]).explain(analyze=True, batches=3)
+    assert report.analyze.byte_ratio == alias.analyze.byte_ratio
+    assert [o.role for o in tr.branches[0].ops] == [o.role for o in alias.transform_report.branches[0].ops]
+    assert tr.branches[0].decode_site == alias.transform_report.branches[0].decode_site
+
+
+def test_unified_patch_mask_hits_the_fused_ts1d_kernel():
+    from stable_datasets.fast import timeseries as fts
+    from stable_datasets.transforms.signatures import match_ops_signature
+
+    for pm in (T.PatchMask(patch_size=(16,), keep_ratio=0.25), T.PatchMask1D(16, keep_ratio=0.25)):
+        assert match_ops_signature([T.NanFill(0.0), pm]) == ("ts1d", ("ts1d.window_norm_aug",))
+        assert fts._fold_stage(pm) == 3
+    assert fts._fold_stage(T.PatchMask(patch_size=(4, 4), keep_ratio=0.25)) is None
+
+
+def test_a_read_only_dataset_directory_falls_back_to_lance_rows_with_a_warning(tmp_path):
+    import os
+    import warnings
+
+    from stable_datasets.fallbacks import PerformanceWarning
+
+    ds = _eeg_ds(tmp_path)
+    cache = ds._cache_dir
+    modes = {}
+    for root, dirs, _ in os.walk(cache):
+        for d in [root, *(os.path.join(root, x) for x in dirs)]:
+            modes[d] = os.stat(d).st_mode
+    try:
+        for d in modes:
+            os.chmod(d, 0o555)
+        if os.access(cache, os.W_OK):
+            pytest.skip("the directory stays writable for this user (root)")
+        with pytest.warns(PerformanceWarning, match="read through Lance rows"):
+            loader = _loader(ds, _masked())
+        assert loader._dataset_spec.series is None
+        assert not list(Path(cache).glob("_series.*"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _assert_close(list(loader), list(_loader(ds, _masked(), reference=True)))
+    finally:
+        for d, m in modes.items():
+            os.chmod(d, m)

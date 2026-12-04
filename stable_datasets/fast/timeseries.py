@@ -18,14 +18,13 @@ import numpy as np
 
 from ..transforms._paths import get_path, set_path
 from ..transforms.audio import TimeMask
-from ..transforms.ops import Normalize, Op, PercentileScaler, ZScoreScaler, _reshape_channel_stat
+from ..transforms.ops import Normalize, Op, PatchMask, PercentileScaler, ZScoreScaler, _reshape_channel_stat
 from ..transforms.timeseries import (
     ChannelMask,
     GaussianNoise,
     InstanceNorm1D,
     NanFill,
     Pad1D,
-    PatchMask1D,
     RandomCrop1D,
     RandomScale,
     _apply_band_mask,
@@ -266,7 +265,7 @@ _BLOCK_BYTES = 1 << 20
 
 def _fold_stage(op: Op) -> int | None:
     """Where ``op`` may sit in a fused run: ``NanFill`` (constant), ``InstanceNorm1D``, any number of ``GaussianNoise`` /
-    ``RandomScale``, ``PatchMask1D``; ``None`` for an op that ends the run."""
+    ``RandomScale``, a 1D ``PatchMask``; ``None`` for an op that ends the run."""
     if isinstance(op, NanFill):
         return 0 if op.strategy == "constant" and op.time_axis == 0 else None
     if isinstance(op, InstanceNorm1D):
@@ -276,9 +275,14 @@ def _fold_stage(op: Op) -> int | None:
     if isinstance(op, RandomScale):
         ok = op.time_axis == 0 and (not op.per_channel or op.channel_axis in (None, -1, 1))
         return 2 if ok else None
-    if isinstance(op, PatchMask1D):
+    if _is_series_patch_mask(op):
         return 3 if op.time_axis == 0 else None
     return None
+
+
+def _is_series_patch_mask(op: Op) -> bool:
+    """A 1D :class:`PatchMask` (``PatchMask1D`` or ``PatchMask(..., dims=1)``) over a ``(T, C)`` window."""
+    return isinstance(op, PatchMask) and op.ndim == 1 and not op.is_tubelet
 
 
 def _fusable_run(items: list[tuple[Op, Any]], start: int, key: str, x) -> int:
@@ -301,7 +305,7 @@ def _fold_run(x, run: list[tuple[Op, Any]]):
 
     ``NanFill`` and ``InstanceNorm1D`` see the data; the ``RandomScale`` factors and ``InstanceNorm1D`` gain / bias fold
     into one per-sample, per-channel multiplier and offset, ``GaussianNoise`` terms are added scaled by the factors
-    that follow them, and ``PatchMask1D`` gathers its kept patches first so only those elements are normalised, scaled
+    that follow them, and a 1D ``PatchMask`` gathers its kept patches first so only those elements are normalised, scaled
     and given noise (the noise is stateless, so each kept element gets the value it would have in the whole window).
     On CPU the batch is processed in blocks of about a megabyte so every pass stays in cache; on CUDA it is one block.
     """
@@ -312,7 +316,7 @@ def _fold_run(x, run: list[tuple[Op, Any]]):
     dev = x.device
     nan_fill = next((op for op, _ in run if isinstance(op, NanFill)), None)
     inorm = next((op for op, _ in run if isinstance(op, InstanceNorm1D)), None)
-    pm, pm_p = next(((op, p) for op, p in run if isinstance(op, PatchMask1D)), (None, None))
+    pm, pm_p = next(((op, p) for op, p in run if _is_series_patch_mask(op)), (None, None))
     steps: list[tuple[str, Any]] = []
     for op, p in run:
         if isinstance(op, GaussianNoise) and np.any(p["std"] != 0.0):
@@ -336,7 +340,7 @@ def _fold_run(x, run: list[tuple[Op, Any]]):
         gain = _channel_param(inorm.weight, c, x)
         bias = _channel_param(inorm.bias, c, x)
     if pm is not None:
-        ps = pm.patch_size
+        ps = pm._patch_shape()[0]
         if t % ps:
             raise ValueError(f"Window length {t} not divisible by patch_size {ps}")
         patch_idx = torch.as_tensor(pm_p["patch_idx"], dtype=torch.long, device=dev)
@@ -412,7 +416,7 @@ def _fold_block(xb, nan_fill, inorm, gain, bias, steps, patches, ov) -> None:
             value.copy_(cur)
     else:
         pm, idx = patches
-        ps = pm.patch_size
+        ps = pm._patch_shape()[0]
         time_idx = (idx.unsqueeze(2) * ps + torch.arange(ps, device=idx.device)).reshape(k, -1)
         value = cur.gather(1, time_idx.unsqueeze(2).expand(k, time_idx.shape[1], c))
         if mul is not None:
@@ -460,7 +464,7 @@ def window_norm_aug(
     Handles aligned per-step label/mask slicing when ``RandomCrop1D`` or ``Pad1D`` shares keys such as
     ``source=["series", "label"]``, preserves integer label dtypes, and matches reference ``Compose.apply``
     within ``atol=1e-5`` for identical drawn ``params``. A run of ``NanFill`` (constant), ``InstanceNorm1D``,
-    ``GaussianNoise`` / ``RandomScale`` and a final ``PatchMask1D`` over ``(B, T, C)`` windows is fused
+    ``GaussianNoise`` / ``RandomScale`` and a final 1D ``PatchMask`` over ``(B, T, C)`` windows is fused
     (:func:`_fold_run`); other ops run one by one.
     """
     items = list(zip(ops, [params] if is_single_op else params))

@@ -1,5 +1,9 @@
 # Unreleased
 
+- Unified `PatchMask(dims=1)` is fused exactly like `PatchMask1D` (`stable_datasets/fast/timeseries.py`,
+  `stable_datasets/transforms/explain.py`, `stable_datasets/tests/loading/test_series_site1.py`): the `ts1d` kernel
+  (`_fold_stage` / `_fold_run`), `explain()` (`view_1d_fused`) and the Site-1 sparse byte-range `SeriesPack` read
+
 - Fused 3D volume decode: `VolumeStorage` batches are built by one native pass per sample and the GPU path has no host
   round trips (`stable_datasets/codecs/csrc/volume_gather.c`, `stable_datasets/fast/volume_triton.py`,
   `profiling/vol3d_bench.py`, `stable_datasets/tests/storage/test_volume_fused.py`,
