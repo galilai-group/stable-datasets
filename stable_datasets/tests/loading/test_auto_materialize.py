@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import inspect
 import io
 import json
 import shutil
@@ -406,6 +407,37 @@ def test_volume_inference_aligns_chunks_to_the_crop(kw, transforms, kwargs, expe
         _volume_inference(kw, transforms, kwargs, expected)
     finally:
         Volumes.chunk = 16
+
+
+@pytest.mark.parametrize(
+    ("make", "expected"),
+    [
+        (lambda: T.Compose(T.PatchMask(patch_size=(12, 12, 12), keep_ratio=0.5)), (12, 12, 12)),
+        (lambda: T.Compose(T.PatchMask3D(patch_size=(16, 24, 32), keep_ratio=0.5)), (16, 24, 32)),
+        (lambda: T.Compose(T.PatchMask(patch_size=4, dims=3, keep_ratio=0.5)), (8, 8, 8)),
+        (lambda: T.Compose(T.PatchMask(patch_size=(16, 12, 64), dims=3, keep_ratio=0.5)), (16, 12, 64)),
+        (
+            lambda: T.Compose(T.RandomCrop((96, 96, 96), source=["image", "mask"]), T.PatchMask3D((16, 24, 8))),
+            (32, 24, 32),
+        ),
+    ],
+    ids=["mask-only", "mask-3d-alias", "tiny-patch-lifted", "large-patch", "crop-then-mask"],
+)
+def test_volume_chunks_align_to_the_patch_mask_cubelets(kw, make, expected):
+    ds = Volumes(split="train", **kw)
+    storage = infer_storage(LoaderPlan(ds, 2, {"transforms": make()}))
+    assert storage == VolumeStorage(chunk=expected)
+    assert Volumes.calls == [], "inference reads the declared features: nothing was built"
+
+
+def test_a_video_patch_mask_with_tubelets_infers_restart_jpeg(kw):
+    mask = T.PatchMask(patch_size=16, tubelet_size=2, keep_ratio=0.5)
+    storage = infer_storage(video_plan(kw, T.Compose(T.Resize(112), mask), frames=8))
+    assert storage == VideoStorage(codec="jpeg", short_edge=112)
+    from stable_datasets.storage import _mp4_store
+
+    assert "gpu" not in inspect.signature(_mp4_store.encode).parameters
+    assert not hasattr(infer_storage(video_plan(kw, T.Compose(T.Resize(112), mask), frames=8)), "gpu")
 
 
 def _volume_inference(kw, transforms, kwargs, expected):

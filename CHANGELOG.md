@@ -1,5 +1,8 @@
 # Unreleased
 
+- `infer_storage` aligns the chunks of a `VolumeStorage` to the cubelets of a 3D `PatchMask` (with or without a crop)
+  (`stable_datasets/auto.py`, `stable_datasets/tests/loading/test_auto_materialize.py`)
+
 - Unified `PatchMask(dims=1)` is fused exactly like `PatchMask1D` (`stable_datasets/fast/timeseries.py`,
   `stable_datasets/transforms/explain.py`, `stable_datasets/tests/loading/test_series_site1.py`): the `ts1d` kernel
   (`_fold_stage` / `_fold_run`), `explain()` (`view_1d_fused`) and the Site-1 sparse byte-range `SeriesPack` read

@@ -13,7 +13,8 @@ asked for. The layout comes from :func:`infer_storage`, which reads the loader's
 - video: ``VideoStorage(codec, short_edge)``, ``"jpeg"`` when a ``PatchMask`` or a clip ``stride > 1`` needs frames
   decoded alone, else ``"h264"``, ``short_edge`` from a leading ``Resize``; a no-op when the store's codec can serve the
   pipeline and its short edge is not below the one needed.
-- volume: ``VolumeStorage(chunk)``, a chunk about half of a 3D crop; a no-op when every volume already has it.
+- volume: ``VolumeStorage(chunk)``, a chunk about half of a 3D crop and, under a 3D ``PatchMask``, aligned to its
+  cubelets; a no-op when every volume already has it.
 - anything else (audio, series, text): none, no layout makes them faster.
 
 ``overrides`` change only the fields they name on the inferred layout; ``storage=`` replaces it. A dataset that was never
@@ -316,17 +317,38 @@ def _video(plan: LoaderPlan) -> Recommendation:
 def _volume(plan: LoaderPlan) -> Recommendation:
     from .loading import Foreground
     from .storage.volume import VolumeStorage, _crop_size
+    from .transforms import PatchMask
 
     sampler = plan.kwargs.get("sampler")
     crop = _crop_size(plan.transforms)
     if crop is None and isinstance(sampler, Foreground) and sampler.size is not None:
         crop = tuple(int(s) for s in sampler.size)
-    if crop is None:
+    mask = next((n for n in _nodes(plan.transforms) if isinstance(n, PatchMask) and n.ndim == 3), None)
+    patch = None if mask is None else tuple(int(p) for p in mask._patch_shape())
+    if crop is None and patch is None:
         return Recommendation(None, "no 3D crop: whole volumes are read, whatever their chunks")
-    chunk = tuple(max(8, 1 << (max(int(c) // 2, 1).bit_length() - 1)) for c in crop)
-    layout = VolumeStorage(chunk=chunk)
-    why = f"volumes in {chunk} chunks (a {tuple(crop)} crop then reads at most a few of them)"
-    return Recommendation(layout, why)
+    if crop is not None:
+        chunk = tuple(max(8, 1 << (max(int(c) // 2, 1).bit_length() - 1)) for c in crop)
+        why = f"volumes in {chunk} chunks (a {tuple(crop)} crop then reads at most a few of them)"
+    else:
+        chunk = tuple(min(max(p, -(-8 // p) * p), 64) for p in patch)
+        why = f"volumes in {{chunk}} chunks (a PatchMask of {patch} cubelets then reads only the chunks it keeps)"
+    if patch is not None:
+        chunk = tuple(_align_chunk(c, p) for c, p in zip(chunk, patch))
+        if crop is not None:
+            why += f", aligned to the {patch} cubelets of the PatchMask"
+    return Recommendation(VolumeStorage(chunk=chunk), why.replace("{chunk}", str(chunk)))
+
+
+def _align_chunk(chunk: int, patch: int) -> int:
+    """``chunk`` moved to a size whose chunk grid and the patch grid share every boundary (one divides the other), so a
+    kept patch touches whole chunks only; a patch with no divisor of at least 8 is given a chunk of its own size."""
+    if chunk % patch == 0 or patch % chunk == 0:
+        return chunk
+    if chunk > patch:
+        return chunk // patch * patch
+    fit = next((d for d in range(chunk, 0, -1) if patch % d == 0), 1)
+    return fit if fit >= 8 else patch
 
 
 def _columns(features, kind: str) -> list[str]:
