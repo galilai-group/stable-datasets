@@ -255,6 +255,7 @@ class CachedSource:
         self._pending_bytes = 0
         self._live_fd: int | None = None
         self._ident_cache: dict[int, str] = {}
+        self._origin_cache: dict[int, tuple[int | None, str]] = {}
 
     def _forget_runtime(self) -> None:
         """In a forked child: the parent's threads, pending work and counters do not exist here."""
@@ -267,7 +268,7 @@ class CachedSource:
         """Create the cache directory, or accept an existing cache, and refuse anything that could hold user data."""
         root = os.path.realpath(self.cache_dir)
         for f in self.files:
-            if "://" not in f and os.path.exists(f):
+            if self._is_local_path(f) and os.path.exists(f):
                 path = os.path.realpath(f)
                 if path == root or path.startswith(root + os.sep):
                     raise ValueError(
@@ -365,17 +366,52 @@ class CachedSource:
 
     # ---- on-disk layout ----------------------------------------------------------------------------------------
 
+    def _is_local_path(self, f: str) -> bool:
+        """Whether ``f`` names a file on this machine: a path of an upstream with no object store (a key of a store is a
+        name inside that store, whatever a file of the same name in the working directory is)."""
+        return "://" not in f and getattr(self.upstream, "_store_arg", None) is None
+
     def _ident(self, fid: int) -> str:
         ident = self._ident_cache.get(fid)
         if ident is None:
             f = self.files[fid]
-            if "://" not in f and os.path.exists(f):
+            if self._is_local_path(f) and os.path.exists(f):
                 ident = os.path.realpath(f)
             else:
                 store = getattr(self.upstream, "_store_arg", None)  # keys of different stores are different files
                 ident = f if store is None else f"{store}|{f}"
             self._ident_cache[fid] = ident
         return ident
+
+    def _origin(self, fid: int) -> tuple[int | None, str]:
+        """``(size, version)`` of the origin file, read once per process: a local file's ``(size, mtime_ns)``, an object's
+        size and ETag / modification time from one ``HEAD``. The version is part of the cache key, so overwriting a file
+        starts a fresh entry instead of serving the old bytes (or the old size). ``file_sizes`` stand in for the
+        ``HEAD`` of an object store, which then versions by size alone."""
+        got = self._origin_cache.get(fid)
+        if got is not None:
+            return got
+        f = self.files[fid]
+        got = (None, "")
+        if self._is_local_path(f):
+            try:
+                st = os.stat(f)
+                got = (st.st_size, f"{st.st_size}:{st.st_mtime_ns}")
+            except OSError:
+                pass
+        elif self._file_sizes is not None:
+            got = (self._file_sizes[fid], f"{self._file_sizes[fid]}")
+        else:
+            ask = getattr(self.upstream, "file_version", None)
+            if callable(ask):
+                size, version = ask(fid)
+                got = (int(size), version)
+        self._origin_cache[fid] = got
+        return got
+
+    def _dir_key(self, fid: int) -> str:
+        unit = self.block_size if self.mode == "block" else "full"
+        return hashlib.sha1(f"{self._ident(fid)}\0{unit}\0{self._origin(fid)[1]}".encode()).hexdigest()[:20]
 
     def _file_dir(self, fid: int) -> str:
         """The directory of a file's units (made, with its ``meta.json``, on first use). Named by the file's identity and
@@ -384,8 +420,7 @@ class CachedSource:
         if d is not None:
             return d
         unit = self.block_size if self.mode == "block" else "full"
-        key = hashlib.sha1(f"{self._ident(fid)}\0{unit}".encode()).hexdigest()[:20]
-        d = os.path.join(self.cache_dir, key)
+        d = os.path.join(self.cache_dir, self._dir_key(fid))
         meta = os.path.join(d, "meta.json")
         if not os.path.exists(meta):
             size = self.file_size(fid)
@@ -396,10 +431,8 @@ class CachedSource:
         return d
 
     def _size_from_meta(self, fid: int) -> int | None:
-        unit = self.block_size if self.mode == "block" else "full"
-        key = hashlib.sha1(f"{self._ident(fid)}\0{unit}".encode()).hexdigest()[:20]
         try:
-            with open(os.path.join(self.cache_dir, key, "meta.json")) as f:
+            with open(os.path.join(self.cache_dir, self._dir_key(fid), "meta.json")) as f:
                 return int(json.load(f)["size"])
         except (OSError, ValueError, KeyError):
             return None
@@ -412,6 +445,8 @@ class CachedSource:
         if self._file_sizes is not None:
             size = self._file_sizes[fid]
         else:
+            size = self._origin(fid)[0]
+        if size is None:
             size = self._size_from_meta(fid)
         if size is None:
             ask = getattr(self.upstream, "file_size", None)

@@ -144,6 +144,7 @@ class _Runtime:
         self.stores: dict[str, Any] = {}
         self.targets: dict[int, tuple[Any, str, str]] = {}
         self.sizes: dict[int, int] = {}
+        self.versions: dict[int, tuple[int, str]] = {}
         # prefetched requests not yet read: [task, bytes, reads still to come]; a request wanted by several upcoming
         # reads (a sample drawn again in a later batch) is made once and kept until the last of them has read it
         self.cache: dict[tuple[int, int, int], list] = {}
@@ -533,6 +534,20 @@ class ObjectSource:
                 store, key, _ = self._target(rt, fid)
                 rt.sizes[fid] = await store.head(key)
             return rt.sizes[fid]
+
+        return self._run(head)
+
+    def file_version(self, fid: int) -> tuple[int, str]:
+        """``(size, version)`` of ``files[fid]`` (one HEAD request, remembered): the version is a token (ETag and
+        modification time where the store reports them) that differs when the object was overwritten."""
+
+        async def head(rt: _Runtime) -> tuple[int, str]:
+            if fid not in rt.versions:
+                store, key, _ = self._target(rt, fid)
+                ask = getattr(store, "head_info", None)
+                rt.versions[fid] = await ask(key) if ask is not None else (int(await store.head(key)), "")
+                rt.sizes[fid] = rt.versions[fid][0]
+            return rt.versions[fid]
 
         return self._run(head)
 

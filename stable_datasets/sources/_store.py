@@ -100,6 +100,14 @@ class ObStore:
         _runtime_check()
         return int((await self.ob.head_async(self.store, key))["size"])
 
+    async def head_info(self, key: str) -> tuple[int, str]:
+        """``(size, version)`` of an object: a token that changes whenever its bytes may have (ETag, else mtime)."""
+        _runtime_check()
+        meta = await self.ob.head_async(self.store, key)
+        modified = meta.get("last_modified")
+        version = f"{meta['size']}:{meta.get('e_tag') or ''}:{modified.isoformat() if modified else ''}"
+        return int(meta["size"]), version
+
     async def get(self, key: str) -> bytes:
         _runtime_check()
         res = await self.ob.get_async(self.store, key)
@@ -183,6 +191,13 @@ class HttpFallbackStore:
 
         return await asyncio.get_running_loop().run_in_executor(self._pool, run)
 
+    async def head_info(self, key: str) -> tuple[int, str]:
+        def run():
+            info = self.head_sync(key)
+            return int(info["size"]), f"{info['size']}:{info['etag'] or ''}:{info['modified'] or ''}"
+
+        return await asyncio.get_running_loop().run_in_executor(self._pool, run)
+
     async def get(self, key: str) -> bytes:
         def run():
             r = self._session().get(f"{self.root}/{key}", headers=self._headers, timeout=60)
@@ -204,7 +219,11 @@ class HttpFallbackStore:
         if r.status_code == 404:
             raise FileNotFoundError(f"{self.root}/{key}")
         r.raise_for_status()
-        return {"size": int(r.headers["Content-Length"]), "etag": r.headers.get("ETag")}
+        return {
+            "size": int(r.headers["Content-Length"]),
+            "etag": r.headers.get("ETag"),
+            "modified": r.headers.get("Last-Modified"),
+        }
 
     def list_sync(self, prefix: str | None = None) -> list[dict[str, Any]]:
         raise NotImplementedError("listing an http(s):// root needs obstore (and a store that lists): " + INSTALL_HINT)

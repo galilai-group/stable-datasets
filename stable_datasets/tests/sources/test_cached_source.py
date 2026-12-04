@@ -867,3 +867,88 @@ def test_processes_racing_through_a_cache_smaller_than_the_data_stay_intact_and_
     assert all(bad == 0 for _, bad, _ in results), f"corrupt bytes: {results}"
     c = CachedSource(w.LoggedFiles(files, log), cache, cache_limit=limit, block_size=BS, rebuild=False)
     assert c.scan()[1] <= limit and c.usage() == c.scan()[1] and not leftovers(c), (c.scan(), c.usage())
+
+
+# ---- a cache never serves another file's (or an older version's) bytes -------------------------------------------------
+
+
+def _read_all(cache, fid, n):
+    buf, start = cache.read_ranges(np.array([fid]), np.array([0]), np.array([n]))
+    return buf[start[0] : start[0] + n].tobytes()
+
+
+def _rewrite(path, data):
+    before = os.stat(path)
+    with open(path, "wb") as f:
+        f.write(data)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 5_000_000_000))
+
+
+def _object_cached(directory, name, cache, **kw):
+    from obstore.store import LocalStore
+
+    from stable_datasets.sources import ObjectSource
+
+    upstream = ObjectSource([name], LocalStore(str(directory)))
+    return CachedSource(upstream, str(cache), cache_limit=1 << 30, block_size=BS, touch_interval=0, **kw)
+
+
+def test_the_same_key_in_two_stores_and_a_file_in_the_working_directory_are_three_files(tmp_path, monkeypatch):
+    pytest.importorskip("obstore")
+    cwd, a, b = (tmp_path / n for n in ("cwd", "a", "b"))
+    for d, fill in ((cwd, b"c"), (a, b"a"), (b, b"b")):
+        d.mkdir()
+        (d / "x.bin").write_bytes(fill * 1000)
+    monkeypatch.chdir(cwd)
+    shared = tmp_path / "cache"
+    first = _object_cached(a, "x.bin", shared)
+    second = _object_cached(b, "x.bin", shared)
+    assert _read_all(first, 0, 1000) == b"a" * 1000
+    assert _read_all(second, 0, 1000) == b"b" * 1000
+    assert _read_all(first, 0, 1000) == b"a" * 1000
+    first.close()
+    second.close()
+
+
+def test_a_cache_dir_next_to_a_working_directory_file_of_a_store_key_is_not_refused(tmp_path, monkeypatch):
+    pytest.importorskip("obstore")
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "x.bin").write_bytes(b"s" * 100)
+    work = tmp_path / "work"
+    (work / "cache").mkdir(parents=True)
+    (work / "x.bin").write_bytes(b"w")
+    monkeypatch.chdir(work)
+    cached = _object_cached(store, "x.bin", work / "cache")
+    assert _read_all(cached, 0, 100) == b"s" * 100
+    cached.close()
+
+
+@pytest.mark.parametrize("origin", ["local", "object"])
+@pytest.mark.parametrize("grown", [False, True])
+def test_an_overwritten_origin_file_is_not_served_from_the_old_cached_bytes(tmp_path, origin, grown):
+    if origin == "object":
+        pytest.importorskip("obstore")
+    data = tmp_path / "data"
+    data.mkdir()
+    path = data / "f.bin"
+    old = bytes(range(256)) * 40
+    new = (bytes(255 - b for b in old) + (b"more" * 5000 if grown else b""))[: len(old) + (20000 if grown else 0)]
+    path.write_bytes(old)
+    shared = tmp_path / "cache"
+
+    def open_cache():
+        if origin == "object":
+            return _object_cached(data, "f.bin", shared)
+        return CachedSource(
+            LocalSource([str(path)]), str(shared), cache_limit=1 << 30, block_size=BS, touch_interval=0
+        )
+
+    cached = open_cache()
+    assert _read_all(cached, 0, len(old)) == old
+    cached.close()
+    _rewrite(path, new)
+    cached = open_cache()
+    assert cached.file_size(0) == len(new)
+    assert _read_all(cached, 0, len(new)) == new
+    cached.close()
