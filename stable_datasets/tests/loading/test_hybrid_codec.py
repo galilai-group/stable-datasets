@@ -14,7 +14,7 @@ import stable_datasets.transforms as T
 from stable_datasets.fast import registry
 from stable_datasets.loading import PlanLoader
 from stable_datasets.loading._batches import write_control
-from stable_datasets.loading.stages import unpack_staged
+from stable_datasets.loading.stages import pin_ahead, unpack_staged
 from stable_datasets.tests.loading.test_cuda_stages import (  # noqa: F401
     _invert,
     _jpeg_planner_with,
@@ -46,10 +46,12 @@ def _same_batches(got, ref, atol=1e-4):
         assert torch.allclose(a["image"].float(), b["image"].float(), atol=atol)
 
 
-def _staged(loader, n=2):
+def _staged(loader, n=2, *, pinned=False):
+    """The batches the CUDA stage receives: ``pinned`` runs them through ``pin_ahead`` as the loader does, since a CUDA
+    loader's ``DataLoader`` hands them over as the workers made them."""
     dl = loader._build_data_loader()
     write_control(loader._ctrl, 0, 0, n)
-    staged = [unpack_staged(s) for s in dl]
+    staged = list(pin_ahead(iter(dl), "cuda")) if pinned else [unpack_staged(s) for s in dl]
     _stop(dl)
     return staged
 
@@ -231,7 +233,7 @@ def test_cuda_hybrid_cpu_prefix_then_gpu_suffix_matches_cpu(tmp_path):
     planner, source = _jpeg_planner_with(tmp_path, tf)
     loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=2, warn_fusion_breaks=False)
     assert loader.codec_stage == "hybrid"
-    staged = _staged(loader)
+    staged = _staged(loader, pinned=True)
     assert all(s.src["canvas"].is_pinned() and not s.src["canvas"].is_cuda for s in staged)
     ref = list(PlanLoader(planner, source, batch_size=4, seed=55, workers=0, warn_fusion_breaks=False))
     got = list(loader)
