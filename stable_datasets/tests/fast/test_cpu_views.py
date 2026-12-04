@@ -8,7 +8,7 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.fast.views import cpu
+from stable_datasets.fast.views import cpu, cpu_roi
 from stable_datasets.loading import PlanLoader
 from stable_datasets.tests.loading.test_cuda_stages import _jpeg_planner_with
 from stable_datasets.tests.loading.test_site2_host import CHAINS, _canvas_and_params, _run
@@ -63,6 +63,7 @@ def test_cpu_views_match_the_torch_roi_align_path(tmp_path, monkeypatch, chain):
     assert ("sparse_views" in calls) == (chain == "sparse")  # the image pivot needs the whole dense view
 
     monkeypatch.setattr(cpu, "AVAILABLE", False)
+    monkeypatch.setattr(cpu_roi, "available", lambda: False)  # else the reference is cpu_roi, not torchvision
     ref = list(_tensors(_run(canvas, view_plan, params, plan)))
     assert len(fast) == len(ref) and fast
     for a, b in zip(fast, ref):
@@ -89,6 +90,7 @@ def test_cpu_views_decline_inputs_they_do_not_cover():
 def test_unavailable_numba_falls_back_to_the_torch_path(tmp_path, monkeypatch):
     _, plan, canvas, params, _, view_plan = _canvas_and_params(tmp_path, CHAINS["single"](), "1/1")
     monkeypatch.setattr(cpu, "AVAILABLE", False)
+    monkeypatch.setattr(cpu_roi, "available", lambda: False)
     monkeypatch.setattr(cpu, "view_dense", None, raising=False)
     out = list(_tensors(_run(canvas, view_plan, params, plan)))
     assert out and all(torch.isfinite(t).all() for t in out)
