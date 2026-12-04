@@ -1,7 +1,8 @@
 """Raw shard files: the bytes of WebDataset ``.tar`` and Parquet shards on a local disk or in an object store.
 
-    shards = resolve_shards("s3://bucket/train/{000000..000099}.tar")          # braces, globs, prefixes and lists
-    shards = resolve_shards(["a.tar", "b.tar"], store=LocalStore("/data"))     # keys inside an obstore store
+    resolver = ShardResolver(storage_options={...})
+    shards = resolver.resolve("s3://bucket/train/{000000..000099}.tar")        # braces, globs, prefixes and lists
+    shards = ShardResolver(store=LocalStore("/data")).resolve(["a.tar", "b.tar"])   # keys inside an obstore store
     f = shards[0]
     f.size(), f.read_range(0, 1024)          # a HEAD and a Range GET (a seek and a read on a local file)
     ChunkReader(f, offset=4096)              # sequential reader over ranged GETs, one chunk ahead
@@ -9,8 +10,8 @@
 
 A shard is never downloaded whole: a tar is read front to back in ``chunk_size`` ranges (and a plain tar can start at a
 byte offset, which is how a stream resumes mid-shard), a Parquet shard is read by the byte ranges of the footer and of
-the column chunks a row group needs. ``ShardSpec`` carries the size, ETag and SHA-256 a shard must have; ``verify``
-checks them.
+the column chunks a row group needs. ``ShardSpec`` carries the size, ETag and SHA-256 a shard must have;
+``ShardFile.verify`` checks them (and ``check_digest`` does, as the readers stream).
 """
 
 from __future__ import annotations

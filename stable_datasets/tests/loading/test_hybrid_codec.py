@@ -1,4 +1,4 @@
-"""Hybrid codec mode: CPU workers decode and run the CPU prefix; the CUDA stream runs the fused Site-2 suffix.
+"""Hybrid codec mode: CPU workers decode and run the CPU prefix; the CUDA stream runs the fused view-stage suffix.
 
 ``fake_cuda`` (see ``test_cuda_stages``) runs the CUDA entries on CPU tensors so the staging, packing and finish logic
 is checked everywhere; the tests at the bottom need a real GPU.

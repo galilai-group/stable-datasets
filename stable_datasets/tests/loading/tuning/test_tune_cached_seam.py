@@ -1,4 +1,4 @@
-"""M4.3 + M4.4 seam: what ``auto_tune`` recommends is what a ``CachedSource`` read through an ``EpochSampler`` needs.
+"""``auto_tune`` + ``CachedSource`` seam: what ``auto_tune`` recommends is what a ``CachedSource`` read through an ``EpochSampler`` needs.
 
 The tuner's minimum cache is sized without reading a byte; here it sizes a real ``CachedSource`` over a real restart-JPEG
 pack, and a windowed epoch order then runs two epochs over it: the second must read nothing from upstream and evict

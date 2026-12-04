@@ -1,6 +1,6 @@
 """Axis-explicit 1D time-series transform ops with aligned per-step label slicing and 1D partial-read pushdown.
 
-All ops follow the v2 applicative ``Op`` contract:
+All ops follow the ``Op`` contract of :mod:`stable_datasets.transforms.ops.base`:
 
 - Draw random parameters in ``draw(rng, shapes)`` before disk decode.
 - Propagate 1D ``Regions`` backward (enabling partial chunk reads through ``Planner`` + ``Chunks``).

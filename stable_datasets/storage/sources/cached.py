@@ -8,9 +8,8 @@ Reads of the same bytes are served from local disk after the first time, by ever
 workers, ranks) through one cache directory: no ``/dev/shm`` segments, no daemon, no state in memory shared between
 processes. Two modes:
 
-* ``mode="block"`` (default). The unit is a block of ``block_size`` bytes (8 MiB; 4-16 MiB is the useful range: below it
-  the request rate dominates, above it a 100 KB sample drags a megabyte-sized neighbourhood along) of a file, keyed by
-  ``(file, block index)``. A read fetches only the blocks its ranges touch, then serves them from disk.
+* ``mode="block"`` (default). The unit is a block of ``block_size`` bytes (8 MiB; 4-16 MiB is the useful range) of a
+  file, keyed by ``(file, block index)``. A read fetches only the blocks its ranges touch, then serves them from disk.
 * ``mode="fragment"``: the unit is a whole file (a Lance fragment, a pack). A read of a file that is not local yet is
   served straight from the upstream, so training never waits for a download, while a background thread copies the whole
   file; once it is local every later read is a hit. Use it for progressive warm-up of 50 GB-1 TB datasets with

@@ -9,7 +9,7 @@ from ..registry import normalize_device
 
 
 # ===============================================================================================================
-# 3. Static Site-2 View Matcher (BranchViewPlan / PipelineViewPlan)
+# 3. Static view-stage View Matcher (BranchViewPlan / PipelineViewPlan)
 # ===============================================================================================================
 WHOLE_BATCH_SIGNATURES = frozenset(
     {
@@ -26,7 +26,7 @@ WHOLE_BATCH_SIGNATURES = frozenset(
 
 @dataclass(frozen=True)
 class BranchViewPlan:
-    """Static Site-2 fast-path match for one linear branch (computed once at loader/pipeline construction)."""
+    """Static view-stage fast-path match for one linear branch (computed once at loader/pipeline construction)."""
 
     name: str
     codec: str  # "img2d" | "video"
@@ -60,7 +60,7 @@ class BranchViewPlan:
 
 @dataclass(frozen=True)
 class PipelineViewPlan:
-    """Static Site-2 match for a ``Compose``, ``MultiView``, or single ``Op``."""
+    """Static view-stage match for a ``Compose``, ``MultiView``, or single ``Op``."""
 
     kind: str  # "single" | "multiview"
     codec: str
@@ -387,7 +387,7 @@ def _match_branch(
 
 
 def match_view_plan(transform: Any, *, modality: str | None = None) -> PipelineViewPlan:
-    """Statically match a transform tree against Site-2 ``FAST`` view signatures."""
+    """Statically match a transform tree against view-stage ``FAST`` view signatures."""
     from ...compose import Compose
     from ...multiview import MultiView
     from ...node import node_of
@@ -458,7 +458,7 @@ def select_view_fast(
     modality: str | None = None,
     reference: bool = False,
 ) -> tuple[Any | None, tuple[tuple[str, Any], ...], PipelineViewPlan | None]:
-    """Statically select Site-2 ``FAST`` entry/entries for ``transform`` at construction time.
+    """Statically select view-stage ``FAST`` entry/entries for ``transform`` at construction time.
 
     Returns ``(top_selection, branch_selections, view_plan)`` where ``top_selection`` is a
     :class:`FastSelection` (or ``None`` when ``transform`` is empty/None) and ``branch_selections`` lists

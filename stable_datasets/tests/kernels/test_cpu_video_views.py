@@ -1,4 +1,4 @@
-"""The fused numba CPU Site-2 kernels for video clips (``transforms.kernels.views.cpu``): dense clips, kept patches of every frame and
+"""The fused numba CPU view-stage kernels for video clips (``transforms.kernels.views.cpu``): dense clips, kept patches of every frame and
 kept tubelets straight from the uint8 clip canvas into the final tensor, against the torch ``roi_align`` path and the
 op-by-op reference on the same drawn parameters (within the registry's ``1/255`` view tolerance)."""
 

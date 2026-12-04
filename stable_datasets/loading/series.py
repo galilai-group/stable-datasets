@@ -1,10 +1,10 @@
-"""Site-1 of a dataset loader over a ``Series`` column: read only the steps the transforms use.
+"""The decode stage of a dataset loader over a ``Series`` column: read only the steps the transforms use.
 
 A chain that starts with ``RandomCrop1D`` over a ``Series`` column needs ``length`` of a row's ``T`` steps, and a
 ``PatchMask1D`` after pointwise ops needs only its kept patches. The loader draws the whole chain's parameters first,
 propagates the required ``Regions`` backward as the codec planner does, and reads those byte ranges from the column's
 flat pack (:mod:`stable_datasets.storage.series_pack`) straight into the batch tensor. The crop has then been applied,
-so the Site-2 fused view runs on the rest of the chain, on the CPU workers or on the CUDA stream.
+so the view-stage fused view runs on the rest of the chain, on the CPU workers or on the CUDA stream.
 
 Rows are not read from Lance at all unless the loader selects other columns, and then only those columns.
 """
@@ -33,7 +33,7 @@ from .stages import StagedBatch, check_worker_stage_cpu
 @dataclass(frozen=True)
 class SeriesSite1:
     """The Series column a loader reads by byte range: its pack, the leading ``RandomCrop1D`` the read applies, the
-    rest of the chain as a Site-2 view (``stage``; ``None`` when the crop is the whole chain) and the other columns
+    rest of the chain as a view (``stage``; ``None`` when the crop is the whole chain) and the other columns
     the loader reads through ``Storage``."""
 
     column: str
@@ -45,7 +45,7 @@ class SeriesSite1:
 
 @dataclass
 class SeriesBatch:
-    """One batch read at Site-1: the window tensor, the Site-2 parameters of the rest of the chain, the formatted
+    """One batch read at the decode stage: the window tensor, the view-stage parameters of the rest of the chain, the formatted
     other columns, and what the read cost."""
 
     rows: np.ndarray
@@ -70,7 +70,7 @@ def plan_series_site1(
     reference: bool,
     modality: str | None,
 ) -> SeriesSite1 | None:
-    """The Site-1 range reader of ``transform`` over ``dataset``, or ``None`` when the loader reads rows through
+    """The decode-stage range reader of ``transform`` over ``dataset``, or ``None`` when the loader reads rows through
     ``Storage`` as usual (not a leading ``RandomCrop1D`` over a ``Series`` column of a local Lance store, a chain
     with another source or a reference run, or a rest of the chain that no fused view matches)."""
     from ..core.features.series import Series
@@ -166,7 +166,7 @@ def read_series_batch(spec, b: int) -> SeriesBatch:
 
 
 def finish_series_cpu(spec, sb: SeriesBatch) -> dict[str, Any]:
-    """The finished batch: the Site-2 view of the rest of the chain on the window (CPU), the other columns collated."""
+    """The finished batch: the view of the rest of the chain on the window (CPU), the other columns collated."""
     from .engine import _collate_site2_extras, _finalize_batch_backend, _with_ragged_lengths
 
     s: SeriesSite1 = spec.series
@@ -191,7 +191,7 @@ def finish_series_cpu(spec, sb: SeriesBatch) -> dict[str, Any]:
 
 
 def stage_series(spec, sb: SeriesBatch, b: int) -> StagedBatch:
-    """CPU-worker stage of a CUDA loader: the window and Site-2 parameters for the main-process CUDA stream (or, for
+    """CPU-worker stage of a CUDA loader: the window and view-stage parameters for the main-process CUDA stream (or, for
     a chain that is only the crop, the finished batch). A chain that ends in a ``PatchMask`` sends only the kept
     patches (:func:`stable_datasets.transforms.kernels.timeseries.gather_kept`): the window's statistics are computed here, where the
     whole window already is, so a quarter of the bytes are handed over and copied to the device."""

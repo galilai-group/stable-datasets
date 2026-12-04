@@ -7,7 +7,7 @@
 It is the row layout (one Lance row per example, so ``ds[i]`` and every other reader work) with each image column run
 through :class:`~stable_datasets.codecs.ImagePrep`, the one transcode ``materialize`` uses: images are only made
 smaller, and with a restart marker after every MCU each MCU decodes alone. ``loader`` reads that store through the
-planner (``Planner`` + ``RestartJpeg``), so the ``FAST`` decode and view paths apply, partial-MCU decoding included.
+planner (``Planner`` + ``RestartJpeg``), so the fused decode and view fast paths apply, partial-MCU decoding included.
 The planner addresses images by byte offset, so the first ``loader`` call packs each image column once next to the
 Lance dataset and indexes it (see :mod:`stable_datasets.storage.packed`).
 """
@@ -117,7 +117,7 @@ class ResizedImageStorage(RowStorage):
         transforms=None,
         **kwargs,
     ):
-        """A :class:`~stable_datasets.loading.PlanLoader` over one image column through the planner, so ``FAST`` decode
+        """A :class:`~stable_datasets.loading.PlanLoader` over one image column through the planner, so fused decode
         and view paths (and partial-MCU decoding) apply. Batches hold the image (key ``column``), ``label`` (the
         ``label`` column of the dataset, if it has one) and the row ``record``. ``transforms`` is a pipeline of
         :mod:`stable_datasets.transforms`; the rest are :class:`PlanLoader` arguments."""

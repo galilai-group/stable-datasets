@@ -1,4 +1,4 @@
-"""Unified plan loader: batches of decoded, transformed multi-column samples with deterministic worker invariance.
+"""``PlanLoader``: batches of decoded, transformed multi-column samples, identical for any number of workers.
 
 Supports two execution surfaces through one ``PlanLoader`` class:
 
@@ -7,13 +7,16 @@ Supports two execution surfaces through one ``PlanLoader`` class:
    only the covered units, and applies transforms.
 2. **Dataset / storage mode** (``PlanLoader.from_dataset(dataset, batch_size, ...)``, returned by
    ``ds.loader(...)`` and ``Storage.loader(...)``): reads multi-column batches through ``Storage``, compiles
-   v2 dict transforms into integer slots, and collates uniform tensors, nested ``MultiView`` outputs, metadata,
+   dict transforms into integer slots, and collates uniform tensors, nested ``MultiView`` outputs, metadata,
    and ragged 1D sequences (with right-padding and ``<col>_lengths``).
 
+Either mode shards each epoch across ranks, can resume mid-epoch (``state_dict`` / ``load_state_dict``), and on CUDA
+overlaps the host-to-device copy, GPU decode and fused views with the consumer's step (``stages.py``).
+
 Lossless speedups (partial multi-box decode, vectorized planner, slot compiler) are on by default
-(``optimize="exact"``). ``optimize="approx"`` adds reduced-size DCT decode and the C2 sparse contrast pivot,
-``optimize="off"`` (alias ``reference=True``) forces full-record decode and uncompiled reference ``apply``, and
-``disable={...}`` removes single rules (see :mod:`stable_datasets.loading.optimize`). Call
+(``optimize="exact"``). ``optimize="approx"`` adds reduced-size DCT decode and the view-level contrast pivot for
+sparse patches, ``optimize="off"`` (alias ``reference=True``) forces full-record decode and uncompiled reference
+``apply``, and ``disable={...}`` removes single rules (see :mod:`stable_datasets.loading.optimize`). Call
 ``loader.explain(analyze=True)`` for real byte/read/unit/ms profiling.
 """
 
@@ -522,7 +525,7 @@ def prefetch_plan(source, plan: Plan) -> int:
 
 
 def prepare_site2(plan: Plan, planner: Planner, prepared: Any, view_plan: Any) -> Any:
-    """The CPU half of the CUDA Site-2 views of a batch whose Site-1 CPU half is ``prepared`` (``None`` if not packable).
+    """The CPU half of the CUDA views of a batch whose decode-stage CPU half is ``prepared`` (``None`` if not packable).
 
     Safe in a CPU worker: it needs the canvas geometry (not pixels) and the drawn parameters rescaled for the batch's
     DCT scales, exactly what :func:`decode_batch_bytes` derives from the decoded canvas."""
@@ -563,9 +566,9 @@ def decode_batch_bytes(
     views: Any = None,
     fused_views: bool = True,
 ) -> dict:
-    """Decode a fetched batch (Site-1), run its views / chain (Site-2), and collate it.
+    """Decode a fetched batch (decode-stage), run its views / chain (view-stage), and collate it.
 
-    ``prepared`` is the CPU half of the Site-1 decode and ``views`` the packed launch arrays of the Site-2 views, when
+    ``prepared`` is the CPU half of the decode and ``views`` the packed launch arrays of the views, when
     a worker already built them (see ``prepare_decode`` and ``prepare_site2``)."""
     eff_backend, eff_layout = resolve_backend_layout(backend, layout)
     if eff_backend == "jax":
@@ -798,7 +801,7 @@ class _CudaStage:
     """How a dataset-backed pipeline splits between CPU workers and the main-process CUDA stream.
 
     ``prefix`` (per-sample ops that cannot run on a GPU) executes in the workers; ``suffix`` is executed as fused
-    Site-2 views on the CUDA stream with the parameters the worker drew. ``view_fast`` / ``branch_view_fast`` are the
+    views on the CUDA stream with the parameters the worker drew. ``view_fast`` / ``branch_view_fast`` are the
     ``cuda`` selections of ``suffix``.
     """
 
@@ -884,7 +887,7 @@ def _prepare_site2(
     reference: bool,
     ragged: bool = False,
 ) -> tuple[dict[str, Any], Any, Any] | None:
-    """Stack the batch's source tensors and draw Site-2 parameters, on the CPU.
+    """Stack the batch's source tensors and draw view-stage parameters, on the CPU.
 
     Returns ``(src_batch, params, raw_transform)``, or ``None`` (before ``rng`` is touched) when the batch cannot use a
     fused view: a reference run, an unmatched pipeline, or source tensors that are not uniform across the batch.
@@ -991,7 +994,7 @@ def _try_dataset_site2_batch(
     spec: _DatasetBatchSpec,
     rng: np.random.Generator,
 ) -> tuple[dict[str, Any] | None, Any | None]:
-    """Fast Site-2 batch path for storage-backed datasets when all source tensors in the batch have uniform shapes.
+    """Fast view-stage batch path for storage-backed datasets when all source tensors in the batch have uniform shapes.
 
     Returns ``(batch_or_none, drawn_params_or_none)`` so a fallback never double-consumes ``rng``.
     """
@@ -1087,7 +1090,7 @@ def _read_dataset_samples(spec: _DatasetBatchSpec, b: int) -> tuple[list[dict[st
 
 
 def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
-    """Build batch ``b`` from a dataset via its ``Storage`` read layer, slot compiler, Site-2 FAST, and collator."""
+    """Build batch ``b`` from a dataset via its ``Storage`` read layer, slot compiler, fused views, and collator."""
     if spec.series is not None:
         from .series import finish_series_cpu, read_series_batch
 
@@ -1099,7 +1102,7 @@ def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
 def build_samples_batch(
     samples: list[dict[str, Any]], spec: _DatasetBatchSpec, rng: np.random.Generator
 ) -> dict[str, Any]:
-    """Transform and collate formatted ``samples`` into one batch: the slot compiler, Site-2 FAST view (on
+    """Transform and collate formatted ``samples`` into one batch: the slot compiler, fused view (on
     ``spec.device``) and collator of a dataset loader. ``rng`` draws the transform parameters (a ``SampleRngs``)."""
     fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
     if fast_batch is not None:
@@ -1149,7 +1152,7 @@ def build_dataset_batch_staged(spec: _DatasetBatchSpec, b: int) -> StagedBatch:
     """CPU-worker stage of a CUDA dataset loader for batch ``b``: a :class:`StagedBatch` of CPU tensors.
 
     With a ``cuda`` split, the CPU-only prefix runs here and the GPU suffix is left for the main-process CUDA stream;
-    otherwise the whole pipeline (including its CPU Site-2 fast path) runs here and the stream only copies the batch.
+    otherwise the whole pipeline (including its CPU view-stage fast path) runs here and the stream only copies the batch.
     """
     if spec.series is not None:
         from .series import read_series_batch, stage_series
@@ -1181,7 +1184,7 @@ def torch_default_convert(batch: Any) -> Any:
 
 
 def finish_dataset_staged(staged: StagedBatch, spec: _DatasetBatchSpec, device: Any) -> dict[str, Any]:
-    """CUDA stage of a dataset loader: copy to ``device`` and, for a ``"view"`` batch, run the fused Site-2 views."""
+    """CUDA stage of a dataset loader: copy to ``device`` and, for a ``"view"`` batch, run the fused views."""
     if staged.kind == "ready":
         return to_device(staged.batch, device)
     cs = spec.cuda
@@ -1262,7 +1265,7 @@ def _plan_cuda_stage(
     """Split ``transform`` for a CUDA loader, or ``None`` when the whole pipeline must run in the CPU workers.
 
     The CPU-only prefix (up to the last plain Python / PIL / numpy callable) stays in the workers; the rest runs as fused
-    Site-2 views on the CUDA stream, provided a ``cuda`` view entry matches it.
+    views on the CUDA stream, provided a ``cuda`` view entry matches it.
     """
     if transform is None or not isinstance(transform, _V2_TRANSFORM_TYPES):
         return None
@@ -1326,7 +1329,7 @@ class _HybridStage:
     """Hybrid codec split: CPU workers decode and run ``prefix``; the CUDA stream runs the fused ``suffix`` view.
 
     Used when the codec has no GPU decoder, or a CPU-only op precedes GPU-capable ops. ``prefix`` is ``None`` when
-    every op can run on the GPU; ``suffix`` is the chain the main-process stream executes as a Site-2 view on a
+    every op can run on the GPU; ``suffix`` is the chain the main-process stream executes as a view on a
     canvas the workers packed (``view_fast`` / ``branch_view_fast`` are its ``cuda`` selections).
     """
 
@@ -1497,7 +1500,7 @@ def stage_codec_hybrid(
 
 
 def finish_codec_hybrid(staged: StagedBatch, hybrid: _HybridStage, key: str, device: Any, layout: str):
-    """CUDA stage of hybrid codec mode: copy the packed canvas to ``device`` and run the fused Site-2 view."""
+    """CUDA stage of hybrid codec mode: copy the packed canvas to ``device`` and run the fused view."""
     from ..codecs.gpu_jpeg import DecodedCanvas
 
     meta = staged.params["meta"]
@@ -1544,7 +1547,7 @@ def _dataset_pipeline(
     workers: int,
     warn_fusion_breaks: bool,
 ) -> _DatasetPipeline:
-    """Resolve, fold and compile ``transforms`` against ``view.features`` and select its Site-2 view and CUDA split.
+    """Resolve, fold and compile ``transforms`` against ``view.features`` and select its view and CUDA split.
 
     ``view`` is anything with ``features`` (a dataset, or the column description of a shard stream)."""
     reference = not optimization.fused_views
@@ -1616,7 +1619,7 @@ class PlanLoader:
     With ``device="cpu"`` (or ``backend="jax"``) the workers produce finished batches. With a CUDA ``device`` they run
     only what cannot run on a GPU (reads, CPU decode, plain Python / PIL / numpy callables) and pass compressed bytes or
     stacked tensors, pinned, to the main process, where a dedicated ``torch.cuda.Stream`` runs the non-blocking
-    host-to-device copy, Site-1 GPU decode and Site-2 fused views one batch ahead of the consumer. Workers never create
+    host-to-device copy, GPU decode and view-stage fused views one batch ahead of the consumer. Workers never create
     a CUDA context, so ``workers > 0`` is safe under Slurm / DDP without NVIDIA MPS.
 
     ``persistent_workers`` defaults to ``workers > 0`` and ``pin_memory`` to ``device`` being CUDA. Call
@@ -1801,7 +1804,7 @@ class PlanLoader:
 
         ``device="cuda"`` (or ``"cuda:N"`` / ``torch.device``) yields CUDA batches. CPU ``workers`` read, format and run
         any op that cannot run on a GPU; a dedicated CUDA stream in this process copies each batch (pinned,
-        non-blocking) and runs the Site-2 fused views one batch ahead of your training step. See :meth:`explain`.
+        non-blocking) and runs the view-stage fused views one batch ahead of your training step. See :meth:`explain`.
         ``pin_memory`` defaults to ``True`` for CUDA (the DataLoader's pin thread, or for batches of 16 MB or more
         a pool of threads, :func:`~stable_datasets.loading.stages.pin_ahead`), and ``persistent_workers`` to
         ``workers > 0``; ``prefetch`` is the DataLoader's ``prefetch_factor``.

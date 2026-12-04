@@ -1,6 +1,6 @@
 """Compiled GPU/CPU fast paths for audio pipelines (``audio.waveform_to_mel``, ``audio.raw_waveform``).
 
-Two Site-2 vectorized PyTorch fast paths (eager + optional ``torch.compile``, GPU-native cuFFT with CPU fallback and
+Two view-stage vectorized PyTorch fast paths (eager + optional ``torch.compile``, GPU-native cuFFT with CPU fallback and
 exact reference equivalence), registered into ``FAST`` for ``cpu`` and ``cuda``:
 
 - ``audio.waveform_to_mel``: batched waveform windowing -> ``RandomGain``/``PolarityInvert``/``GaussianNoise``

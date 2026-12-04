@@ -68,7 +68,7 @@ def main() -> None:
     print(f"after:  {len(fast)} rows, {size_mb(root / 'photos'):.2f} MB, layout {fast.storage.layout}")
     print("provenance:", (root / "photos" / "materialize.json").read_text().replace("\n", " ")[:110], "...")
 
-    # 3) the planner reads the new bytes with the FAST partial-MCU decode and fused views
+    # 3) the planner reads the new bytes with the fused partial-MCU decode and fused views
     loader = fast.loader(16, transforms=Compose(RandomResizedCrop(32), Flip(), Normalize()), shuffle=True)
     batch = next(iter(loader))
     print("batch:", tuple(batch["image"].shape), batch["label"][:8].tolist())

@@ -838,7 +838,7 @@ def test_modal_cases_cover_every_registered_modal_jax_entry():
 
 
 # ===============================================================================================================
-# 7. PlanLoader: codec-plan mode (Site-1 DecodedCanvas -> Site-2 JAX) and storage mode (ds.loader)
+# 7. PlanLoader: codec-plan mode (decode-stage DecodedCanvas -> view-stage JAX) and storage mode (ds.loader)
 # ===============================================================================================================
 @pytest.fixture(scope="module")
 def jpeg_store(tmp_path_factory):

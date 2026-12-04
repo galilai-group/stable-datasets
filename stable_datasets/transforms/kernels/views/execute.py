@@ -1,4 +1,4 @@
-"""Executing matched Site-2 plans on canvases / batch dicts and registering the built-in ``FAST`` entries."""
+"""Executing matched view-stage plans on canvases / batch dicts and registering the built-in ``FAST`` entries."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from .runners import (
 # 5. High-level execution helpers for PlanLoader (DecodedCanvas) & CompiledPipeline (dict batches)
 # ===============================================================================================================
 def _entry_kwargs(device: Any, layout: str | None, reference: bool) -> dict[str, Any]:
-    """Keyword arguments every Site-2 entry takes: JAX entries emit ``layout``, torch entries honour ``reference``."""
+    """Keyword arguments every view-stage entry takes: JAX entries emit ``layout``, torch entries honour ``reference``."""
     return {"layout": layout or "NHWC"} if normalize_device(device) == "jax" else {"reference": reference}
 
 
@@ -53,10 +53,10 @@ def execute_view_fast_canvas(
     reference: bool = False,
     launches: PackedViews | None = None,
 ) -> Any | None:
-    """Execute matched Site-2 ``FAST`` entries directly on a Site-1 ``DecodedCanvas`` (raw-tensor / codec-plan mode).
+    """Execute matched view-stage ``FAST`` entries directly on a decode-stage ``DecodedCanvas`` (raw-tensor / codec-plan mode).
 
     Runs on ``device`` (``"cpu"``, ``"cuda"``, or ``"jax"`` with an output ``layout``). Returns ``None`` if any branch
-    cannot run via Site-2 (caller falls back cleanly to per-sample apply). ``launches`` are the CUDA launch inputs of
+    cannot run as a fused view (caller falls back cleanly to per-sample apply). ``launches`` are the CUDA launch inputs of
     every branch when a CPU worker already packed them (:func:`prepare_view_launches`); they are copied to the canvas's
     device in one transfer and replace the per-branch parameter extraction.
     """
@@ -101,7 +101,7 @@ def prepare_view_launches(
     *,
     base_boxes: np.ndarray | None = None,
 ) -> PackedViews | None:
-    """The CUDA Site-2 launch inputs of every branch, packed on the CPU (``None`` when a branch cannot be packed).
+    """The CUDA view-stage launch inputs of every branch, packed on the CPU (``None`` when a branch cannot be packed).
 
     ``geometry`` is a ``DecodedCanvas`` (pixels may be absent) or anything with its ``boxes`` / ``origins`` /
     ``channels`` fields, ``params`` the drawn parameters after DCT-scale rescaling. A CPU ``DataLoader`` worker calls
@@ -132,7 +132,7 @@ def execute_view_fast_dict(
     reference: bool = False,
     keep_unused: bool = True,
 ) -> dict[str, Any] | None:
-    """Execute matched Site-2 ``FAST`` entries on a batched dict of tensors (``CompiledPipeline.apply_batch`` /
+    """Execute matched view-stage ``FAST`` entries on a batched dict of tensors (``CompiledPipeline.apply_batch`` /
     ``PlanLoader.from_dataset``). ``device="jax"`` returns ``jax.Array`` outputs in ``layout``. Returns ``None`` to
     signal fallback when not all branches match."""
     from ..._paths import get_path, set_path
@@ -214,10 +214,10 @@ def execute_view_fast_dict(
 
 
 # ===============================================================================================================
-# 6. Site-2 FAST Registry Registration
+# 6. view-stage FAST Registry Registration
 # ===============================================================================================================
 def register_view_fast_paths() -> None:
-    """Register all built-in Site-2 (``"view"``) entries into ``stable_datasets.transforms.kernels.registry.FAST``."""
+    """Register all built-in view-stage (``"view"``) entries into ``stable_datasets.transforms.kernels.registry.FAST``."""
     from ..registry import cuda_triton_available, register_view_torch
 
     specs = [
@@ -241,7 +241,7 @@ def register_view_fast_paths() -> None:
             {"max_abs_diff": 1.0 / 255.0},
             "Fused 2D sparse patch token view (exact full-image contrast pivot)",
         ),
-        # 3. img2d.sparse_patches (C2 sparse view-level contrast pivot)
+        # 3. img2d.sparse_patches (sparse view-level contrast pivot)
         (
             "img2d",
             ("img2d.sparse_patches", "view"),
@@ -281,7 +281,7 @@ def register_view_fast_paths() -> None:
             {"max_abs_diff": 1.0 / 255.0},
             "Fused video sparse patch token view (exact full-frame contrast pivot)",
         ),
-        # 7. video.sparse_patches (C2 view-level contrast pivot)
+        # 7. video.sparse_patches (view-level contrast pivot)
         (
             "video",
             ("video.sparse_patches", "view"),

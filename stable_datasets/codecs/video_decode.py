@@ -1,5 +1,5 @@
-"""Site-1 ``FAST`` decode of video clips: a planned batch of clips (``H264`` or ``JpegFrames`` units) to a
-:class:`~stable_datasets.codecs.gpu_jpeg.DecodedCanvas` of ``(B, frames, H, W, 3)`` pixels that the Site-2 video views
+"""Decode-stage ``FAST`` decode of video clips: a planned batch of clips (``H264`` or ``JpegFrames`` units) to a
+:class:`~stable_datasets.codecs.gpu_jpeg.DecodedCanvas` of ``(B, frames, H, W, 3)`` pixels that the view-stage video views
 read directly.
 
 ::
@@ -383,7 +383,7 @@ def fast_decode_jpeg_frames_cuda(
 
 
 def register_video_fast_paths() -> None:
-    """Register the Site-1 ``decode`` entries of the video codecs (``h264`` and ``video-jpeg``, signature ``clips``)."""
+    """Register the decode-stage ``decode`` entries of the video codecs (``h264`` and ``video-jpeg``, signature ``clips``)."""
     from ..transforms.kernels.registry import cuda_triton_available, register_fast
 
     for codec, cpu, cuda, cpu_name, cuda_name, cpu_desc, cuda_desc, approx, prepare in (

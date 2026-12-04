@@ -1,6 +1,6 @@
 """Trailing ops take their parameters from one staged buffer instead of uploading each array on its own.
 
-After a Site-2 view, ``ColorJitter`` / ``Grayscale`` / ``Solarize`` / ``GaussianBlur`` / ``Flip`` / ``Normalize`` ... ran
+After a view, ``ColorJitter`` / ``Grayscale`` / ``Solarize`` / ``GaussianBlur`` / ``Flip`` / ``Normalize`` ... ran
 with a ``torch.as_tensor(<numpy>, device=cuda)`` per drawn array: ~16 pageable host-to-device copies per branch, 9 ms per
 batch in the main process. The arrays now travel in the worker-built ``PackedViews`` buffer (one copy per batch), and ops
 read device slices of it through ``device_param``.

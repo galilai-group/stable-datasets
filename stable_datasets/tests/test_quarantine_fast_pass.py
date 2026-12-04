@@ -1,4 +1,4 @@
-"""Production hardening H.3: the JPEG header-only fast pass, and ``on_error`` / ``quarantine.jsonl`` for builds and
+"""The JPEG header-only fast pass, and ``on_error`` / ``quarantine.jsonl`` for builds and
 ``materialize`` (classification, the sidecar, ``quarantine_report``, ``retry_quarantined``, ``max_corrupt_ratio``)."""
 
 from __future__ import annotations

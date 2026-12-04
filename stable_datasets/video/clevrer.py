@@ -1,3 +1,5 @@
+"""CLEVRER: synthetic videos of colliding objects, with their questions and event annotations."""
+
 import json
 import os
 import zipfile

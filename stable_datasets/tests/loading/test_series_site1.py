@@ -1,4 +1,4 @@
-"""Site-1 byte-range reads of a ``Series`` column in a dataset loader (``RandomCrop1D`` windows, ``PatchMask1D`` patches).
+"""Decode-stage byte-range reads of a ``Series`` column in a dataset loader (``RandomCrop1D`` windows, ``PatchMask1D`` patches).
 
 The loader must give the batches of the reference run (whole rows through Lance, ops one by one) while reading about
 the window's share of the column's bytes, from the first batch to the last, in the main process and in workers, on the

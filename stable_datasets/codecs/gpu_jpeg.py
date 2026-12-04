@@ -1,4 +1,4 @@
-"""Decoding restart-coded JPEGs on the GPU, one lane per MCU for the entropy decode (prototype).
+"""Decoding restart-coded JPEGs on the GPU, one lane per MCU for the entropy decode.
 
 A converted frame store (storage._video_convert or storage._video_build) has a restart marker after every MCU: each MCU's
 entropy-coded bits start at a known byte, with every DC predictor reset. So MCUs decode independently, with no
@@ -1163,7 +1163,7 @@ def table_headers(host, off):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Site-1 selective multi-box Regions decode into a padded batch canvas (CPU + GPU Triton)
+# decode-stage selective multi-box Regions decode into a padded batch canvas (CPU + GPU Triton)
 # ---------------------------------------------------------------------------------------------------------------
 def _table_key_bytes(head_bytes: bytes) -> bytes:
     """Hash of a JPEG header's DHT/DQT/SOS tables and component sampling (excluding H, W)."""
@@ -1608,7 +1608,7 @@ def _resolve_plan_dct_scales(plan, planner, dct_scale_mode: str) -> np.ndarray:
 def prepare_jpeg_plan(
     plan, planner, buf: np.ndarray, piece_start: np.ndarray, *, dct_scale_mode: str | None = None
 ) -> CanvasPlan:
-    """Site-1 ``prepare`` hook of ``RestartJpeg``: the CPU half of the decode (canvas geometry and MCU offsets)."""
+    """Decode-stage ``prepare`` hook of ``RestartJpeg``: the CPU half of the decode (canvas geometry and MCU offsets)."""
     mode = dct_scale_mode if dct_scale_mode is not None else getattr(planner.codec, "dct_scale", "1/1")
     scales = _resolve_plan_dct_scales(plan, planner, mode)
     return prepare_canvas(plan, planner.records, buf, piece_start, scales)
@@ -1624,7 +1624,7 @@ def fast_decode_jpeg_plan(
     dct_scale_mode: str | None = None,
     prepared: CanvasPlan | None = None,
 ) -> DecodedCanvas:
-    """Site-1 ``FAST`` decode entry point for ``RestartJpeg``: returns a padded :class:`DecodedCanvas`."""
+    """Decode-stage ``FAST`` decode entry point for ``RestartJpeg``: returns a padded :class:`DecodedCanvas`."""
     from ..transforms.kernels.registry import normalize_device
 
     if prepared is None:
@@ -1657,7 +1657,7 @@ def _make_jpeg_prepare_fn(dct_scale_mode: str):
 
 
 def register_jpeg_fast_paths() -> None:
-    """Register Site-1 ``decode`` entries for ``jpeg-restart`` across exact and reduced DCT scales."""
+    """Register decode-stage ``decode`` entries for ``jpeg-restart`` across exact and reduced DCT scales."""
     from ..transforms.kernels.registry import cuda_triton_available, register_fast
 
     scale_specs = [

@@ -1,4 +1,4 @@
-"""First-class JAX backend (``backend="jax"``) lowering all Site-2 fast paths into pure ``jax.jit`` + ``jax.vmap``.
+"""First-class JAX backend (``backend="jax"``) lowering all view-stage fast paths into pure ``jax.jit`` + ``jax.vmap``.
 
 ``jax`` is strictly optional: importing this package never imports ``jax``. All JAX imports happen lazily when
 ``backend="jax"`` is requested or a JAX kernel is invoked, with a clear ``ImportError`` when ``jax`` is absent.
@@ -119,7 +119,7 @@ def convert_batch_to_jax_layout(
 
 
 def register_jax_fast_paths() -> None:
-    """Register all JAX Site-2 (``"view"``) entries into ``FAST`` under ``device="jax"`` (no eager JAX import)."""
+    """Register all JAX view-stage (``"view"``) entries into ``FAST`` under ``device="jax"`` (no eager JAX import)."""
     from ..registry import register_fast
 
     specs = [

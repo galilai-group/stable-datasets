@@ -1,12 +1,13 @@
-"""Pure ``jax.jit`` + ``jax.vmap`` Site-2 view lowerings for 2D images and video clips.
+"""Pure ``jax.jit`` + ``jax.vmap`` view lowerings for 2D images and video clips.
 
 Covers:
 
 - ``img2d.dense_ssl``: padded ``DecodedCanvas`` or batched 4D tensor -> fused ``roi_align`` + ``Flip`` +
   ``ColorJitter`` (Rec.601 luma contrast + optional HSV hue) + ``Grayscale`` + ``Solarize`` + ``Normalize``
   + separable 1D ``GaussianBlur``.
-- ``img2d.sparse_patches``: ``token_footprints`` -> ``view_patches`` with exact ``"image"`` and C2 ``"view"``
-  contrast pivots (never computes unkept pixels under C2 / no-contrast).
+- ``img2d.sparse_patches``: ``token_footprints`` -> ``view_patches`` with the exact ``"image"`` and the
+  approximate view-level (``"view"``) contrast pivots (never computes unkept pixels under the view pivot or without
+  contrast).
 - ``img2d.paired_spatial``: bilinear image + exact nearest-neighbor integer/bool mask under shared spatial ops,
   plus image-only photometry/blur/normalize.
 - ``video.dense_clips`` & ``video.sparse_patches``: ``vmap``ped across batch and frame axes (``view_frames`` /
@@ -879,7 +880,7 @@ def _apply_standalone_photometry_jax(x, op, p, *, layout: LayoutType = "NHWC"):
 
 
 # ===============================================================================================================
-# 4. Site-2 FAST Entry Runners (img2d.dense_ssl, img2d.sparse_patches, img2d.paired_spatial, video.*)
+# 4. view-stage FAST Entry Runners (img2d.dense_ssl, img2d.sparse_patches, img2d.paired_spatial, video.*)
 # ===============================================================================================================
 def _unpack_source_jax(source: Any, base_boxes: np.ndarray | None = None):
     """Unpack ``DecodedCanvas`` or 4D/5D array/tensor into JAX array + canvas bounds."""
@@ -952,7 +953,7 @@ def _execute_single_stream_branch_jax(
     sparse: bool = False,
     layout: LayoutType = "NHWC",
 ):
-    """Execute a matched ``img2d``/``video`` Site-2 branch in pure ``jax.jit`` + ``jax.vmap``."""
+    """Execute a matched ``img2d``/``video`` view-stage branch in pure ``jax.jit`` + ``jax.vmap``."""
     _, jnp = require_jax()
     from ....codecs.gpu_jpeg import DecodedCanvas
     from ..views.runners import extract_branch_arrays
@@ -1081,7 +1082,7 @@ def fast_jax_img2d_dense_ssl(
     layout: LayoutType = "NHWC",
     **_kwargs,
 ):
-    """Site-2 JAX ``FAST`` entry for ``img2d.dense_ssl``."""
+    """View-stage JAX ``FAST`` entry for ``img2d.dense_ssl``."""
     return _execute_single_stream_branch_jax(
         source, plan, branch_params, base_boxes=base_boxes, sparse=False, layout=layout
     )
@@ -1096,7 +1097,7 @@ def fast_jax_img2d_sparse_patches(
     layout: LayoutType = "NHWC",
     **_kwargs,
 ):
-    """Site-2 JAX ``FAST`` entry for ``img2d.sparse_patches`` (exact ``image`` and C2 ``view`` contrast pivots)."""
+    """View-stage JAX ``FAST`` entry for ``img2d.sparse_patches`` (exact ``image`` and approximate ``view`` contrast pivots)."""
     return _execute_single_stream_branch_jax(
         source, plan, branch_params, base_boxes=base_boxes, sparse=True, layout=layout
     )
@@ -1111,7 +1112,7 @@ def fast_jax_video_dense_clips(
     layout: LayoutType = "NHWC",
     **_kwargs,
 ):
-    """Site-2 JAX ``FAST`` entry for ``video.dense_clips``."""
+    """View-stage JAX ``FAST`` entry for ``video.dense_clips``."""
     return _execute_single_stream_branch_jax(
         source, plan, branch_params, base_boxes=base_boxes, sparse=False, layout=layout
     )
@@ -1126,7 +1127,7 @@ def fast_jax_video_sparse_patches(
     layout: LayoutType = "NHWC",
     **_kwargs,
 ):
-    """Site-2 JAX ``FAST`` entry for ``video.sparse_patches``."""
+    """View-stage JAX ``FAST`` entry for ``video.sparse_patches``."""
     return _execute_single_stream_branch_jax(
         source, plan, branch_params, base_boxes=base_boxes, sparse=True, layout=layout
     )
@@ -1140,7 +1141,7 @@ def fast_jax_img2d_paired_spatial(
     layout: LayoutType = "NHWC",
     **_kwargs,
 ) -> dict[str, Any]:
-    """Site-2 JAX ``FAST`` entry for ``img2d.paired_spatial`` (bilinear image + nearest integer/bool mask)."""
+    """View-stage JAX ``FAST`` entry for ``img2d.paired_spatial`` (bilinear image + nearest integer/bool mask)."""
     _, jnp = require_jax()
     from ..._paths import get_path, set_path
     from ...ops import Op, RandomResizedCrop

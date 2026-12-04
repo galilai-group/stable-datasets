@@ -1,13 +1,13 @@
-"""Pure ``jax.jit`` + ``jax.vmap`` Site-2 lowering for 1D token pipelines (``text.tokens_window_mask``).
+"""Pure ``jax.jit`` + ``jax.vmap`` view-stage lowering for 1D token pipelines (``text.tokens_window_mask``).
 
-Implements exact JAX equivalents matching M2.5 PyTorch ops:
+Implements exact JAX equivalents of the PyTorch ops in ``stable_datasets.transforms.text``:
 
 - ``TokenWindow``: dynamic 1D window slice + left/right constant padding + boolean ``attention_mask``
 - ``TruncatePad1D``: left/right truncate + left/right constant padding + boolean ``attention_mask``
-- ``TokenMask``: BERT MLM 80/10/10 masking with special-token exclusion (bit-exact with M2.5 ``_token_mask_core``
+- ``TokenMask``: BERT MLM 80/10/10 masking with special-token exclusion (bit-exact with ``text._token_mask_core``
   via ``stateless_uniform_jax``, or driven by a JAX ``rng_key``)
 - ``SpanMask``: T5/UL2 contiguous geometric span masking using ``jax.lax.associative_scan(jnp.maximum, ...)``
-  (bit-exact with M2.5 ``_span_mask_core``, or driven by a JAX ``rng_key``)
+  (bit-exact with ``text._span_mask_core``, or driven by a JAX ``rng_key``)
 
 Registered into ``FAST[("view", "text", ("text.tokens_window_mask",), "jax")]`` and bound directly to the real
 ``transforms.text`` ops.
@@ -222,7 +222,7 @@ def jax_token_mask(
     special_ids: tuple[int, ...] = (),
     rng_key=None,
 ):
-    """Pure ``jax.jit`` BERT-style MLM token masking matching M2.5 ``TokenMask`` bit-for-bit.
+    """Pure ``jax.jit`` BERT-style MLM token masking matching the PyTorch ``TokenMask`` bit-for-bit.
 
     Returns ``(masked_tokens, labels, selected_mask)``.
     """
@@ -316,7 +316,7 @@ def jax_token_mask(
 def solve_span_params(
     mask_ratio: float, mean_span_length: float, max_span_length: int | None = None
 ) -> tuple[float, float]:
-    """Solve stationary ``(p_start, q_geom)`` matching M2.5 ``_solve_span_params``."""
+    """Solve stationary ``(p_start, q_geom)`` matching ``text._solve_span_params``."""
     if mask_ratio <= 0.0:
         return 0.0, 1.0
     if mask_ratio >= 1.0:
@@ -362,7 +362,7 @@ def jax_span_mask(
 ):
     """Pure ``jax.jit`` T5/UL2 contiguous span masking using ``lax.associative_scan(jnp.maximum)``.
 
-    Matches M2.5 ``SpanMask`` / ``_span_mask_core`` bit-for-bit when given identical ``seeds``.
+    Matches the PyTorch ``SpanMask`` / ``text._span_mask_core`` bit-for-bit when given identical ``seeds``.
     Returns ``(masked_tokens, labels, selected_mask)``.
     """
     jax, jnp = require_jax()
@@ -581,7 +581,7 @@ def jax_tokens_window_mask(
 
 
 # ===============================================================================================================
-# Site-2 FAST runner (``text.tokens_window_mask``)
+# view-stage FAST runner (``text.tokens_window_mask``)
 # ===============================================================================================================
 def _window_attention_mask(out: dict[str, Any], op: TokenWindow | TruncatePad1D, valid_len) -> dict[str, Any]:
     from ..._paths import set_path
@@ -599,7 +599,7 @@ def fast_jax_text_tokens_window_mask(
     is_single_op: bool = False,
     **_kwargs,
 ) -> dict[str, Any]:
-    """Site-2 JAX ``FAST`` runner for ``text.tokens_window_mask``."""
+    """View-stage JAX ``FAST`` runner for ``text.tokens_window_mask``."""
     from ..._paths import get_path, set_path
 
     p_list = [params] if is_single_op else params

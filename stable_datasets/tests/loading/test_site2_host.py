@@ -1,6 +1,6 @@
-"""Site-2 main-process host work: packed launch parameters (one H2D per batch) and ``batches=N`` past an epoch.
+"""View-stage main-process host work: packed launch parameters (one H2D per batch) and ``batches=N`` past an epoch.
 
-The CUDA Site-2 stage used to extract every view's numpy parameters and copy about eleven small arrays per view with
+The CUDA view stage used to extract every view's numpy parameters and copy about eleven small arrays per view with
 its own host-to-device transfer, all in the main process. Now a CPU worker packs them into one buffer
 (``prepare_view_launches``) and the main process copies it once. These tests run the real launch code on CPU tensors
 with no-op kernels that record their arguments, and require the packed paths to be bit-identical to the per-branch

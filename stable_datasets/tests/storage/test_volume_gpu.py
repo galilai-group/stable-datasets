@@ -254,7 +254,7 @@ def test_cuda_triton_gather_matches_the_cpu_kernel_and_never_syncs(tmp_path_fact
 
 @pytest.mark.parametrize("sparse", [False, True])
 def test_device_built_crop_indices_equal_the_host_built_ones(tmp_path_factory, monkeypatch, sparse):
-    """The CUDA branch of the torch Site-2 kernels (indices built from one packed upload, no host index tensors) gives the
+    """The CUDA branch of the torch view-stage kernels (indices built from one packed upload, no host index tensors) gives the
     same crops as the host-built indices; run here with CPU tensors through the same code."""
     ds = make(tmp_path_factory, dtype="float32", compression="none", chunk=8, channels=2)
     tf = sparse_pipeline(keep_ratio=0.25) if sparse else dense_pipeline()

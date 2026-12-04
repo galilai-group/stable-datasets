@@ -1,6 +1,6 @@
 """Check an installed stable-datasets wheel's prebuilt C helpers, without its dependencies or a compiler:
-both load as the wheel's own copies, and the re-coder (libjpeg-turbo linked in) re-codes a JPEG losslessly with a
-restart marker after every MCU.
+all three (``pread_many``, ``jpeg_restart``, ``volume_gather``) load as the wheel's own copies, and the re-coder
+(libjpeg-turbo linked in) re-codes a JPEG losslessly with a restart marker after every MCU.
 
     pip install --no-deps dist/stable_datasets-*.whl numpy pillow && python .github/scripts/wheel_smoke.py
 """

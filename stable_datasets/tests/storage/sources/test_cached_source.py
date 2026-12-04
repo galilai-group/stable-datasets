@@ -1,7 +1,7 @@
 """``CachedSource``: a node-wide immutable block cache in front of any ByteSource.
 
 Invariants: the bytes are the upstream's; a second pass reads nothing from the upstream; a block is fetched once however
-many threads and processes want it (H.1: processes racing on uncached blocks); the budget holds under thrash and LRU
+many threads and processes want it (processes racing on uncached blocks); the budget holds under thrash and LRU
 order decides what goes; a process killed mid-fill leaves nothing that a restart does not clean; and eviction can never
 delete the only copy of local data.
 """
@@ -815,7 +815,7 @@ def test_open_source_still_returns_the_plain_sources(files):
     assert isinstance(open_source(files), LocalSource)
 
 
-# ---- H.1: processes racing on uncached blocks -----------------------------------------------------------------------
+# ---- processes racing on uncached blocks -----------------------------------------------------------------------
 
 
 def run_race(files, tmp_path, log, procs, limit, delay):

@@ -9,7 +9,7 @@ Rows, in clips/s (one process, so a loader with N workers is about N times the C
   PyAV CPU      decode the clip's frames from the store's MP4 (seek to the keyframe), ``to_ndarray("rgb24")``, torch
                 bilinear resize of each clip to the output size, flip, normalize: a hand-written PyAV loader
   SDS CPU       the planner + fast CPU entry (PyAV planes + numba RGB) + the generic views, ``workers=0``
-  stages        fetch (plan + read bytes), decode (Site 1: planes -> RGB canvas), views (Site 2) per batch, in ms
+  stages        fetch (plan + read bytes), decode (decode-stage: planes -> RGB canvas), views (view-stage) per batch, in ms
   SDS GPU       ``device="cuda"``: the loader in this process (CPU parse inline), then with ``--workers`` workers
                 (the slice table built off the main process)
 """

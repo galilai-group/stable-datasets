@@ -193,7 +193,7 @@ def test_multiview_2_plus_6_union_decode_deduplicates_mcus():
 
 
 def test_patch_mask_backward_regions_match_levjepa_token_footprints():
-    # C2 view-level contrast pivot enables sparse-only MCU decode pushdown through ColorJitter.
+    # View-level contrast pivot enables sparse-only MCU decode pushdown through ColorJitter.
     tf = Compose(
         RandomResizedCrop(224, scale=(0.4, 1.0), source="video"),
         Flip(p=0.5, source="video"),

@@ -1,7 +1,7 @@
 """Text and 1D token sequence transform ops with 1D partial-read pushdown, packing, and MLM/span masking.
 
-All ops follow the v2 plain-dict ``Op`` contract (``source``/``target``, shared list keys, single-sample
-``__call__``, batched ``apply_batch``, and integer-slot compilation):
+All ops follow the plain-dict ``Op`` contract of :mod:`stable_datasets.transforms.ops.base` (``source``/``target``,
+shared list keys, single-sample ``__call__``, batched ``apply_batch``, and integer-slot compilation):
 
 - :class:`Tokenize`: callable / HuggingFace-style tokenizer wrapper (a Python boundary: reported as a fusion break).
 - :class:`TruncatePad1D`: deterministic 1D truncate + left/right pad with 1D ``Regions`` pushdown and optional

@@ -11,8 +11,7 @@ Stages (one launch each):
     intra        per frame step: one program per slice row, its intra macroblocks left to right (each predicts from its
                  left neighbour; the stores' slices are macroblock rows, so nothing above is available)
 
-Needs Triton 3.6 or newer (torch 2.11): Triton 3.4 (torch 2.8) crashes while compiling these kernels on H100s,
-intermittently.
+Needs Triton 3.6 or newer (torch 2.11); Triton 3.4 (torch 2.8) can crash while compiling these kernels.
 
 The frames of a batch are clips of whole GOPs: frame f's reference is ref_of[f] (-1 for an I frame), and the frames
 are decoded in steps by their position in their GOP, so that every reference is complete before it is read.

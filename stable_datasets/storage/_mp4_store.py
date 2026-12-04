@@ -14,17 +14,17 @@ One coded size (--canvas, default 16:9 at the short edge: 384 x 682): every vide
 transposed, narrower ones padded on the right and wider ones scaled down to fit and padded below (padding repeats the
 edge, so it costs few bytes and leaves no edge for the codec to ring on). The rows' h, w are the valid region at the
 top left and `transposed` says whether to transpose it back; readers return each video in its own size and
-orientation. Why: NVDEC reuses a decoder only for the same size, and Kinetics-400 has 40 sizes; with one, 16 NVDEC
-processes on an H100 decode 1,245 clips/s against ~390 with the sizes mixed (benchmarks/bench_nvdec.py).
+orientation. Why: NVDEC reuses a decoder only for videos of the same size, so a dataset with many sizes decodes much
+more slowly on it than one with a single coded size.
 
-Storage, 200 held-out Kinetics-400 videos at 7.5 fps, 384 px short edge (benchmarks/gop_sizes.py), bytes against
-the source mp4s: crf 18, keyframe every 4 frames 0.98x (22.0 KB/frame, 40.1 dB PSNR); every 16 0.83x; the JPEG store
-at q90 1.99x.
+Storage: a shorter keyframe interval costs bytes (a keyframe every 4 frames is about the size of the source MP4s,
+every 16 is smaller, and a JPEG store is about twice the source), so --keyint trades size for the number of frames a
+random clip must decode before its first one.
 
 Decoding: torchcodec, on the CPU or on the GPU's video decoders (NVDEC), in approximate seek mode (frame index ->
 timestamp from the constant frame rate the build wrote). read="mmap" hands the decoder a copy of the video's bytes
-(opening from memory is ~3 ms cheaper per clip than through a Python file object); read="pread" reads only what the
-decoder asks for: the header and the clip's GOPs (~1/3 of a 10 s video's bytes per 16-frame clip).
+(opening from memory is cheaper per clip than through a Python file object); read="pread" reads only what the
+decoder asks for: the header and the clip's GOPs (about a third of a 10 s video's bytes per 16-frame clip).
 
 Rows: episode_idx, video (a blob column), frames, fps (the kept rate), h, w (the valid region), transposed, and any
 per-video columns. The schema metadata under VIDEO_KEY holds {"format", "codec", "keyint", "crf", "canvas"}.

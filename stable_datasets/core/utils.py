@@ -1,3 +1,10 @@
+"""``BaseDatasetBuilder``, the base class every dataset builder subclasses, and the download helpers builders use.
+
+A builder resolves the recipe for a split, downloads its sources, builds the canonical Lance cache once, and returns an
+ordinary or lazy ``StableDataset``. The cache and download locations come from ``STABLE_DATASETS_CACHE_DIR`` and the
+processed-cache helpers in this module.
+"""
+
 import hashlib
 import multiprocessing
 import os

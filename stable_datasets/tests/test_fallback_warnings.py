@@ -1,4 +1,4 @@
-"""``PerformanceWarning`` (H.2): every fallback warns once per reason with a fix, shows up in ``explain()``, and the
+"""``PerformanceWarning``: every fallback warns once per reason with a fix, shows up in ``explain()``, and the
 zero-compile CPU paths (``os.pread`` thread pool, Pillow JPEG encoding, numba re-coding) work on a node with no
 compiler, no libjpeg headers and no ``jpegtran``."""
 

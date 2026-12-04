@@ -1,4 +1,4 @@
-"""Static op-type signatures for the non-image Site-2 fast paths (``vol3d``, ``audio``, ``ts1d``, ``text``).
+"""Static op-type signatures for the non-image view-stage fast paths (``vol3d``, ``audio``, ``ts1d``, ``text``).
 
 One matcher shared by every backend: it inspects a linear branch of real op instances (``isinstance``, never names)
 and returns the ``(codec, signature)`` pair the ``FAST`` registry is keyed on, or ``None`` when the branch has no

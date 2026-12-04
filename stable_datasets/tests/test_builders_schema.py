@@ -1,4 +1,4 @@
-"""Fast offline validation of every active dataset builder's v2 schema and contract."""
+"""Fast offline validation of every active dataset builder's schema and contract."""
 
 import importlib
 import inspect

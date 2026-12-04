@@ -5,7 +5,7 @@
     stream = stream_shards("s3://bucket/train-{000000..000511}.tar", 256, fields={"image": "jpg", "label": "cls"},
                            transforms=T.Compose(T.RandomResizedCrop(224), T.Normalize()), shuffle="windowed", seed=0)
     stream = stream_shards("gs://bucket/data/", 256, format="parquet", transforms=..., shuffle="windowed")
-    for batch in stream:                     # the PlanLoader batches: dicts of tensors, the same transforms and FAST views
+    for batch in stream:                     # the PlanLoader batches: dicts of tensors, the same transforms and fused views
         ...
     state = stream.state_dict()              # exact mid-shard resume: stream.load_state_dict(state)
     write_lance(stream.take(10_000), "subset")      # a bounded piece of the stream as a map-style store
@@ -713,7 +713,7 @@ class ShardStream:
         return quarantine_report(self.quarantine_dir)
 
     def explain(self, *, analyze: bool = False, batches: int = 1, emit_warnings: bool = False) -> LoaderExplainReport:
-        """The execution plan (the same report ``PlanLoader.explain`` prints: transforms, FAST views, device stages), with
+        """The execution plan (the same report ``PlanLoader.explain`` prints: transforms, fused views, device stages), with
         the shard source in place of a storage; ``analyze=True`` also reads ``batches`` batches and reports bytes,
         requests and timings."""
         report = self._plan.explain(emit_warnings=emit_warnings)
@@ -1242,7 +1242,7 @@ def stream_shards(
 
     ``transforms``, ``device``, ``backend``, ``layout``, ``optimize`` / ``disable`` / ``reference``, ``pad_value`` and
     ``warn_fusion_breaks`` are ``PlanLoader.from_dataset``'s: the batches are the same dicts of tensors, through the same
-    slot compiler and FAST views (``explain()`` shows them). ``shuffle``: ``False`` or ``"windowed"`` (``num_streams``,
+    slot compiler and fused views (``explain()`` shows them). ``shuffle``: ``False`` or ``"windowed"`` (``num_streams``,
     ``window``, ``ranks_per_node`` as in :mod:`~stable_datasets.loading.locality`); ``rank`` / ``world_size`` default to
     ``torch.distributed``. ``on_error`` / ``max_corrupt_ratio`` / ``quarantine_dir``: see the module doc.
 

@@ -573,7 +573,7 @@ def decode_sample(plan: Plan, planner: Planner, buf, piece_start, i: int):
 
 
 def prepare_decode(plan: Plan, planner: Planner, buf: np.ndarray, piece_start: np.ndarray, decode_fast: Any) -> Any:
-    """The CPU half of a Site-1 decode (``None`` when the selected entry has none), safe to build in a CPU worker."""
+    """The CPU half of a decode (``None`` when the selected entry has none), safe to build in a CPU worker."""
     entry = None if decode_fast is None else decode_fast.entry
     if entry is None or entry.prepare is None:
         return None
@@ -590,7 +590,7 @@ def decode_plan_canvas(
     device: str = "cpu",
     prepared: Any = None,
 ) -> tuple[Any | None, list | None, Any, np.ndarray, np.ndarray]:
-    """Decode ``plan`` preserving a Site-1 ``DecodedCanvas`` when matched (avoiding per-sample slicing for Site-2).
+    """Decode ``plan`` preserving a decode-stage ``DecodedCanvas`` when matched (avoiding per-sample slicing in the view stage).
 
     ``prepared`` is :func:`prepare_decode`'s result when a worker already ran it (then ``plan`` may be ``Plan.slim()``).
 
@@ -632,7 +632,7 @@ def decode_plan_batch(
     decode_fast: Any = None,
     device: str = "cpu",
 ) -> tuple[list, Any, np.ndarray, np.ndarray]:
-    """Decode all samples in ``plan`` via the selected Site-1 ``FAST`` entry or CPU reference fallback.
+    """Decode all samples in ``plan`` via the selected decode-stage ``FAST`` entry or CPU reference fallback.
 
     Returns ``(decoded_tensors, effective_params, effective_origins, dct_scales)``.
     """
@@ -646,7 +646,7 @@ def decode_plan_batch(
 
 
 def fetch_and_decode(plan: Plan, planner: Planner, source, *, decode_fast: Any = None, device: str = "cpu") -> list:
-    """Execute a plan: read, decode via Site-1 ``FAST`` (when provided) or reference, and apply the chain."""
+    """Execute a plan: read, decode via decode-stage ``FAST`` (when provided) or reference, and apply the chain."""
     buf, piece_start = fetch(plan, source)
     decoded, eff_params, eff_origin, _ = decode_plan_batch(
         plan, planner, buf, piece_start, decode_fast=decode_fast, device=device

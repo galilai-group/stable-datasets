@@ -2,9 +2,9 @@
 
 Inspects a transform tree without decoding any data, reporting:
 
-- Site-1 ``decode`` pushdown (partial crop, commuted ``Flip -> Crop/RRC``, sparse ``PatchMask`` footprints,
+- decode-stage ``decode`` pushdown (partial crop, commuted ``Flip -> Crop/RRC``, sparse ``PatchMask`` footprints,
   or full-frame decode and why)
-- Site-2 ``view`` fusion eligibility (``view_patches``, ``view_frames``, ``paired_spatial``, or ``reference``)
+- view-stage ``view`` fusion eligibility (``view_patches``, ``view_frames``, ``paired_spatial``, or ``reference``)
 - Multi-view union decode sharing
 - External callables (``torchvision`` / ``torchaudio`` ...) that a translator lowered into native fused ops
   (``torchvision.transforms.v2.Resize -> Resize``, zero fusion break)
@@ -308,7 +308,7 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
             elif not isinstance(op, PatchMask):
                 has_trailing_after_rrc = True
 
-    # Determine Site-1 decode pushdown classification.
+    # Determine decode pushdown classification.
     contrast_pivot: str | None = None
     for op in branch.ops:
         if isinstance(op, ColorJitter) and op.contrast > 0.0:
@@ -370,7 +370,7 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
         decode_site = f"full_frame ({reason})"
         partial_decode = False
 
-    # Determine Site-2 view fusion classification (both high-level label and static FAST signature).
+    # Determine view fusion classification (both high-level label and static FAST signature).
     is_video = any(s in ("video", "frames", "clip") for s in branch.sources)
     mod_prefix = "video" if is_video else "img2d"
     fast_view_sig: tuple[Any, ...] | None = None

@@ -51,7 +51,7 @@ def pack_loader(
     **kwargs,
 ):
     """A :class:`~stable_datasets.loading.PlanLoader` over the restart-coded JPEG ``column`` through the planner
-    (``Planner`` + ``RestartJpeg``), so the ``FAST`` decode and view paths and partial-MCU decoding apply. It samples
+    (``Planner`` + ``RestartJpeg``), so the fused decode and view fast paths and partial-MCU decoding apply. It samples
     ``rows`` (physical rows; default every row of the dataset's view) with their ``tissue`` fractions, if given.
     Batches hold the image (key ``column``), ``label`` (that column of the dataset, if it is numeric) and the physical
     row, ``record``.

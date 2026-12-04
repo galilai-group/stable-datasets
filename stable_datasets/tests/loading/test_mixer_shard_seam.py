@@ -1,4 +1,4 @@
-"""M4.5 + M4.6 seam: a ``DatasetMixer`` over real ``stream_shards`` streams (WebDataset ``.tar`` and HuggingFace Parquet) and
+"""``DatasetMixer`` + ``stream_shards`` seam: a ``DatasetMixer`` over real ``stream_shards`` streams (WebDataset ``.tar`` and HuggingFace Parquet) and
 a Lance ``StableDataset`` read through a ``CachedSource``-backed ``PlanLoader``.
 
 Every source keeps its own label range, so a batch says where each row came from. The three ``batching`` modes, the

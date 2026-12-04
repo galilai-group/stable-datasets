@@ -1,6 +1,6 @@
-"""Pure ``jax.jit`` + ``jax.vmap`` primitives and Site-2 fast-path lowerings for ``audio`` & ``ts1d`` (+ ``FittedOp``).
+"""Pure ``jax.jit`` + ``jax.vmap`` primitives and view-stage fast-path lowerings for ``audio`` & ``ts1d`` (+ ``FittedOp``).
 
-Implements exact JAX equivalents matching M2.3 PyTorch ops:
+Implements exact JAX equivalents of the PyTorch ops in ``stable_datasets.transforms.audio`` and ``.timeseries``:
 - ``RandomCrop1D``, ``Pad1D``, ``NanFill`` (``constant``/``mean``/``ffill``/``bfill`` via ``lax.associative_scan``)
 - ``InstanceNorm1D``, ``RandomGain``, ``GaussianNoise``, ``PolarityInvert``, ``RandomScale``
 - ``ChannelMask``, ``LogMelSpectrogram`` (periodic Hann + ``jnp.fft.rfft`` STFT + HTK/Slaney mel filterbank)
@@ -343,7 +343,7 @@ def jax_gaussian_noise(xs, std, seeds=None, *, rng_key=None):
     """Pure ``jax.jit`` + ``jax.vmap`` additive Gaussian noise.
 
     When ``seeds`` (pre-drawn int64 per-sample seeds) is provided, uses the exact stateless Murmur3 Box-Muller
-    generator matching M2.3 PyTorch ``GaussianNoise``. Alternatively accepts a JAX ``rng_key`` (``PRNGKey``).
+    generator matching the PyTorch ``GaussianNoise``. Alternatively accepts a JAX ``rng_key`` (``PRNGKey``).
     """
     jax, jnp = require_jax()
     arr = to_jax_array(xs)
@@ -394,7 +394,7 @@ def jax_random_scale(
     time_axis: int = 0,
     channel_axis: int | None = None,
 ):
-    """Pure ``jax.jit`` + ``jax.vmap`` amplitude scaling (scalar or per-channel matching M2.3 ``RandomScale``)."""
+    """Pure ``jax.jit`` + ``jax.vmap`` amplitude scaling (scalar or per-channel matching ``RandomScale``)."""
     jax, jnp = require_jax()
     arr = to_jax_array(xs)
 
@@ -505,7 +505,7 @@ def jax_freq_mask(xs, starts, widths, active, *, mask_value: float = 0.0, freq_a
 
 
 # ===============================================================================================================
-# 2. Pure jax.jit + jax.vmap LogMelSpectrogram (matches M2.3 compute_log_mel_spectrogram)
+# 2. Pure jax.jit + jax.vmap LogMelSpectrogram (matches the PyTorch compute_log_mel_spectrogram)
 # ===============================================================================================================
 def _hz_to_mel_np(freq_hz: np.ndarray, scale: str) -> np.ndarray:
     if scale == "htk":
@@ -547,7 +547,7 @@ def build_mel_filterbank_np(
     mel_scale: str = "htk",
     norm: str | None = None,
 ) -> np.ndarray:
-    """Triangular mel filterbank ``(n_mels, n_freqs)`` in float32 matching M2.3 ``build_mel_filterbank().T``."""
+    """Triangular mel filterbank ``(n_mels, n_freqs)`` in float32 matching the PyTorch ``build_mel_filterbank().T``."""
     f_hi = sample_rate / 2.0 if f_max is None else float(f_max)
     cache_key = (n_freqs, sample_rate, n_mels, float(f_min), f_hi, mel_scale, norm)
     cached = _MEL_FB_CACHE.get(cache_key)
@@ -590,7 +590,7 @@ def jax_log_mel_spectrogram(
     norm: str | None = None,
     time_axis: int = 0,
 ):
-    """Pure ``jax.jit`` + ``jax.vmap`` STFT -> power mel spectrogram -> log matching M2.3 ``LogMelSpectrogram``."""
+    """Pure ``jax.jit`` + ``jax.vmap`` STFT -> power mel spectrogram -> log matching the PyTorch ``LogMelSpectrogram``."""
     jax, jnp = require_jax()
     arr = to_jax_array(waveforms)
     hop = n_fft // 4 if hop_length is None else int(hop_length)
@@ -737,7 +737,7 @@ def jax_percentile_scaler_inverse(xs, q_low, scale, *, out_range: tuple[float, f
 
 
 # ===============================================================================================================
-# 4. Site-2 FAST Runners (audio.waveform_to_mel, audio.raw_waveform, ts1d.window_norm_aug)
+# 4. view-stage FAST Runners (audio.waveform_to_mel, audio.raw_waveform, ts1d.window_norm_aug)
 # ===============================================================================================================
 def _run_1d_op_jax(op: Any, val: Any, p: Mapping[str, Any], *, key: str | None = None):
     """Execute one audio / ts1d op (or fitted scaler) purely in JAX, bound to the real ``transforms`` op classes."""
@@ -860,7 +860,7 @@ def fast_jax_audio_or_ts1d(
     is_single_op: bool = False,
     **_kwargs,
 ) -> dict[str, Any]:
-    """Site-2 JAX ``FAST`` runner for ``audio.waveform_to_mel``, ``audio.raw_waveform``, and ``ts1d.window_norm_aug``."""
+    """View-stage JAX ``FAST`` runner for ``audio.waveform_to_mel``, ``audio.raw_waveform``, and ``ts1d.window_norm_aug``."""
     from ..._paths import get_path, set_path
 
     p_list = [params] if is_single_op else params

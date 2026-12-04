@@ -21,7 +21,7 @@ call for callables such as ``functools.partial(pack_loader, ds, "image", remote=
     each batch comes whole from one source, in a smooth weighted schedule (sources whose batches differ in shape or
     modality never meet in one tensor).
 
-In the first two modes each child loader runs its own compiled pipeline (GPU ``FAST`` decode and views included) on its
+In the first two modes each child loader runs its own compiled pipeline (fused GPU decode and views included) on its
 sub-batch, unchanged, and the mixer slices and concatenates the finished batches on the target device.
 
 **Epochs and quotas.** ``epoch_size`` rows (all ranks together) form an epoch; the source quotas are

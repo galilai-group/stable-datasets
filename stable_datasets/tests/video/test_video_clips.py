@@ -1,5 +1,5 @@
 """VideoStorage clips through the planner: H.264 GOP ranges and restart-JPEG frame/MCU ranges, ClipWindows placement,
-the Site-1 video FAST entries against the reference decoders, sparse tubelet decoding.
+the decode-stage video FAST entries against the reference decoders, sparse tubelet decoding.
 
 pytest stable_datasets/tests/video/test_video_clips.py      (needs ffmpeg, torchcodec, lance and PyAV)
 """

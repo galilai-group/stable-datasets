@@ -33,7 +33,7 @@ class VideoStorage(Storage):
 
     ``loader`` reads the store through the planner (``Planner`` + ``H264`` / ``JpegFrames``): a batch is clips, ``frames``
     frames ``stride`` apart placed by a :class:`~stable_datasets.loading.ClipWindows` (random by default), planned
-    as byte ranges (an MP4 clip reads the GOPs it touches; a JPEG clip the MCUs), then decoded by the ``FAST``
+    as byte ranges (an MP4 clip reads the GOPs it touches; a JPEG clip the MCUs), then decoded by the fused
     decode and view paths or the reference decoders. The first ``loader`` call indexes the store once into
     ``_clips.*`` files next to it (a JPEG store's frames are also packed into one file: the same bytes again).
 

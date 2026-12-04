@@ -1,4 +1,4 @@
-"""Pure ``jax.jit`` + ``jax.vmap`` Site-2 lowering for 3D volumes (``vol3d.chunk_crop_norm``).
+"""Pure ``jax.jit`` + ``jax.vmap`` view-stage lowering for 3D volumes (``vol3d.chunk_crop_norm``).
 
 Supports:
 
@@ -174,7 +174,7 @@ def fast_jax_vol3d_chunk_crop_norm(
     layout: LayoutType = "NHWC",
     **_kwargs,
 ) -> dict[str, Any]:
-    """Site-2 JAX ``FAST`` runner for ``vol3d.chunk_crop_norm`` on dict batches."""
+    """View-stage JAX ``FAST`` runner for ``vol3d.chunk_crop_norm`` on dict batches."""
     from ..._paths import get_path, set_path
     from ...ops import CenterCrop, Flip, Normalize, PercentileScaler, RandomCrop, ZScoreScaler
     from .audio_ts1d import jax_percentile_scaler, jax_zscore_scaler

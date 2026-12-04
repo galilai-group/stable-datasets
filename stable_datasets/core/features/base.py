@@ -1,4 +1,4 @@
-"""Core feature descriptors shared across modalities."""
+"""Feature types shared across modalities: ``Value``, ``ClassLabel``, ``Sequence`` and the ``FeatureType`` base."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Site-2 runners: vectorized torch / Triton kernels and the ``FAST`` entry functions built on them."""
+"""View-stage runners: vectorized torch / Triton kernels and the ``FAST`` entry functions built on them."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ except ImportError:  # CPU fast paths still import cleanly
 
 
 # ===============================================================================================================
-# 4. Unified CPU + GPU Site-2 View Kernels & Runners
+# 4. Unified CPU + GPU view-stage View Kernels & Runners
 # ===============================================================================================================
 def _next_pow2(n: int) -> int:
     p = 1
@@ -186,7 +186,7 @@ def _apply_photometry_torch(
             if mu_override is not None:
                 mu = mu_override
             elif is_sparse_tokens or info["contrast_pivot"] == "view":
-                # C2 view-level contrast pivot across all kept tokens/frames in the view
+                # view-level contrast pivot across all kept tokens/frames in the view
                 reduce_dims = tuple(range(1, x.ndim))
                 mu = _lum(x).mean(dim=reduce_dims, keepdim=True)
             else:
@@ -842,7 +842,7 @@ def _execute_single_stream_branch(
     reference: bool = False,
     launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
-    """Execute one matched single-stream Site-2 branch on a ``DecodedCanvas`` or batched tensor.
+    """Execute one matched single-stream view-stage branch on a ``DecodedCanvas`` or batched tensor.
 
     Returns ``None`` if the runtime tensor has incompatible channels (e.g. mixed 1-ch and 3-ch images in
     one batch) so the caller falls back cleanly to per-sample execution. ``launch`` is the branch's packed CUDA
@@ -1005,7 +1005,7 @@ def fast_img2d_dense_ssl(
     reference: bool = False,
     launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
-    """Site-2 ``FAST`` entry for ``img2d.dense_ssl``."""
+    """View-stage ``FAST`` entry for ``img2d.dense_ssl``."""
     return _execute_single_stream_branch(
         source,
         plan,
@@ -1026,7 +1026,7 @@ def fast_img2d_sparse_patches(
     reference: bool = False,
     launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
-    """Site-2 ``FAST`` entry for ``img2d.sparse_patches`` (exact ``image`` and C2 ``view`` contrast pivots)."""
+    """View-stage ``FAST`` entry for ``img2d.sparse_patches`` (exact ``image`` and approximate ``view`` contrast pivots)."""
     return _execute_single_stream_branch(
         source,
         plan,
@@ -1047,7 +1047,7 @@ def fast_video_dense_clips(
     reference: bool = False,
     launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
-    """Site-2 ``FAST`` entry for ``video.dense_clips`` (fused ``view_frames`` Triton kernel + CPU path)."""
+    """View-stage ``FAST`` entry for ``video.dense_clips`` (fused ``view_frames`` Triton kernel + CPU path)."""
     return _execute_single_stream_branch(
         source,
         plan,
@@ -1068,7 +1068,7 @@ def fast_video_sparse_patches(
     reference: bool = False,
     launch: ViewLaunch | None = None,
 ) -> torch.Tensor | None:
-    """Site-2 ``FAST`` entry for ``video.sparse_patches`` (fused ``view_patches`` with exact or C2 pivot)."""
+    """View-stage ``FAST`` entry for ``video.sparse_patches`` (fused ``view_patches`` with the exact or the view-level pivot)."""
     return _execute_single_stream_branch(
         source,
         plan,
@@ -1087,7 +1087,7 @@ def fast_img2d_paired_spatial(
     *,
     reference: bool = False,
 ) -> dict[str, Any]:
-    """Site-2 ``FAST`` entry for ``img2d.paired_spatial``: bilinear images + nearest integer masks under shared
+    """View-stage ``FAST`` entry for ``img2d.paired_spatial``: bilinear images + nearest integer masks under shared
     ``Flip`` / ``RandomResizedCrop`` (or ``Resize`` / ``RandomCrop`` / ``CenterCrop``) params, plus fused
     photometry on image fields only."""
     from ..._paths import get_path, set_path

@@ -1,4 +1,5 @@
-"""JPEG pieces shared by the token loader and the store converter, each defined once.
+"""JPEG probing, restart re-coding and encoding, shared by the planner loaders and the video store builders and
+converter (storage._video_build, storage._video_convert), each defined once.
 
 Frames travel as one byte buffer plus offsets (`buf[off[i]:off[i + 1]]` is frame i), the layout of an arrow binary
 column, so batches go between lance, numba and C without copies.

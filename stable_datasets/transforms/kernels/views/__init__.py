@@ -1,15 +1,15 @@
-"""Site-2 fused view fast paths: dense 2D SSL, sparse patch tokens, paired image+mask spatial views, and video clips.
+"""View-stage fused view fast paths: dense 2D SSL, sparse patch tokens, paired image+mask spatial views, and video clips.
 
 Every view's crop/resample, flip, color jitter (Rec.601 luma contrast + optional hue), grayscale, solarize,
-and normalize run fused in one GPU Triton pass (two when contrast jitter is active) directly from a Site-1
+and normalize run fused in one GPU Triton pass (two when contrast jitter is active) directly from a decode-stage
 padded ``DecodedCanvas`` ``(B, H_max, W_max, C)`` or decoded video clip ``(B, T, H, W, 3)`` / ``(B, T, 3, H, W)``.
 
-Registered Site-2 ``FAST`` entries (looked up statically by ``(stage="view", codec, signature, device)``):
+Registered view-stage ``FAST`` entries (looked up statically by ``(stage="view", codec, signature, device)``):
 
 - ``video.dense_clips``: fused ``view_frames`` Triton kernel (+ CPU vectorized path)
-- ``img2d.dense_ssl``: fused Triton view kernel reading directly from Site-1 padded ``DecodedCanvas``
+- ``img2d.dense_ssl``: fused Triton view kernel reading directly from decode-stage padded ``DecodedCanvas``
 - ``img2d.sparse_patches`` & ``video.sparse_patches``: fused ``view_patches`` supporting both exact
-  ``contrast_pivot="image"`` and C2 approximate ``contrast_pivot="view"``
+  ``contrast_pivot="image"`` and the approximate view-level ``contrast_pivot="view"``
 - ``img2d.paired_spatial``: fused/vectorized bilinear image + nearest-neighbor mask (preserving integer dtype)
 """
 

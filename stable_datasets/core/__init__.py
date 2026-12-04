@@ -1,7 +1,7 @@
 """Core: the dataset class, schema and feature types, builders, caching, materialization and loading entry points.
 
-Everything here is re-exported by ``stable_datasets``; the lower layers (``storage``, ``codecs``, ``transforms``,
-``loading``) are reached from these modules lazily, so importing ``stable_datasets.core`` stays light.
+Everything here is re-exported by ``stable_datasets``. ``core`` imports ``storage`` and ``codecs`` (neither needs
+torch); ``transforms`` and ``loading`` are imported on first use, so importing ``stable_datasets.core`` stays light.
 """
 
 from . import features

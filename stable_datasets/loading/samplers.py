@@ -1,17 +1,9 @@
 """Backend-aware samplers for :class:`StableDataset`.
 
-PyTorch's :class:`~torch.utils.data.DataLoader` constructs a
-:class:`~torch.utils.data.RandomSampler` when ``shuffle=True`` is
-passed. That sampler yields indices in a full-random permutation
-regardless of the underlying storage backend. For file-backed
-storage formats partitioned into shards (Arrow) or fragments
-(Lance), full-random access destroys any per-shard I/O locality
-the format was designed to exploit.
-
-This module exposes samplers that yield indices in shard-aware
-orderings, preserving the classical PyTorch API (``DataLoader(ds,
-sampler=...)``) while providing a sampler that matches the
-backend's access-pattern preferences::
+``DataLoader(ds, shuffle=True)`` uses a full-random permutation, which destroys the per-shard I/O locality of file-backed
+storage partitioned into shards (Arrow) or fragments (Lance). :class:`ShardShuffleSampler` yields indices in a
+shard-aware order instead, through the usual ``DataLoader(ds, sampler=...)`` API. It is strictly opt-in; ``shuffle=True``
+keeps working for users who need bit-exact full-random ordering::
 
     from stable_datasets.loading.samplers import ShardShuffleSampler
 
@@ -21,17 +13,8 @@ backend's access-pattern preferences::
                         num_workers=8, persistent_workers=True,
                         multiprocessing_context="spawn")
 
-``DataLoader(ds, shuffle=True)`` continues to work unchanged for
-users who need bit-exact full-random ordering (e.g. classification
-reproduction). Samplers here are strictly opt-in.
-
-See also
---------
-torch.utils.data.Sampler : base class.
-lance.sampler.ShardedFragmentSampler : Lance's own fragment
-    sampler for its native :class:`lance.torch.data.LanceDataset`
-    integration. ``ShardShuffleSampler`` is the nearest equivalent
-    exposed through the StableDataset backend protocol.
+See also ``torch.utils.data.Sampler`` (the base class) and ``lance.sampler.ShardedFragmentSampler``, Lance's own
+fragment sampler for ``lance.torch.data.LanceDataset``.
 """
 
 from __future__ import annotations

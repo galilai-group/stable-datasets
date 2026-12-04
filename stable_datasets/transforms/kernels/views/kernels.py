@@ -1,4 +1,4 @@
-"""Video clip ``view_frames`` / ``view_patches`` kernels and the Triton kernels shared by every Site-2 view."""
+"""Video clip ``view_frames`` / ``view_patches`` kernels and the Triton kernels shared by every view."""
 
 from __future__ import annotations
 
@@ -500,8 +500,8 @@ if triton is not None:
         PIVOT_FRAME: tl.constexpr,
     ):
         """Pass 2 after brightness: Rec.601 luma contrast around ``gsum`` pivot, saturation, optional hue,
-        grayscale, optional solarize, and optional normalize. Supports dense in-place, sparse in-place (C2
-        view pivot), and dense-to-sparse gather (exact full-image contrast pivot)."""
+        grayscale, optional solarize, and optional normalize. Supports dense in-place, sparse in-place (view-level
+        contrast pivot), and dense-to-sparse gather (exact full-image contrast pivot)."""
         pid = tl.program_id(0)
         dy = tl.arange(0, BH)[:, None]
         dx = tl.arange(0, BW)[None, :]

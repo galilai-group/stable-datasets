@@ -125,8 +125,8 @@ class PlanBatches(torch.utils.data.IterableDataset):
 
     ``stage`` selects what a worker does for a CUDA loader: ``"all"`` yields finished batches (CPU / JAX loaders),
     ``"ready"`` yields finished CPU batches for the CUDA stage to copy, ``"bytes"`` yields only the fetched compressed
-    bytes (Site-1 decode and views then run on the main-process CUDA stream), ``"hybrid"`` yields CPU-decoded canvases
-    (after the CPU-only prefix) whose fused Site-2 view runs on the main-process CUDA stream.
+    bytes (decode and views then run on the main-process CUDA stream), ``"hybrid"`` yields CPU-decoded canvases
+    (after the CPU-only prefix) whose fused view runs on the main-process CUDA stream.
     """
 
     def __init__(

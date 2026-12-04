@@ -11,8 +11,8 @@ inside bounded windows of shards instead, in the style of MosaicML's ``py1e`` wi
 3. Position ``p`` of the epoch order is the ``p // num_streams``-th sample of stream ``p % num_streams``.
 
 The order is one array fixed by ``(seed, epoch, shard sizes, num_streams, window)``; ``samples_consumed`` stays a global
-cursor into it, and any world size deals ``order[cursor:]`` exactly as ``EpochSampler`` always did, so elastic resume is
-unchanged. Locality comes from how ranks are dealt (see :func:`rank_slot`): the ranks of one node take positions of the
+cursor into it, and any world size deals ``order[cursor:]`` exactly as ``EpochSampler`` deals any order, so elastic resume works
+at any world size. Locality comes from how ranks are dealt (see :func:`rank_slot`): the ranks of one node take positions of the
 same ``num_streams / num_nodes`` streams, so a node reads about ``1 / num_nodes`` of the shards each epoch and keeps at
 most ``window * num_streams / num_nodes`` of them in flight.
 

@@ -1,4 +1,4 @@
-"""The fused ``ts1d`` Site-2 kernel (``NanFill`` / ``InstanceNorm1D`` / noise / scale / ``PatchMask1D`` in one pass) and
+"""The fused ``ts1d`` view-stage kernel (``NanFill`` / ``InstanceNorm1D`` / noise / scale / ``PatchMask1D`` in one pass) and
 the stateless noise it shares with the reference ops."""
 
 from __future__ import annotations

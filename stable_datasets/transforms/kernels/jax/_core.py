@@ -182,7 +182,7 @@ def convert_nchw_to_layout(arr: Any, layout: LayoutType, *, kind: str = "img2d")
 
 
 def _mix32_jax(z):
-    """MurmurHash3 32-bit finalizer in pure ``uint32`` JAX arithmetic (bit-exact with M2.3/M2.5 PyTorch ``_mix32``)."""
+    """MurmurHash3 32-bit finalizer in pure ``uint32`` JAX arithmetic (bit-exact with the PyTorch ``_mix32``)."""
     _, jnp = require_jax()
     z = z.astype(jnp.uint32)
     z = (z ^ jnp.right_shift(z, jnp.uint32(16))) * jnp.uint32(0x85EBCA6B)
@@ -191,7 +191,7 @@ def _mix32_jax(z):
 
 
 def stateless_uniform_jax(shape: tuple[int, ...], seeds, *, dtype=None):
-    """Deterministic uniform ``(0, 1)`` JAX array matching M2.3/M2.5 ``_stateless_uniform`` bit-for-bit."""
+    """Deterministic uniform ``(0, 1)`` JAX array matching the PyTorch ``_stateless_uniform`` bit-for-bit."""
     _, jnp = require_jax()
     out_dtype = jnp.float32 if dtype is None else dtype
     seeds_u32 = jnp.asarray(seeds, dtype=jnp.uint32)
@@ -212,7 +212,7 @@ def stateless_uniform_jax(shape: tuple[int, ...], seeds, *, dtype=None):
 
 
 def stateless_randn_jax(shape: tuple[int, ...], seeds, *, dtype=None):
-    """Deterministic standard normal JAX array (Box-Muller over Murmur3) matching M2.3 ``_stateless_randn``."""
+    """Deterministic standard normal JAX array (Box-Muller over Murmur3) matching the PyTorch ``_stateless_randn``."""
     _, jnp = require_jax()
     out_dtype = jnp.float32 if dtype is None else dtype
     seeds_u32 = jnp.asarray(seeds, dtype=jnp.uint32)

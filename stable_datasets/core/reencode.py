@@ -17,12 +17,12 @@ holds both, ``reencode`` works one Lance fragment at a time (:mod:`stable_datase
   ``free_source=True`` deletes each source fragment once its rows are in the sibling, for a disk too small for both.
 
 Nothing here is a journal of its own: Lance's manifest is the commit point, and the progress is metadata Lance keeps
-(a table entry in place, a transaction property in the sibling). ``materialize.json`` records the new options, the
-previous ones in its chain, so chained ``materialize`` / ``reencode`` calls warn about upscaling and double lossy
-encodes as before.
+(a table entry in place, a transaction property in the sibling). ``materialize.json`` records the new options and
+the previous ones in its chain, so chained ``materialize`` / ``reencode`` calls warn about upscaling and double lossy
+encodes.
 
-A re-encoded store is no longer what it was: ``reencode`` on a canonical cache makes that cache the re-encoded one (a
-warning says so), and datasets and loaders open on the old version should be opened again.
+``reencode`` on a canonical cache makes that cache the re-encoded one (a warning says so); datasets and loaders open on
+the old version should be opened again.
 """
 
 from __future__ import annotations

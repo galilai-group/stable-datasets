@@ -321,7 +321,7 @@ def test_killed_process_leaves_a_readable_resumable_store(tmp_path, where, after
     assert fragments(tmp_path / "store") == [PER_FRAGMENT] * FRAGMENTS
 
 
-# -- errors: the H.3 policy ---------------------------------------------------------------------------------------
+# -- errors: the ``on_error`` policy ---------------------------------------------------------------------------------------
 
 
 def rows_with_corrupt(bad: tuple[int, ...]):

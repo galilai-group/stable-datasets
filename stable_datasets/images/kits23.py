@@ -1,3 +1,5 @@
+"""KiTS23: kidney, tumour and cyst CT volumes with segmentation masks."""
+
 import os
 from pathlib import Path
 

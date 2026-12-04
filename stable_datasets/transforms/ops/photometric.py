@@ -80,7 +80,7 @@ class ColorJitter(Op):
     ``contrast_pivot`` controls how the Rec.601 luma contrast mean is computed:
 
     - ``"image"`` (default, exact): mean over each full image / frame ``(H, W)``.
-    - ``"view"`` (C2 approximation for sparse patches / multi-frame clips): mean over the visible view
+    - ``"view"`` (an approximation for sparse patches / multi-frame clips): mean over the visible view
       (kept patches when combined with ``PatchMask``, or all frames ``(T, H, W)`` for dense clips), enabling
       sparse partial MCU decoding even when ``contrast > 0``.
     """
@@ -122,7 +122,7 @@ class ColorJitter(Op):
         return out
 
     def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
-        # Zero-contrast jitter is strictly pointwise; C2 contrast_pivot="view" only reads kept patches.
+        # Zero-contrast jitter is strictly pointwise; contrast_pivot="view" only reads kept patches.
         if self.contrast == 0.0 or (self.contrast_pivot == "view" and downstream.kind == "sparse_patches"):
             return downstream.clip(shapes)
         return Regions.full(shapes)

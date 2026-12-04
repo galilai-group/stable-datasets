@@ -1,7 +1,8 @@
-"""Two-site ``FAST`` registry for static fast-path selection at loader/pipeline construction.
+"""Two-stage ``FAST`` registry for static fast-path selection at loader/pipeline construction.
 
-Fast paths are registered strictly at two fixed sites — ``"decode"`` (Site 1) and ``"view"`` (Site 2) — and
-looked up by exact static key ``(stage, codec, signature, device)``. There is no general fusion compiler.
+Fast paths are registered at two fixed stages, ``"decode"`` (planned bytes to a canvas) and ``"view"`` (fused view ops
+on the canvas), and looked up by exact static key ``(stage, codec, signature, device)``. There is no general fusion
+compiler.
 
 Lossless fast paths are active when matched (``optimize="exact"``, the default). ``optimize="approx"`` adds the
 approximate ones, ``optimize="off"`` (alias ``reference=True``) bypasses ``FAST`` cleanly for debugging and equivalence
@@ -89,7 +90,7 @@ _BUILTINS_LOADED = False
 
 
 def ensure_builtin_fast_paths() -> None:
-    """Register built-in Site-1 / Site-2 fast paths once on first registry access."""
+    """Register built-in decode-stage / view-stage fast paths once on first registry access."""
     global _BUILTINS_LOADED
     if _BUILTINS_LOADED:
         return
@@ -235,7 +236,7 @@ def register_view_torch(
     description: str = "",
     cuda_ok: Callable[[], bool] = cuda_available,
 ) -> None:
-    """Register one Site-2 ``"view"`` kernel for both PyTorch devices (``cpu`` and ``cuda``)."""
+    """Register one view-stage ``"view"`` kernel for both PyTorch devices (``cpu`` and ``cuda``)."""
     for device, suffix, label, available in (
         ("cpu", "cpu", "CPU", None),
         ("cuda", "gpu", "GPU", cuda_ok),
@@ -366,14 +367,14 @@ def list_fast(
 
 
 def decode_signature(codec: Any) -> tuple[Any, ...]:
-    """Compute the exact Site-1 ``"decode"`` signature tuple for a codec instance."""
+    """Compute the exact decode-stage ``"decode"`` signature tuple for a codec instance."""
     if hasattr(codec, "decode_signature") and callable(codec.decode_signature):
         return _normalize_signature(codec.decode_signature())
     return ("regions",)
 
 
 def view_signature(transform: Any, *, modality: str | None = None) -> tuple[Any, ...]:
-    """Compute the exact Site-2 ``"view"`` signature tuple for a v2 transform pipeline."""
+    """Compute the exact view-stage ``"view"`` signature tuple for a transform pipeline."""
     from .views import match_view_plan
 
     plan = match_view_plan(transform, modality=modality)

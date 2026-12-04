@@ -1,43 +1,18 @@
 """Lance implementation of :class:`StorageBackend`.
 
-Lance is built on Arrow: its Python API returns ``pa.Table``,
-``pa.RecordBatch``, and ``pa.Schema`` directly, with no adapter layer.
-:class:`LanceBackend` is a thin wrapper over ``lance.LanceDataset`` that
-exposes those Arrow return values through the same protocol as
-:class:`TableBackend`, so :class:`StableDataset` consumes either
-interchangeably.
+:class:`LanceBackend` is a thin, read-only wrapper over ``lance.LanceDataset`` that returns Arrow tables and batches
+through the same protocol as :class:`TableBackend`, so :class:`StableDataset` consumes either interchangeably. In-memory
+operations (``rename_column``, ``add_column``, ``map``, derived subsets) always produce a fresh :class:`TableBackend`.
 
-**Read-only.** Lance is a storage format, not a mutable in-memory
-table. In-memory operations on :class:`StableDataset`
-(``rename_column``, ``add_column``, ``map``, derived subsets) always
-produce a fresh :class:`TableBackend` over a ``pa.Table`` regardless of
-the source backend; :class:`LanceBackend` has no ``table=...``
-construction mode.
-
-**Shards = fragments.** Lance partitions datasets internally into
-*fragments*, which are the I/O units ``StableIterableDataset`` uses for
-worker sharding. ``num_shards`` returns the fragment count, and
-``iter_batches(shard_indices=...)`` iterates only those fragment
-indices.
-
-**Blob encoding is off by default.** Lance's blob encoding stores large
-binary columns out-of-line and only pays off when paired with
-``take_blobs`` and ``to_batches(blob_handling="all_binary")`` at read
-time, plus per-column field metadata at write time. The read methods
-here use plain ``take`` / ``to_batches``, which work for any Lance
-dataset regardless of whether the column was blob-encoded.
-
-**Pickling is URI-based.** ``__getstate__`` serializes only the dataset
-URI, the storage options, the Lance version and cached row/shard
-counts; ``__setstate__`` reopens by URI via ``lance.dataset(...)``.
-
-**Versions are pinned.** The backend reads one Lance version: the
-``version`` argument, else the version that it opens first. Pickled
-copies in DataLoader workers read the same version as the parent. Call
-:meth:`LanceBackend.refresh` to move to the latest version.
-
-**URIs stay strings.** ``uri`` is a local path or a URI such as
-``s3://bucket/prefix``. ``storage_options`` go to ``lance.dataset``.
+* **Shards are fragments.** ``num_shards`` is the fragment count and ``iter_batches(shard_indices=...)`` iterates only
+  those fragments, which is how ``StableIterableDataset`` shards work across workers.
+* **Plain reads.** Rows are read with ``take`` / ``to_batches``, which work whether or not a column is blob-encoded.
+* **Pickling is URI-based.** Only the dataset URI, storage options, Lance version and cached row/shard counts are
+  pickled; unpickling reopens by URI (a local path or e.g. ``s3://bucket/prefix``; ``storage_options`` go to
+  ``lance.dataset``).
+* **Versions are pinned.** The backend reads one Lance version: the ``version`` argument, else the version it opens
+  first, so pickled copies in DataLoader workers read the same version as the parent. :meth:`LanceBackend.refresh`
+  moves to the latest.
 """
 
 from __future__ import annotations

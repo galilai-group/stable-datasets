@@ -1,3 +1,12 @@
+"""stable-datasets: datasets stored once as Lance tables and loaded in batches, from local disk or object storage.
+
+``stable_datasets.load_dataset`` (or a builder such as ``images.CIFAR10``) returns a ``StableDataset``; the
+subpackages are ``core`` (datasets, schema, builders), ``storage`` (layouts, backends, sources), ``codecs``
+(image, video and audio encode/decode), ``transforms`` (ops and fused kernels) and ``loading`` (samplers, the planner
+and ``PlanLoader``). ``auto_tune``, ``stream_shards``, ``write_lance`` and ``DatasetMixer`` are exported lazily, on
+first use, so ``import stable_datasets`` stays light.
+"""
+
 __version__ = "0.0.0a1"
 
 import importlib

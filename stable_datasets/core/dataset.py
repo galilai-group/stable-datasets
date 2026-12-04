@@ -5,7 +5,7 @@ Provides :class:`StableDataset` (single split) and
 ``__getitem__``, ``__getitems__``, ``__iter__``, ``.features``, and
 ``.train_test_split()``.
 
-Architecture: three layers with strict boundaries::
+Architecture: three roles (backend, formatter, dataset) with strict boundaries::
 
     StorageBackend  -> row access, iteration, pickling (returns Columns: column -> Python values)
         |

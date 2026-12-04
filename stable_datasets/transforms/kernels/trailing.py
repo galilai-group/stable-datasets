@@ -1,7 +1,7 @@
-"""Opt-in ``torch.compile`` / ``jax.jit`` for custom callables, and trailing-op execution after Site-2 views.
+"""Opt-in ``torch.compile`` / ``jax.jit`` for custom callables, and trailing-op execution after views.
 
 Built-in high-volume trailing ops like separable ``GaussianBlur(23)`` and ``Normalize`` execute directly via
-vectorized kernels right after Site-2 without breaking Site-1/Site-2 fusion. Plain custom callables run per sample;
+vectorized kernels right after view-stage without breaking decode-stage/view-stage fusion. Plain custom callables run per sample;
 ``Compose(..., compile_custom_ops=True)`` is the explicit opt-in that compiles each of them with ``torch.compile``
 (torch tensors) or ``jax.jit`` (JAX arrays), cached per backend, falling back to eager execution with a
 ``CompileFallbackWarning`` if compilation fails, and to plain eager execution for numpy / PIL inputs. Compilation is
@@ -219,7 +219,7 @@ def run_trailing_ops(
     reference: bool = False,
     staged: dict[int, dict[str, Any]] | None = None,
 ) -> Any:
-    """Execute trailing ops cleanly after a Site-2 fused view kernel on a batched tensor ``x``.
+    """Execute trailing ops cleanly after a fused view kernel on a batched tensor ``x``.
 
     Built-in ops (e.g. separable ``GaussianBlur(23)``, ``Normalize``) run their vectorized ``apply_batch_tensor``.
     Plain custom callables run per sample, compiled when their ``Compose`` set ``compile_custom_ops=True`` unless
@@ -255,7 +255,7 @@ def run_trailing_whole_batch(
     jax_out: bool = False,
     reference: bool = False,
 ) -> Any:
-    """Run trailing ``compile_custom_ops`` callables over a whole-batch Site-2 result dict (``audio`` / ``ts1d`` / ``text`` / ...).
+    """Run trailing ``compile_custom_ops`` callables over a whole-batch view-stage result dict (``audio`` / ``ts1d`` / ``text`` / ...).
 
     Each callable reads ``source`` from ``batch`` and writes ``target``: per sample on the batch's own device for
     torch (``torch.compile``d when opted in), ``jax.jit(jax.vmap(fn))`` for JAX arrays.

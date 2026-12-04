@@ -571,7 +571,7 @@ class CompiledPipeline:
         modality: str | None = None,
         reference: bool = False,
     ):
-        """Statically resolve Site-2 ``FAST`` selection for this compiled pipeline."""
+        """Statically resolve view-stage ``FAST`` selection for this compiled pipeline."""
         from .kernels.views import select_view_fast
 
         return select_view_fast(self.transform, device=device, modality=modality, reference=reference)
@@ -703,7 +703,7 @@ class CompiledPipeline:
     ) -> dict[str, Any]:
         """Apply this compiled pipeline directly to a pre-loaded CPU, GPU, or JAX tensor batch dict (no disk decode).
 
-        When ``backend="jax"``, lowers matched Site-2 fast paths into pure ``jax.jit`` + ``jax.vmap`` kernels
+        When ``backend="jax"``, lowers matched view-stage fast paths into pure ``jax.jit`` + ``jax.vmap`` kernels
         returning ``jax.Array`` outputs in ``layout`` (default ``"NHWC"`` for JAX, ``"NCHW"`` for PyTorch).
         When ``reference=True`` or unmatched, runs the PyTorch reference path and converts outputs to ``jax.Array``
         in the requested layout.
@@ -813,7 +813,7 @@ class CompiledPipeline:
         device: str,
         layout: str | None = None,
     ) -> dict[str, Any] | None:
-        """Run the statically matched Site-2 ``FAST`` entries on ``device`` (``"jax"`` or a torch device string);
+        """Run the statically matched view-stage ``FAST`` entries on ``device`` (``"jax"`` or a torch device string);
         ``None`` when nothing matches so the caller falls back to the reference slot executor."""
         from .kernels.views import execute_view_fast_dict, match_view_plan
 

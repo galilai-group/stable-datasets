@@ -1,4 +1,4 @@
-"""The numba CPU Site-2 kernels (``transforms.kernels.views.cpu``) against the torch ``roi_align`` path they replace: same drawn
+"""The numba CPU view-stage kernels (``transforms.kernels.views.cpu``) against the torch ``roi_align`` path they replace: same drawn
 parameters, outputs within the registry's ``1/255`` view tolerance; fast-path selection and fallbacks; determinism."""
 
 from __future__ import annotations

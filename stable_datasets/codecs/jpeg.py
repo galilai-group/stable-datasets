@@ -179,7 +179,7 @@ class RestartJpeg:
         return hash((self.name, self.dct_scale))
 
     def decode_signature(self) -> tuple[str, str]:
-        """Exact Site-1 ``FAST`` signature for this codec configuration."""
+        """Exact decode-stage ``FAST`` signature for this codec configuration."""
         return ("regions", self.dct_scale)
 
     @property

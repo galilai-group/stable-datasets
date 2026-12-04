@@ -1,4 +1,4 @@
-"""Seams between the JPEG header fast pass / quarantine (H.3) and the zero-compile Pillow paths (H.2).
+"""Seams between the JPEG header fast pass / quarantine and the zero-compile Pillow paths.
 
 Each case runs on the normal path (C helpers when they build) and on a clean node with no compiler and no ``jpegtran``,
 where ``ImagePrep`` passes through, re-codes with numba, encodes with Pillow's restart-marker support and warns once.

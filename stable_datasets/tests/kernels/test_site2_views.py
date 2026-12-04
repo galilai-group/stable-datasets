@@ -1,6 +1,6 @@
-"""Parametrized Site-2 (``"view"``) fused fast-path equivalence tests, C2 contrast-pivot tests,
+"""Parametrized view-stage (``"view"``) fused fast-path equivalence tests, view-level contrast-pivot tests,
 separable ``GaussianBlur`` + ``torch.compile`` trailing fallback tests, ``explain(analyze=True)``
-Site-1 + Site-2 reporting tests, and ``@pytest.mark.gpu`` Triton equivalence & DINOv2/SimCLR benchmark tests.
+decode-stage + view-stage reporting tests, and ``@pytest.mark.gpu`` Triton equivalence & DINOv2/SimCLR benchmark tests.
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def _make_video_batch(
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# 1. Parametrized CPU equivalence over ALL registered Site-2 FAST entries vs reference=True
+# 1. Parametrized CPU equivalence over ALL registered view-stage FAST entries vs reference=True
 # ---------------------------------------------------------------------------------------------------------------
 SITE2_CASES = [
     (
@@ -240,7 +240,7 @@ def test_vol3d_sparse_patches_cpu_fast_equivalence_vs_reference():
 
 @pytest.mark.parametrize("name,modality,expected_sig,tf", SITE2_CASES, ids=[c[0] for c in SITE2_CASES])
 def test_site2_cpu_fast_equivalence_vs_reference(name, modality, expected_sig, tf):
-    """Every registered Site-2 CPU FAST entry matches reference=True on identical drawn params."""
+    """Every registered view-stage CPU FAST entry matches reference=True on identical drawn params."""
     top_sel, _, view_plan = select_view_fast(tf, device="cpu", modality=modality, reference=False)
     assert top_sel is not None and top_sel.matched
     assert top_sel.codec == modality
@@ -267,7 +267,7 @@ def test_site2_cpu_fast_equivalence_vs_reference(name, modality, expected_sig, t
 
     fast_out = compiled.apply_batch(batch, params, reference=False)
     ref_out = compiled.apply_batch(batch, params, reference=True)
-    # When PatchMask renames source -> target ("patches"), sparse Site-2 intentionally skips materializing
+    # When PatchMask renames source -> target ("patches"), sparse view-stage intentionally skips materializing
     # the intermediate dense source tensor; verify all final target outputs + passthrough keys match exactly.
     bp = view_plan.branches[0]
     assert bp is not None
@@ -427,7 +427,7 @@ def test_site2_video_channels_last_matches_channels_first():
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# 2. C2 contrast_pivot="view" vs exact "image" semantics
+# 2. contrast_pivot="view" vs exact "image" semantics
 # ---------------------------------------------------------------------------------------------------------------
 def test_color_jitter_contrast_pivot_view_vs_image():
     with pytest.raises(ValueError, match="contrast_pivot"):
@@ -450,7 +450,7 @@ def test_color_jitter_contrast_pivot_view_vs_image():
     c_img = compile_pipeline(tf_img, input_keys=["image"])
     c_view = compile_pipeline(tf_view, input_keys=["image"])
 
-    # Each mode's Site-2 FAST matches its own reference=True
+    # Each mode's view-stage FAST matches its own reference=True
     out_img_fast = c_img.apply_batch({"image": img}, params, reference=False)
     out_img_ref = c_img.apply_batch({"image": img}, params, reference=True)
     assert torch.allclose(out_img_fast["image"], out_img_ref["image"], rtol=0, atol=1e-5)
@@ -459,10 +459,10 @@ def test_color_jitter_contrast_pivot_view_vs_image():
     out_view_ref = c_view.apply_batch({"image": img}, params, reference=True)
     assert torch.allclose(out_view_fast["image"], out_view_ref["image"], rtol=0, atol=1e-5)
 
-    # With keep_ratio=0.25 and strong spatial luminance gradient, C2 view pivot differs from full-image pivot
+    # With keep_ratio=0.25 and strong spatial luminance gradient, view pivot differs from full-image pivot
     assert not torch.allclose(out_img_fast["image"], out_view_fast["image"], rtol=0, atol=1e-3)
 
-    # With keep_ratio=1.0 (all patches kept), C2 view pivot equals full-image pivot!
+    # With keep_ratio=1.0 (all patches kept), view pivot equals full-image pivot!
     tf_img_all = Compose(
         rrc, ColorJitter(0.0, 0.8, 0.0, 0.0, p=1.0, contrast_pivot="image"), PatchMask(16, keep_ratio=1.0)
     )
@@ -476,7 +476,7 @@ def test_color_jitter_contrast_pivot_view_vs_image():
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# 3. End-to-end DecodedCanvas (Site-1) -> Site-2 Fused View + PlanLoader.explain(analyze=True)
+# 3. End-to-end DecodedCanvas (decode-stage) -> view-stage Fused View + PlanLoader.explain(analyze=True)
 # ---------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "chain_name,chain,expected_view_sig",
@@ -560,7 +560,7 @@ def test_color_jitter_contrast_pivot_view_vs_image():
 def test_site1_canvas_to_site2_view_plan_loader_equivalence_and_explain(
     jpeg_store, chain_name, chain, expected_view_sig
 ):
-    """End-to-end Site-1 DecodedCanvas -> Site-2 FAST matches reference=True and reports both sites in explain()."""
+    """End-to-end decode-stage DecodedCanvas -> view-stage FAST matches reference=True and reports both sites in explain()."""
     records, source = jpeg_store
     n = len(records)
     planner = Planner(RestartJpeg(dct_scale="1/1"), records, chain, sampler=EpochSampler(n, shuffle=False), gap=16)
@@ -580,7 +580,7 @@ def test_site1_canvas_to_site2_view_plan_loader_equivalence_and_explain(
     ref_batch = next(iter(ref_loader))
     _assert_nested_close(fast_batch, ref_batch, atol=5e-4, exact_int=True)
 
-    # Verify explain(analyze=True) reports BOTH Site-1 decode and Site-2 view selections
+    # Verify explain(analyze=True) reports BOTH decode and view selections
     rep_fast = fast_loader.explain(analyze=True)
     assert rep_fast.decode_fast is not None and rep_fast.decode_fast.matched
     assert rep_fast.view_fast is not None and rep_fast.view_fast.matched
@@ -599,7 +599,7 @@ def test_site1_canvas_to_site2_view_plan_loader_equivalence_and_explain(
 
 def test_explain_reports_site2_fallback_for_unmatched_custom_callable(jpeg_store):
     records, source = jpeg_store
-    # A custom callable BEFORE RRC breaks Site-2 fusion -> cleanly falls back to reference
+    # A custom callable BEFORE RRC breaks view-stage fusion -> cleanly falls back to reference
     chain_break = Compose(lambda x: x * 0.5, RandomResizedCrop(48, scale=(0.3, 0.7)))
     planner = Planner(RestartJpeg(), records, chain_break, sampler=EpochSampler(len(records), shuffle=False))
     loader = PlanLoader(planner, source, batch_size=2, batches=1, seed=0)
@@ -609,7 +609,7 @@ def test_explain_reports_site2_fallback_for_unmatched_custom_callable(jpeg_store
     assert rep.view_fast.fallback_reason is not None
     assert "site-2 view: reference (fallback:" in str(rep)
 
-    # A custom callable AFTER RRC stays fused in Site-2 (executed via trailing op helper) and matches reference=True
+    # A custom callable AFTER RRC stays fused in view-stage (executed via trailing op helper) and matches reference=True
     chain_trail = Compose(RandomResizedCrop(48, scale=(0.3, 0.7)), lambda x: x * 0.5)
     planner_t = Planner(RestartJpeg(), records, chain_trail, sampler=EpochSampler(len(records), shuffle=False))
     fast_t = PlanLoader(planner_t, source, batch_size=2, batches=1, seed=5, reference=False)
@@ -672,7 +672,7 @@ def test_separable_gaussian_blur_23_and_trailing_compile_helper():
 @pytest.mark.gpu
 @pytest.mark.parametrize("name,modality,expected_sig,tf", SITE2_CASES, ids=[c[0] for c in SITE2_CASES])
 def test_site2_gpu_triton_equivalence_vs_reference(name, modality, expected_sig, tf):
-    """Triton GPU Site-2 kernels match CPU reference=True within <= 1 uint8 level (exact int for paired masks)."""
+    """Triton GPU view-stage kernels match CPU reference=True within <= 1 uint8 level (exact int for paired masks)."""
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
     pytest.importorskip("triton")
@@ -715,7 +715,7 @@ def test_site2_gpu_triton_equivalence_vs_reference(name, modality, expected_sig,
 
 @pytest.mark.gpu
 def test_site1_gpu_canvas_to_site2_gpu_triton_end_to_end(jpeg_store):
-    """End-to-end GPU Site-1 DecodedCanvas -> GPU Site-2 Triton kernel (dense + sparse C2 + MultiView)."""
+    """End-to-end GPU decode-stage DecodedCanvas -> GPU view-stage Triton kernel (dense + sparse view pivot + MultiView)."""
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
     pytest.importorskip("triton")
@@ -755,7 +755,7 @@ def test_site1_gpu_canvas_to_site2_gpu_triton_end_to_end(jpeg_store):
 
 @pytest.mark.gpu
 def test_gpu_dinov2_simclr_throughput_benchmark(tmp_path):
-    """Hydra qed GPU throughput benchmark for DINOv2 (2x224 + 8x96) and SimCLR (2x224) Site-1 + Site-2."""
+    """Hydra qed GPU throughput benchmark for DINOv2 (2x224 + 8x96) and SimCLR (2x224) decode-stage + view-stage."""
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
     pytest.importorskip("triton")

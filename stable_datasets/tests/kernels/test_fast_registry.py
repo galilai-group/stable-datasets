@@ -148,7 +148,7 @@ def test_extensibility_for_site2_view_and_audio_1d_entries():
         assert sel_v.matched and sel_v.name == "test.img2d_dense_ssl"
         assert sel_a.matched and sel_a.name == "test.audio_mel"
 
-        # reference=True still bypasses Site-2 entries cleanly.
+        # reference=True still bypasses view-stage entries cleanly.
         assert not select_fast("view", "raw-1d", ("audio.waveform_to_mel",), "cpu", reference=True).matched
     finally:
         unregister_fast(*view_key)
@@ -245,7 +245,7 @@ def test_view_signature_and_select_view_fast_matching():
     assert branch_sels[0][1].signature == ("video.sparse_patches", "view")
     assert branch_sels[1][1].signature == ("video.dense_clips",)
 
-    # reference=True cleanly bypasses Site-2 FAST
+    # reference=True cleanly bypasses view-stage FAST
     top_ref, branch_refs, _ = select_view_fast(mv, device="cpu", modality="video", reference=True)
     assert top_ref is not None and not top_ref.matched and top_ref.fallback_reason == "reference=True"
     assert all(not bsel.matched and bsel.fallback_reason == "reference=True" for _, bsel in branch_refs)

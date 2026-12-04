@@ -1,4 +1,4 @@
-"""Multi-worker scaling guards (production hardening H.1): ``/dev/shm`` headroom warning, ``LocalSource`` open-descriptor
+"""Multi-worker scaling guards ``/dev/shm`` headroom warning, ``LocalSource`` open-descriptor
 cap, ``RecordIndex`` physical-memory sharing (``Pss`` vs ``Rss``), and 8-rank x 8-worker (64-process) CPU stress.
 
 Everything runs on CPU in a few seconds to a minute: real spawned DataLoader workers at 2 ranks x 2 workers (a spawned

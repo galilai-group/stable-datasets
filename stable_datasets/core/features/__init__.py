@@ -1,4 +1,4 @@
-"""Feature codec modules."""
+"""Feature types: how each column's values are described, encoded to Arrow and decoded back."""
 
 from .array import Array3D, Array4D
 from .audio import Audio

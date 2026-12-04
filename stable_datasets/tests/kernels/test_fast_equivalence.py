@@ -1,4 +1,4 @@
-"""Parametrized equivalence harness comparing every registered Site-1 ``FAST`` entry against ``reference=True``
+"""Parametrized equivalence harness comparing every registered decode-stage ``FAST`` entry against ``reference=True``
 using identical drawn parameters, plus padded-canvas multi-box ``Regions`` bitwise tests, ``explain(analyze=True)``
 verification, and ``@pytest.mark.gpu`` Hydra ``qed`` equivalence & benchmark tests.
 """
@@ -179,7 +179,7 @@ def test_native_canvas_decode_matches_numpy_decoder(hetero_store_with_gray, chai
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# 2. Reusable parametrized equivalence harness over ALL registered Site-1 FAST entries
+# 2. Reusable parametrized equivalence harness over ALL registered decode-stage FAST entries
 # ---------------------------------------------------------------------------------------------------------------
 def _collect_site1_entries(device: str):
     return [e for e in list_fast(stage="decode", device=device) if e.codec == "jpeg-restart"]
@@ -261,7 +261,7 @@ def _assert_tensor_pair(
     ],
 )
 def test_site1_cpu_fast_registry_equivalence(large_store, entry, chain_name, chain):
-    """Parametrized equivalence test for EVERY registered CPU Site-1 FAST entry vs reference=True."""
+    """Parametrized equivalence test for EVERY registered CPU decode-stage FAST entry vs reference=True."""
     records, source = large_store
     n = len(records)
     dct_scale = entry.signature[1]
@@ -455,7 +455,7 @@ def test_gpu_padded_canvas_matches_cpu_bitwise(hetero_store_with_gray, chain_nam
     ],
 )
 def test_site1_gpu_fast_registry_equivalence(large_store, entry, chain_name, chain):
-    """Parametrized equivalence test for EVERY registered CUDA Site-1 FAST entry vs reference=True."""
+    """Parametrized equivalence test for EVERY registered CUDA decode-stage FAST entry vs reference=True."""
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
     pytest.importorskip("triton")

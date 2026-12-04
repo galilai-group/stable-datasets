@@ -1,4 +1,4 @@
-"""Packed host parameters of the fused CUDA Site-2 launches: one host-to-device copy per batch instead of ~11 per view.
+"""Packed host parameters of the fused CUDA view-stage launches: one host-to-device copy per batch instead of ~11 per view.
 
 A fused view launch reads a dozen small per-sample arrays (crop boxes, canvas offsets, jitter factors, flip / solarize
 flags, patch indices, ...). Copying each one with its own ``as_tensor`` costs a pageable host-to-device transfer apiece

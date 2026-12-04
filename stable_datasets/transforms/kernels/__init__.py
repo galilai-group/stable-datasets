@@ -1,4 +1,10 @@
-"""Fast GPU/Triton decode, fused view kernels (2D/video, vol3d, audio, 1D, text), and the two-site ``FAST`` registry."""
+"""Fused view kernels (2D/video, 3D volume, audio, 1D, text), the JAX backend, and the ``FAST`` registry that selects them.
+
+``FAST`` maps a static key ``(stage, codec, signature, device)`` to a fast path, chosen once when a loader or pipeline
+is built. There are two stages: ``"decode"`` turns the planned bytes into a padded canvas (for example the GPU JPEG
+decode), and ``"view"`` applies the fused view ops (crop, flip, color jitter, normalize, ...) to that canvas or to a
+batch of tensors. When nothing matches, the reference ``Op.apply`` path runs instead.
+"""
 
 from ...codecs import gpu_jpeg as _gpu_jpeg  # noqa: F401  (registers built-in Site-1 JPEG fast paths)
 from ...codecs.gpu_jpeg import DecodedCanvas, decode_canvas, decode_canvas_np, pixels_scaled_into, pixels_scaled_np

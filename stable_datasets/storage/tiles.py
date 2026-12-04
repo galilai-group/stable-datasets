@@ -6,7 +6,7 @@
     from stable_datasets.storage import TileStorage
 
     storage = TileStorage(tile=512, levels=(1, 2), min_tissue=0.05)
-    ds = Camelyon16(split="train", storage=storage)                   # or any builder that yields slides
+    ds = CAMELYON16(split="train", storage=storage)                   # or any builder that yields slides
     loader = ds.loader(64, transforms=Compose(RandomCrop(224), Flip(), Normalize()), mpp=0.5,
                        sampler=Tissue(min_fraction=0.5), workers=4)    # tiles of 0.5 microns per pixel
 
@@ -20,7 +20,7 @@ re-coded bit for bit; elsewhere the pixels are encoded once at ``quality``.
 
 ``loader`` reads the tiles through the planner (``Planner`` + ``RestartJpeg``, indexed by a per-node
 :class:`~stable_datasets.storage.record_index.RecordIndex`): a crop reads and decodes only the MCUs it covers, and
-the ``FAST`` decode and view paths apply. A pipeline with ``source=["image", "mask"]`` takes the paired path
+the fused decode and view fast paths apply. A pipeline with ``source=["image", "mask"]`` takes the paired path
 instead: whole tiles of both columns through ``PlanLoader.from_dataset`` and the fused ``img2d.paired_spatial`` view
 (bilinear image, nearest mask).
 """

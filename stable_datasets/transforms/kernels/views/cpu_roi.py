@@ -1,8 +1,8 @@
 """``torchvision.ops.roi_align`` (aligned, one box per frame) on uint8 channels-last frames, in numba.
 
 torchvision's CPU kernel is one scalar loop over float32 NCHW frames: it needs the whole canvas converted to float and
-costs ~2.5 ms for a 224 x 224 x 3 view with 2 x 2 samples per bin. This one reads the uint8 frames where they are,
-with per-axis taps computed once per frame, and writes the NCHW float32 crops in [0, 1] (the same samples, the same
+is slow for a typical view with 2 x 2 samples per bin. This one reads the uint8 frames where they are, with per-axis
+taps computed once per frame, and writes the NCHW float32 crops in [0, 1] (the same samples, the same
 weights: equal to roi_align of ``frames.float() / 255`` up to float rounding). Single-threaded and GIL-free: the
 loader's workers are the parallelism.
 """

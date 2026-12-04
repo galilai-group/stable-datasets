@@ -6,7 +6,7 @@ A CUDA loader splits every batch across two kinds of process so no worker ever c
   GPU (a plain Python / PIL / numpy callable, ``Tokenize``, ...). It hands a :class:`StagedBatch` of CPU tensors to the
   main process through PyTorch's shared-memory IPC (pinned by its ``pin_memory`` thread).
 * **CUDA stage** (the main process, one dedicated ``torch.cuda.Stream`` per loader, reused by every epoch):
-  non-blocking host-to-device copy, Site-1 GPU decode and Site-2 fused views. :func:`prefetch_cuda` runs it one batch
+  non-blocking host-to-device copy, GPU decode and view-stage fused views. :func:`prefetch_cuda` runs it one batch
   ahead of the consumer, so GPU decode and views overlap the consumer's compute on the default stream.
 """
 
@@ -138,17 +138,17 @@ class StagedBatch:
 
     ``kind``:
       * ``"ready"``: ``batch`` is a finished CPU batch; the CUDA stage only copies it to the device.
-      * ``"view"``: dataset-backed; ``src`` holds the stacked source tensors, ``params`` the drawn Site-2 parameters and
+      * ``"view"``: dataset-backed; ``src`` holds the stacked source tensors, ``params`` the drawn view-stage parameters and
         ``extras`` the collated passthrough columns. The CUDA stage runs the fused views.
       * ``"codec"``: codec-planned; ``plan`` plus the fetched compressed ``buf`` / ``piece_start`` (contiguous uint8 /
-        int64 tensors). The CUDA stage runs Site-1 GPU decode and Site-2. When the Site-1 entry has a CPU ``prepare``
+        int64 tensors). The CUDA stage runs GPU decode and the views. When the decode-stage entry has a CPU ``prepare``
         half, the worker ran it: ``canvas`` holds its result (offsets as tensors), ``plan`` is ``Plan.slim()`` and
         ``piece_start`` is empty, so the main process unpickles a few KB instead of every unit's arrays. ``views`` is the
-        Site-2 half of the same idea: every view's launch arrays packed into one buffer
+        view-stage half of the same idea: every view's launch arrays packed into one buffer
         (:func:`stable_datasets.transforms.kernels.views.prepare_view_launches`), so the main process makes one host-to-device copy
         and no per-view parameter extraction.
       * ``"hybrid"``: codec-planned and decoded on the CPU; ``src["canvas"]`` is the padded pixel canvas after the CPU
-        prefix, ``params`` its geometry and the drawn Site-2 parameters. The CUDA stage runs the fused Site-2 view.
+        prefix, ``params`` its geometry and the drawn view-stage parameters. The CUDA stage runs the fused view.
     """
 
     kind: Literal["ready", "view", "codec", "hybrid"]

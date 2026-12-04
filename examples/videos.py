@@ -1,6 +1,6 @@
 """Offline clip-storage example: encode two synthetic videos, store them as MP4 and restart-JPEG, load clips.
 
-Needs ``ffmpeg`` on PATH. Runs with no download and no GPU; FAST paths are picked per device.
+Needs ``ffmpeg`` on PATH. Runs with no download and no GPU; the fused fast paths are picked per device.
 """
 
 import subprocess

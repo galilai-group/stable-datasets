@@ -1,4 +1,4 @@
-"""CPU Site-2 view kernels (numba): ``roi_align`` crop + ``Flip`` + ``ColorJitter`` + ``Grayscale`` + ``Solarize`` +
+"""CPU view kernels (numba): ``roi_align`` crop + ``Flip`` + ``ColorJitter`` + ``Grayscale`` + ``Solarize`` +
 ``Normalize`` fused over a batch of decoded images or video clips, the CPU twin of the Triton ``_canvas_view_kernel``,
 and the separable Gaussian blur that follows them.
 
