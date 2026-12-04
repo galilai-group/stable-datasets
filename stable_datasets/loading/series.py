@@ -117,8 +117,13 @@ def plan_series_site1(
     return SeriesSite1(column, pack, crop, stage, others)
 
 
+def _in_main_process_with_cuda() -> bool:
+    return torch.utils.data.get_worker_info() is None and torch.cuda.is_available()
+
+
 def read_series_batch(spec, b: int) -> SeriesBatch:
     """Batch ``b`` of a dataset loader with a :class:`SeriesSite1`: rows, parameters, byte ranges, window."""
+    from ..fast.timeseries import gathers_kept
     from .engine import _dataset_rows_and_rngs, _estimate_columns_bytes
 
     s: SeriesSite1 = spec.series
@@ -136,14 +141,17 @@ def read_series_batch(spec, b: int) -> SeriesBatch:
         boxes = (regions.sample_ids(), regions.boxes[:, 0], regions.boxes[:, 1])
     t1 = time.perf_counter()
 
+    # stage_series hands over only the kept patches of a masked chain: the window is a worker-local transient, so it
+    # must not take shared or page-locked memory a quarter of whose bytes is all that crosses the process boundary
+    transient = spec.cuda is not None and s.stage is not None and gathers_kept(s.stage.suffix.ops)
     window, stats = s.pack.read(
         physical,
         params[0]["start"],
         s.crop.length,
         boxes=boxes,
         pad_value=s.crop._pad_value_for(s.column),
-        pin=spec.cuda is not None and torch.utils.data.get_worker_info() is None and torch.cuda.is_available(),
-        share=spec.cuda is not None and boxes is None,
+        pin=spec.cuda is not None and _in_main_process_with_cuda() and not transient,
+        share=spec.cuda is not None and boxes is None and not transient,
     )
     other_bytes = 0
     samples: list[dict[str, Any]] = [{} for _ in rows]
@@ -196,7 +204,7 @@ def stage_series(spec, sb: SeriesBatch, b: int) -> StagedBatch:
     else:
         src, params = {s.column: sb.window}, sb.params
         extras = _collate_site2_extras(sb.samples, s.stage.suffix, src, spec.ragged_keys, spec.pad_value)
-        kept = gather_kept(sb.window, s.stage.suffix.ops, params)
+        kept = gather_kept(sb.window, s.stage.suffix.ops, params, pin=_in_main_process_with_cuda())
         if kept is not None:
             src[s.column], params = kept
         staged = StagedBatch("view", src=src, params=params, extras=extras)

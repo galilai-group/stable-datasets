@@ -7,6 +7,8 @@ CPU and on the CUDA stream (``fake_cuda``), and across a preemption resume.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -248,3 +250,136 @@ def test_the_cuda_loader_never_synchronises_the_stream(tmp_path, make_tf, worker
     want = list(_loader(ds, make_tf(), reference=True))
     for a, b in zip(got, want):
         _assert_close([{k: v.cpu() for k, v in a.items()}], [b])
+
+
+SPELLINGS = {
+    "inferred": {"patch_size": (16,)},
+    "explicit": {"patch_size": 16, "dims": 1},
+}
+
+
+def _unified(norm=False, spelling="inferred"):
+    return T.Compose(
+        T.RandomCrop1D(WINDOW),
+        T.NanFill(0.0),
+        *([T.InstanceNorm1D()] if norm else []),
+        T.GaussianNoise(0.05, p=0.5),
+        T.RandomScale((0.8, 1.2), p=0.5, per_channel=True),
+        T.PatchMask(keep_ratio=0.25, mask_target="keep_idx", **SPELLINGS[spelling]),
+        warn_fusion_breaks=False,
+    )
+
+
+@pytest.mark.parametrize("spelling", sorted(SPELLINGS))
+@pytest.mark.parametrize("norm", [False, True], ids=["sparse", "dense-norm"])
+def test_unified_patch_mask_equals_patch_mask_1d_bit_for_bit(tmp_path, norm, spelling):
+    ds = _eeg_ds(tmp_path)
+    alias = list(_loader(ds, _masked(norm=norm)))
+    unified = _loader(ds, _unified(norm=norm, spelling=spelling))
+    assert unified._dataset_spec.series is not None and unified._dataset_spec.series.stage is not None
+    got = list(unified)
+    assert len(got) == len(alias)
+    for a, b in zip(got, alias):
+        assert a.keys() == b.keys()
+        for k in a:
+            assert (
+                torch.equal(a[k], b[k])
+                if not a[k].is_floating_point()
+                else torch.equal(torch.nan_to_num(a[k]), torch.nan_to_num(b[k]))
+            ), k
+    _assert_close(got, list(_loader(ds, _unified(norm=norm, spelling=spelling), reference=True)))
+
+
+@pytest.mark.parametrize("spelling", sorted(SPELLINGS))
+def test_unified_patch_mask_is_fused_and_reads_only_the_kept_patches(tmp_path, spelling):
+    ds = _eeg_ds(tmp_path)
+    report = _loader(ds, _unified(spelling=spelling), columns=["series"]).explain(analyze=True, batches=3)
+    tr = report.transform_report
+    assert "view_1d_fused" in {o.role for br in tr.branches for o in br.ops}
+    assert tr.sparse_patches
+    assert report.analyze.byte_ratio == pytest.approx(0.25 * WINDOW / STEPS)
+    alias = _loader(ds, _masked(norm=False), columns=["series"]).explain(analyze=True, batches=3)
+    assert report.analyze.byte_ratio == alias.analyze.byte_ratio
+    assert [o.role for o in tr.branches[0].ops] == [o.role for o in alias.transform_report.branches[0].ops]
+    assert tr.branches[0].decode_site == alias.transform_report.branches[0].decode_site
+
+
+def test_unified_patch_mask_hits_the_fused_ts1d_kernel():
+    from stable_datasets.fast import timeseries as fts
+    from stable_datasets.transforms.signatures import match_ops_signature
+
+    for pm in (
+        T.PatchMask(patch_size=(16,), keep_ratio=0.25),
+        T.PatchMask(patch_size=16, dims=1, keep_ratio=0.25),
+        T.PatchMask1D(16, keep_ratio=0.25),
+    ):
+        assert match_ops_signature([T.NanFill(0.0), pm]) == ("ts1d", ("ts1d.window_norm_aug",))
+        assert fts._fold_stage(pm) == 3
+    assert fts._fold_stage(T.PatchMask(patch_size=(4, 4), keep_ratio=0.25)) is None
+
+
+def test_a_read_only_dataset_directory_falls_back_to_lance_rows_with_a_warning(tmp_path):
+    import os
+    import warnings
+
+    from stable_datasets.fallbacks import PerformanceWarning
+
+    ds = _eeg_ds(tmp_path)
+    cache = ds._cache_dir
+    modes = {}
+    for root, dirs, _ in os.walk(cache):
+        for d in [root, *(os.path.join(root, x) for x in dirs)]:
+            modes[d] = os.stat(d).st_mode
+    try:
+        for d in modes:
+            os.chmod(d, 0o555)
+        if os.access(cache, os.W_OK):
+            pytest.skip("the directory stays writable for this user (root)")
+        with pytest.warns(PerformanceWarning, match="read through Lance rows"):
+            loader = _loader(ds, _masked())
+        assert loader._dataset_spec.series is None
+        assert not list(Path(cache).glob("_series.*"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _assert_close(list(loader), list(_loader(ds, _masked(), reference=True)))
+    finally:
+        for d, m in modes.items():
+            os.chmod(d, m)
+
+
+@pytest.mark.usefixtures("fake_cuda")
+@pytest.mark.parametrize("in_worker", [False, True], ids=["main", "worker"])
+@pytest.mark.parametrize("make_tf", [_dense, _masked], ids=["dense", "masked"])
+def test_a_masked_window_is_read_transient_and_only_its_kept_patches_take_shared_or_pinned_memory(
+    tmp_path, monkeypatch, make_tf, in_worker
+):
+    from types import SimpleNamespace
+
+    from stable_datasets.loading.series import read_series_batch, stage_series
+    from stable_datasets.storage import series_pack as sp
+
+    ds = _eeg_ds(tmp_path)
+    spec = _loader(ds, make_tf(), device="cuda", pin_memory=False)._dataset_spec
+    allocations = []
+    real = sp.handoff_empty
+
+    def spy(shape, dtype, *, pin=False, share=True):
+        allocations.append((tuple(shape), pin, share))
+        return real(shape, dtype)  # plain memory: neither a page-locked pool nor a worker exists here
+
+    monkeypatch.setattr(sp, "handoff_empty", spy)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.utils.data, "get_worker_info", lambda: SimpleNamespace(id=0) if in_worker else None)
+
+    sb = read_series_batch(spec, 0)
+    staged = stage_series(spec, sb, 0)
+
+    full, kept = (4, WINDOW, CHANNELS), (4, 16, CHANNELS)
+    if make_tf is _dense:  # no patches to drop: the window itself is handed over
+        assert staged.src["series"].shape == full
+        assert (full, not in_worker, True) in allocations
+    else:
+        assert [a for a in allocations if a[0] == full] == [(full, False, False)]
+        assert staged.src["series"].shape == kept
+        assert (kept, not in_worker, True) in allocations
+        assert staged.src["series"].numel() * 4 == sb.window.numel()

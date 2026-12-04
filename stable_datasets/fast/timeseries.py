@@ -12,6 +12,7 @@ Registered into the two-site ``FAST`` registry (``stage="view"``, ``codec="ts1d"
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -482,22 +483,30 @@ def _fold_block(xb, nan_fill, inorm, gain, bias, steps, patches, ov, window_len,
             ov.copy_(tok)
 
 
-def gather_kept(x, ops, params):
+def gathers_kept(ops, x=None) -> bool:
+    """Whether :func:`gather_kept` applies to ``ops``: one fused run ending in a 1D ``PatchMask``. ``x`` is the window;
+    omitted, any non-empty ``(B, T, C)`` window (the caller has not read it yet)."""
+    if not ops or not _is_series_patch_mask(ops[-1]):
+        return False
+    probe = x if x is not None else SimpleNamespace(ndim=3, shape=(1, 1, 1))
+    return _fusable_run([(op, None) for op in ops], 0, ops[0].sources[0], probe) == len(ops)
+
+
+def gather_kept(x, ops, params, *, pin=False):
     """The host half of a CUDA split of a chain that is one fused run ending in a 1D ``PatchMask``.
 
     ``x`` is the ``(B, T, C)`` CPU window. Returns ``(kept, params)``: the kept patches ``(B, S * patch, C)`` with the
     ``NanFill`` applied, and ``params`` with the mask's entry carrying the window length and the ``InstanceNorm1D``
     statistics computed over the whole window, which is everything :func:`_fold_run` needs to finish on the device
     from those patches alone: a quarter of the bytes cross the process boundary and the host-to-device copy.
-    Returns ``None`` when the chain is not of that shape.
+    ``pin`` allocates the patches page-locked, for a host-to-device copy in this process. Returns ``None`` when the
+    chain is not of that shape.
     """
     import torch
 
     from ..storage.series_pack import handoff_empty
 
-    items = list(zip(ops, params))
-    key = ops[0].sources[0] if ops else None
-    if not items or not _is_series_patch_mask(ops[-1]) or _fusable_run(items, 0, key, x) != len(items):
+    if not gathers_kept(ops, x):
         return None
     x = x if x.is_floating_point() else x.float()
     b, t, c = x.shape
@@ -508,7 +517,7 @@ def gather_kept(x, ops, params):
     if t % ps:
         raise ValueError(f"Window length {t} not divisible by patch_size {ps}")
     patch_idx = torch.as_tensor(pm_p["patch_idx"], dtype=torch.long)
-    kept = handoff_empty((b, patch_idx.shape[1] * ps, c), x.dtype)
+    kept = handoff_empty((b, patch_idx.shape[1] * ps, c), x.dtype, pin=pin)
     mean = rstd = None
     if inorm is not None:
         mean, rstd = (torch.empty((b, 1, c), dtype=x.dtype) for _ in range(2))
