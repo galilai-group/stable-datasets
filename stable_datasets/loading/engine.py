@@ -2212,8 +2212,18 @@ class PlanLoader:
             device = torch.device("cuda", torch.cuda.current_device())
         with torch.cuda.device(device):
             batches = iter(loader)
+
+        def check_deferred() -> None:
+            from ..fast.video_decode import finish_deferred_h264
+
+            finish_deferred_h264(device)
+
         yield from prefetch_cuda(
-            batches, lambda staged: self._finish_staged(staged, device), device, streams=self._cuda_streams
+            batches,
+            lambda staged: self._finish_staged(staged, device),
+            device,
+            streams=self._cuda_streams,
+            on_done=check_deferred,
         )
 
     def close(self) -> None:

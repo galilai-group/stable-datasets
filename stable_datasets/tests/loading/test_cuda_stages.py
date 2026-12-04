@@ -812,3 +812,37 @@ def test_cuda_custom_callable_escape_hatch_feeds_the_cuda_stage(tmp_path):
     for a, b in zip(loader, ref):
         assert torch.allclose(a["image"].cpu(), b["image"], atol=2.0 / 255)
     loader.close()
+
+
+def test_prefetch_on_done_runs_after_the_last_batch_but_not_on_early_exit_or_errors():
+    calls = []
+    batches = lambda: iter([StagedBatch("ready", index=i) for i in range(2)])  # noqa: E731
+
+    out = list(
+        prefetch_cuda(batches(), lambda s: s.index, "cuda", runtime=FakeCuda(), on_done=lambda: calls.append(1))
+    )
+    assert out == [0, 1] and calls == [1]
+
+    gen = prefetch_cuda(batches(), lambda s: s.index, "cuda", runtime=FakeCuda(), on_done=lambda: calls.append(2))
+    next(gen)
+    gen.close()
+    assert calls == [1]
+
+    def boom(s):
+        raise RuntimeError("decode failed")
+
+    with pytest.raises(RuntimeError, match="decode failed"):
+        list(prefetch_cuda(batches(), boom, "cuda", runtime=FakeCuda(), on_done=lambda: calls.append(3)))
+    assert calls == [1]
+
+
+def test_on_done_error_surfaces_after_the_final_batch_was_yielded():
+    def fail():
+        raise ValueError("deferred")
+
+    gen = prefetch_cuda(
+        iter([StagedBatch("ready", index=0)]), lambda s: s.index, "cuda", runtime=FakeCuda(), on_done=fail
+    )
+    assert next(gen) == 0
+    with pytest.raises(ValueError, match="deferred"):
+        next(gen)

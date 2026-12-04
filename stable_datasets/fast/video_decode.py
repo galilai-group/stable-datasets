@@ -272,6 +272,18 @@ def fast_decode_h264_cuda(
     return _canvas_of(plan, planner, canvas)
 
 
+def finish_deferred_h264(device) -> None:
+    """Raise the H.264 error flag ``gpu_h264.decode(defer=True)`` left for ``device``: the one nothing else reads once
+    a loader's last batch has decoded. A no-op unless the GPU decoder ran in this process."""
+    import sys
+
+    import torch
+
+    mod = sys.modules.get(f"{__package__}.gpu_h264")
+    if mod is not None:
+        mod._raise_pending(torch.device(device))
+
+
 @dataclass(frozen=True)
 class _FramePlan:
     record: np.ndarray
@@ -295,7 +307,7 @@ def _frame_plan(plan, planner, piece_start):
     )
     sample = plan.units.sample()
     frame_of = plan.units.ids // per[sample]
-    big = int(frame_of.max(initial=0)) + 2
+    big = int(max(plan.clip.max(initial=0), frame_of.max(initial=0))) + 2  # clips list frames a sparse view skips
     slot = (
         np.searchsorted((np.arange(n)[:, None] * big + plan.clip).ravel(), sample * big + frame_of) - sample * frames
     )

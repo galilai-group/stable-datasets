@@ -336,6 +336,7 @@ def prefetch_cuda(
     *,
     runtime: Any = None,
     streams: dict[str, Any] | None = None,
+    on_done: Callable[[], None] | None = None,
 ) -> Iterator[Any]:
     """Run ``finish`` (H2D + GPU decode + views) on a dedicated CUDA stream, one batch ahead of the consumer.
 
@@ -348,6 +349,9 @@ def prefetch_cuda(
     computes on the default stream. Before yielding, the consumer's current stream waits on the loader stream and every
     CUDA tensor is ``record_stream``-ed on it, so the caching allocator never reuses their memory early. Host buffers
     stay referenced until the stream's event for them completes (a non-blocking copy may still be reading them).
+
+    ``on_done`` runs once the last batch has been yielded and the consumer asked for more: a check a decoder deferred
+    past its final batch. It does not run when the iterator is closed early or an exception is propagating.
     """
     rt = _TorchCuda if runtime is None else runtime
     key = str(device)
@@ -380,6 +384,8 @@ def prefetch_cuda(
                 in_flight.popleft()
             yield pending
             pending = upcoming
+        if on_done is not None:
+            on_done()
     finally:
         stream.synchronize()
         in_flight.clear()
