@@ -52,8 +52,13 @@ def trailing_key(j: int, name: str) -> str:
     return f"{TRAILING_PREFIX}{j}:{name}"
 
 
-def launch_meta(info: dict[str, Any], vh: np.ndarray, vw: np.ndarray) -> dict[str, Any]:
-    """The host scalars and flags of a fused launch, derived once from :func:`extract_branch_arrays`'s ``info``."""
+def launch_meta(
+    info: dict[str, Any], vh: np.ndarray, vw: np.ndarray, ly0: np.ndarray | None = None, lx0: np.ndarray | None = None
+) -> dict[str, Any]:
+    """The host scalars and flags of a fused launch, derived once from :func:`extract_branch_arrays`'s ``info``.
+
+    ``zero_offsets`` / ``uniform_hw`` say whether every sample's valid region starts at its canvas slot's origin and has
+    the same size, which the tensor-core video kernels (they read whole canvases) require."""
     boxes = info["boxes"]
     sr = info["sr"]
     hue, sol, patch_idx = info["hue"], info["solarize"], info["patch_idx"]
@@ -79,6 +84,8 @@ def launch_meta(info: dict[str, Any], vh: np.ndarray, vw: np.ndarray) -> dict[st
         else 0.0,
         "vh0": int(vh[0]) if len(vh) else 0,
         "vw0": int(vw[0]) if len(vw) else 0,
+        "zero_offsets": not ((ly0 is not None and np.any(ly0)) or (lx0 is not None and np.any(lx0))),
+        "uniform_hw": bool(len(vh) and np.all(vh == vh[0]) and np.all(vw == vw[0])),
         "s_sp": None if patch_idx is None else int(patch_idx.shape[1]),
     }
 

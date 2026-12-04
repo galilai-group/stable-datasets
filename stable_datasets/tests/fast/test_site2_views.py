@@ -308,6 +308,73 @@ def test_site2_paired_spatial_preserves_integer_and_bool_mask_dtypes():
         assert torch.allclose(fast_out["image"], ref_out["image"], rtol=0, atol=5e-4)
 
 
+def _video_launch_meta(*, contrast=0.4, pivot="image", sparse=False, canvas=(96, 112), ly0=None, lx0=None, vh=None):
+    """The host ``meta`` of a video launch over a ``(2, 4, *canvas, 3)`` uint8 canvas, with geometry overrides."""
+    from stable_datasets.fast.views.launch import launch_meta
+    from stable_datasets.fast.views.runners import _unpack_source_for_canvas, extract_branch_arrays
+
+    ops = [
+        RandomResizedCrop(64, scale=(0.4, 0.9), source="video"),
+        Flip(p=0.5, source="video"),
+        ColorJitter(0.4, contrast, 0.2, 0.0, p=1.0, contrast_pivot=pivot, source="video"),
+        Normalize(source="video"),
+    ]
+    if sparse:
+        ops.append(
+            PatchMask(patch_size=16, keep_ratio=0.35, source="video", target="patches", mask_target="patch_idx")
+        )
+    tf = Compose(*ops)
+    _, _, view_plan = select_view_fast(tf, device="cpu", modality="video", reference=False)
+    plan = view_plan.branches[0]
+    src = torch.zeros((2, 4, *canvas, 3), dtype=torch.uint8)
+    params = tf.draw(np.random.default_rng(0), {"video": np.tile(canvas, (2, 1))})
+    t, ly, lx, h, w, frames, _, origins, ch_last = _unpack_source_for_canvas(src)
+    info = extract_branch_arrays(plan, params, origins)
+    meta = launch_meta(
+        info, h if vh is None else np.asarray(vh), w, ly if ly0 is None else np.asarray(ly0),
+        lx if lx0 is None else np.asarray(lx0),
+    )  # fmt: skip
+    return meta, t, frames, ch_last
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "sparse", "expected"),
+    [
+        ({}, False, True),
+        ({"contrast": 0.0}, False, True),
+        ({"pivot": "view"}, False, False),
+        ({"contrast": 0.0, "pivot": "view"}, False, True),
+        ({"pivot": "view"}, True, True),
+        ({"pivot": "image"}, True, False),
+        ({"ly0": [3, 0]}, False, False),
+        ({"lx0": [0, 5]}, True, False),
+        ({"vh": [96, 80]}, False, False),
+        ({"vh": [80, 80]}, False, False),
+        ({"canvas": (64, 64)}, False, True),
+    ],
+    ids=[
+        "dense",
+        "dense-no-contrast",
+        "dense-view-pivot",
+        "dense-view-pivot-no-contrast",
+        "sparse-view-pivot",
+        "sparse-frame-pivot",
+        "mcu-offset-ly0",
+        "mcu-offset-lx0",
+        "ragged-valid-height",
+        "uniform-but-short-valid-height",
+        "small-canvas",
+    ],
+)
+def test_tensor_core_video_dispatch_needs_uniform_geometry_and_the_kernels_pivot(kwargs, sparse, expected):
+    """The CPU-checkable half of the Triton dispatch: the tensor-core kernels ignore ``ly0/lx0/vh/vw`` and pivot dense
+    contrast per frame, so any canvas or jitter they cannot honour goes to the generic kernel."""
+    from stable_datasets.fast.views.runners import use_tensor_core_video
+
+    meta, canvas, frames, ch_last = _video_launch_meta(sparse=sparse, **kwargs)
+    assert use_tensor_core_video(meta, canvas, frames, ch_last, sparse) is expected
+
+
 @pytest.mark.parametrize("norm", [Normalize(mean=(0.5,), std=(0.25,)), Normalize()], ids=["len1", "default3"])
 @pytest.mark.parametrize("patches", [False, True], ids=["dense", "sparse"])
 def test_site2_normalize_on_one_channel_images_matches_reference_width(norm, patches):

@@ -262,7 +262,7 @@ def make_view_launch_parts(plan: BranchViewPlan, branch_params: Any, geometry: A
     ``arrays`` also carries the branch's trailing-op parameters, so one copy stages the whole branch."""
     ly0, lx0, vh, vw, origins = canvas_geometry(geometry, base_boxes)
     info = extract_branch_arrays(plan, branch_params, origins)
-    meta = launch_meta(info, vh, vw)
+    meta = launch_meta(info, vh, vw, ly0, lx0)
     return meta, {**launch_arrays(info, meta, ly0, lx0, vh, vw), **branch_trailing_arrays(plan, branch_params)}
 
 
@@ -314,9 +314,40 @@ def _pack_single_launch(
     info: dict[str, Any], ly0, lx0, vh, vw, src_t: torch.Tensor, trailing: dict[str, np.ndarray] | None = None
 ) -> ViewLaunch:
     """One branch's launch inputs (and its trailing ops' parameters) packed and copied to ``src_t``'s device at once."""
-    meta = launch_meta(info, vh, vw)
+    meta = launch_meta(info, vh, vw, ly0, lx0)
     packed = pack_launches([(meta, {**launch_arrays(info, meta, ly0, lx0, vh, vw), **(trailing or {})})])
     return packed.to(src_t.device).launch(0)
+
+
+def use_tensor_core_video(m: dict[str, Any], src_t: torch.Tensor, frames_t: int, ch_last: bool, sparse: bool) -> bool:
+    """Whether a video launch can take the tensor-core ``view_frames`` / ``view_patches`` kernels instead of the generic
+    canvas kernel.
+
+    Those kernels read every sample as the whole ``(T, H, W, 3)`` canvas: they ignore each sample's own offset
+    (``ly0`` / ``lx0``, nonzero for a JPEG crop that starts mid-MCU) and valid size (``vh`` / ``vw``, smaller than the
+    canvas when clips of different sizes are padded together), and the dense kernel pivots contrast per frame only. Any
+    of those makes the generic kernel, which honours them, the only correct one."""
+    if not (
+        frames_t >= 1
+        and src_t.ndim == 5
+        and ch_last
+        and src_t.is_contiguous()
+        and src_t.dtype == torch.uint8
+        and m["out_h"] == m["out_w"]
+        and m["out_h"] % PATCH == 0
+        and (not sparse or tuple(m["patch_hw"]) == (PATCH, PATCH))
+        and not m["has_hue"]
+        and not m["has_sol"]
+        and m["apply_norm"]
+        and m["uniform_sr"]
+    ):
+        return False
+    pivot_frame = m["contrast_pivot"] != "view"
+    if m["has_contrast"] and (pivot_frame == sparse):
+        return False  # sparse tokens pivot per view only; dense frames per frame only
+    if not (m["zero_offsets"] and m["uniform_hw"] and (m["vh0"], m["vw0"]) == tuple(src_t.shape[2:4])):
+        return False
+    return 16 * m["max_side"] / m["out_h"] + 4 <= 64 and 64 <= min(m["vh0"], m["vw0"])
 
 
 def _launch_canvas_triton(
@@ -369,45 +400,28 @@ def _launch_canvas_triton(
     std = m["std"]
 
     # Fast dispatch to tensor-core video _view_kernel when uniform clip meets all tensor-core preconditions.
-    if (
-        frames_t >= 1
-        and src_t.ndim == 5
-        and ch_last
-        and src_t.is_contiguous()
-        and is_uint8
-        and out_h == out_w
-        and out_h % PATCH == 0
-        and (not sparse or (ph == PATCH and pw == PATCH))
-        and not has_hue
-        and not has_sol
-        and apply_norm
-        and m["uniform_sr"]
-        and (not sparse or not need_pass2 or not pivot_frame)
-    ):
-        h_in, w_in = m["vh0"], m["vw0"]
-        max_side = m["max_side"]
-        if 16 * max_side / out_h + 4 <= 64 and 64 <= min(h_in, w_in):
-            box_xyxy = box_t[:, [1, 0, 3, 2]].contiguous()
-            views_p = Views(
-                box=box_xyxy,
-                flip=flip_t.bool(),
-                jitter=jit_t if has_jitter else None,
-                size=out_h,
-                sampling_ratio=m["sr0"],
-                B=b,
-                max_side=max_side,
-            )
-            if not sparse:
-                return view_frames(src_t, views_p, mean=mean, std=std)
-            sp_idx = f["patch_idx"].to(torch.int64)  # (B, S_sp)
-            t_off = torch.arange(frames_t, dtype=torch.int64, device=dev) * (gh * gw)
-            st_idx = (t_off[None, :, None] + sp_idx[:, None, :]).reshape(b, frames_t * sp_idx.shape[1])
-            piv = "view" if not pivot_frame else "frame"
-            toks = view_patches(src_t, views_p, st_idx, pivot=piv, mean=mean, std=std)
-            s_sp = sp_idx.shape[1]
-            if m["patch_flatten"]:
-                return toks.view(b, frames_t, s_sp, 3 * PATCH * PATCH)
-            return toks.view(b, frames_t, s_sp, 3, PATCH, PATCH)
+    if use_tensor_core_video(m, src_t, frames_t, ch_last, sparse):
+        box_xyxy = box_t[:, [1, 0, 3, 2]].contiguous()
+        views_p = Views(
+            box=box_xyxy,
+            flip=flip_t.bool(),
+            jitter=jit_t if has_jitter else None,
+            size=out_h,
+            sampling_ratio=m["sr0"],
+            B=b,
+            max_side=m["max_side"],
+        )
+        if not sparse:
+            return view_frames(src_t, views_p, mean=mean, std=std)
+        sp_idx = f["patch_idx"].to(torch.int64)  # (B, S_sp)
+        t_off = torch.arange(frames_t, dtype=torch.int64, device=dev) * (gh * gw)
+        st_idx = (t_off[None, :, None] + sp_idx[:, None, :]).reshape(b, frames_t * sp_idx.shape[1])
+        piv = "view" if not pivot_frame else "frame"
+        toks = view_patches(src_t, views_p, st_idx, pivot=piv, mean=mean, std=std)
+        s_sp = sp_idx.shape[1]
+        if m["patch_flatten"]:
+            return toks.view(b, frames_t, s_sp, 3 * PATCH * PATCH)
+        return toks.view(b, frames_t, s_sp, 3, PATCH, PATCH)
 
     # General Triton _canvas_view_kernel path (handles DecodedCanvas, heterogeneous bounds, hue, solarize, any size/patch)
     if sparse:
