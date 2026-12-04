@@ -984,6 +984,8 @@ def _execute_single_stream_branch_jax(
     sol_j = jnp.asarray(info["solarize"], dtype=jnp.bool_) if has_sol else jnp.zeros(b, dtype=jnp.bool_)
 
     ch_count = src_j.shape[-1] if ch_last else src_j.shape[-3]
+    if info["apply_norm"] and not info["norm_scalar"] and ch_count != len(info["mean"]):
+        return None  # the reference broadcasts a per-channel Normalize to its own width: let it run
     mean_vals = info["mean"][:ch_count] if len(info["mean"]) >= ch_count else (info["mean"][0],) * ch_count
     std_vals = info["std"][:ch_count] if len(info["std"]) >= ch_count else (info["std"][0],) * ch_count
     mean_j = jnp.asarray(mean_vals, dtype=jnp.float32)

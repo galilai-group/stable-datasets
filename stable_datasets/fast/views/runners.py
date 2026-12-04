@@ -99,8 +99,10 @@ def extract_branch_arrays(
         sol_thresh = float(sol_op.threshold)
 
     apply_norm = plan.norm_idx is not None
+    norm_scalar = False
     if apply_norm:
         norm_op = plan.ops[plan.norm_idx]
+        norm_scalar = len(norm_op.mean) == 1
         mean = norm_op.mean if len(norm_op.mean) == 3 else (norm_op.mean[0],) * 3
         std = norm_op.std if len(norm_op.std) == 3 else (norm_op.std[0],) * 3
     else:
@@ -132,6 +134,7 @@ def extract_branch_arrays(
         "solarize": solarize,
         "sol_thresh": sol_thresh,
         "apply_norm": apply_norm,
+        "norm_scalar": norm_scalar,
         "mean": mean,
         "std": std,
         "patch_idx": patch_idx,
@@ -213,7 +216,10 @@ def _apply_photometry_torch(
 
     if info["apply_norm"]:
         m, s = _channel_constants(tuple(info["mean"]), tuple(info["std"]), dtype, dev)
-        x = (x - m.view(3, 1, 1)) / s.view(3, 1, 1)
+        if info.get("norm_scalar"):
+            x = (x - m[0]) / s[0]  # a length-1 Normalize is a scalar for any channel count, as in the reference
+        else:
+            x = (x - m.view(3, 1, 1)) / s.view(3, 1, 1)
 
     return x
 

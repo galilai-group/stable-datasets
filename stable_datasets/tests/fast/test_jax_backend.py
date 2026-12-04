@@ -282,6 +282,20 @@ def test_jax_default_layout_is_nhwc_and_torch_default_is_nchw():
     assert isinstance(nhwc_torch, torch.Tensor) and nhwc_torch.shape == (3, 32, 32, 3)
 
 
+@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
+@pytest.mark.parametrize("norm", [Normalize(mean=(0.5,), std=(0.25,)), Normalize()], ids=["len1", "default3"])
+def test_normalize_on_one_channel_images_has_the_reference_channel_count_in_jax(norm, layout):
+    tf = Compose(RandomResizedCrop(32, scale=(0.4, 0.9)), Flip(p=0.5), norm)
+    compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
+    g = torch.Generator().manual_seed(3)
+    batch = {"image": torch.randint(0, 256, (3, 1, 40, 40), generator=g, dtype=torch.uint8)}
+    params = compiled.draw(np.random.default_rng(8), {"image": np.tile([40, 40], (3, 1))})
+    ref = compiled.apply_batch(batch, params, reference=True)["image"]
+    assert ref.shape[1] == (len(norm.mean) if len(norm.mean) > 1 else 1)
+    out = compiled.apply_batch(batch, params, backend="jax", layout=layout)["image"]
+    _assert_close(out, _to_layout(ref, layout, "image"), what=f"1-channel Normalize/{layout}")
+
+
 def test_apply_batch_accepts_nhwc_jax_arrays_as_input():
     tf = Compose(RandomResizedCrop(32, scale=(0.4, 1.0)), Flip(), ColorJitter(0.4, 0.4, 0.2, 0.05, p=0.9), Normalize())
     compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)

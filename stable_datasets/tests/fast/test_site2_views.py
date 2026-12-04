@@ -308,6 +308,36 @@ def test_site2_paired_spatial_preserves_integer_and_bool_mask_dtypes():
         assert torch.allclose(fast_out["image"], ref_out["image"], rtol=0, atol=5e-4)
 
 
+@pytest.mark.parametrize("norm", [Normalize(mean=(0.5,), std=(0.25,)), Normalize()], ids=["len1", "default3"])
+@pytest.mark.parametrize("patches", [False, True], ids=["dense", "sparse"])
+def test_site2_normalize_on_one_channel_images_matches_reference_width(norm, patches):
+    """A length-1 ``Normalize`` is a scalar on any channel count (1 channel stays 1); a length-3 one broadcasts a
+    1-channel image to its own 3 channels. The fused path must give the reference's shape and values."""
+    ops = [RandomResizedCrop(32, scale=(0.4, 0.9)), Flip(p=0.5), norm]
+    if patches:
+        ops.append(PatchMask(patch_size=16, keep_ratio=0.5, target="patches", mask_target="patch_idx"))
+    tf = Compose(*ops)
+    top_sel, _, view_plan = select_view_fast(tf, device="cpu", modality="img2d", reference=False)
+    assert top_sel is not None and top_sel.matched and view_plan is not None and view_plan.matched_all
+    g = torch.Generator().manual_seed(3)
+    batch = {"image": torch.randint(0, 256, (3, 1, 40, 40), generator=g, dtype=torch.uint8)}
+    compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
+    params = compiled.draw(np.random.default_rng(8), {"image": np.tile([40, 40], (3, 1))})
+    key = "patches" if patches else "image"
+    ref = compiled.apply_batch(batch, params, reference=True)[key]
+    fast = compiled.apply_batch(batch, params)[key]
+    direct = execute_view_fast_dict(batch, view_plan, params, device="cpu")
+    assert direct is not None
+    width = len(norm.mean) if len(norm.mean) > 1 else 1
+    if patches:
+        assert ref.shape[-1] == width * 16 * 16  # flattened (B, S, C * ph * pw) tokens
+    else:
+        assert ref.shape[1] == width
+    for got in (fast, direct[key]):
+        assert got.shape == ref.shape
+        torch.testing.assert_close(got, ref, atol=5e-4, rtol=0)
+
+
 def test_site2_video_channels_last_matches_channels_first():
     vid_ncthw = _make_video_batch(2, 4, 64, 80, seed=31, ch_last=False)
     vid_nthwc = vid_ncthw.permute(0, 1, 3, 4, 2).contiguous()
