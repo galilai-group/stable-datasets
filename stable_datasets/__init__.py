@@ -1,5 +1,8 @@
 __version__ = "0.0.0a1"
 
+import importlib
+import importlib.util
+
 from . import images, timeseries, video
 from .codecs import AudioPrep, ImagePrep, SeriesPrep, TextPrep, VideoPrep
 from .core import (
@@ -37,26 +40,25 @@ from .core import (
 from .storage import ResizedImageStorage
 
 
+_LAZY = {
+    "auto_tune": ".loading.tuning",
+    "stream_shards": ".loading.shards",
+    "write_lance": ".storage.lance_writer",
+    "DatasetMixer": ".loading.mixing",
+}
+_NEEDS_TORCH = ("DatasetMixer", "stream_shards")
+
+
 def __getattr__(name):
     # Lazy exports: each pulls in the planner or loader machinery, so import it on first use and keep
     # ``import stable_datasets`` light.
-    if name == "auto_tune":
-        from .loading.tuning import auto_tune
+    if name not in _LAZY:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(importlib.import_module(_LAZY[name], __name__), name)
 
-        return auto_tune
-    if name == "stream_shards":
-        from .loading.shards import stream_shards
 
-        return stream_shards
-    if name == "write_lance":
-        from .storage.lance_writer import write_lance
-
-        return write_lance
-    if name == "DatasetMixer":
-        from .loading.mixing import DatasetMixer
-
-        return DatasetMixer
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def __dir__():
+    return sorted({*globals(), *_LAZY})
 
 
 __all__ = [
@@ -104,3 +106,11 @@ __all__ = [
     "stream_shards",
     "write_lance",
 ]
+
+
+try:
+    _has_torch = importlib.util.find_spec("torch") is not None
+except ImportError:
+    _has_torch = False
+if not _has_torch:  # ``from stable_datasets import *`` must not trip over the names that cannot load without torch
+    __all__ = [name for name in __all__ if name not in _NEEDS_TORCH]

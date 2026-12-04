@@ -57,6 +57,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 
 import numpy as np
 
+from ...core.fallbacks import warn_once
 from .ranges import as_ranges
 from .stats import CacheStats
 
@@ -175,7 +176,9 @@ class CachedSource:
             scheduled and not yet local at once; ``prefetch_threads``: background fetch threads per process.
         touch_interval: seconds between recency updates of one hot block (0: every hit; tests of LRU order use 0).
         wait_timeout: seconds a read waits for a block another process is downloading before it reads the upstream itself.
-        file_sizes: the files' sizes if the caller knows them (saves one ``HEAD`` per object per node).
+        file_sizes: the files' sizes if the caller knows them (saves the ``HEAD`` per object and process that reads an
+            object's size and version; the cache is then keyed by size alone, so an object overwritten with a file of the
+            same size is not detected).
         rebuild: ``None``: rebuild from disk when no other process uses the cache (the default); ``True``: always;
             ``False``: never (also what an unpickled source does not skip: it uses ``None``).
     """
@@ -387,7 +390,8 @@ class CachedSource:
         """``(size, version)`` of the origin file, read once per process: a local file's ``(size, mtime_ns)``, an object's
         size and ETag / modification time from one ``HEAD``. The version is part of the cache key, so overwriting a file
         starts a fresh entry instead of serving the old bytes (or the old size). ``file_sizes`` stand in for the
-        ``HEAD`` of an object store, which then versions by size alone."""
+        ``HEAD`` of an object store, which then versions by size alone. When the ``HEAD`` fails (origin unreachable) and
+        the cache already holds a version of the file, that version is served, with one warning."""
         got = self._origin_cache.get(fid)
         if got is not None:
             return got
@@ -404,10 +408,41 @@ class CachedSource:
         else:
             ask = getattr(self.upstream, "file_version", None)
             if callable(ask):
-                size, version = ask(fid)
-                got = (int(size), version)
+                try:
+                    size, version = ask(fid)
+                    got = (int(size), version)
+                except Exception as e:
+                    got = self._recorded_origin(fid)
+                    if got is None:
+                        raise
+                    warn_once(
+                        f"cached-source:origin-unreachable:{self._ident(fid)}",
+                        f"cannot reach {f!r} to check its version ({type(e).__name__}: {e}); serving the copy in the cache",
+                    )
         self._origin_cache[fid] = got
         return got
+
+    def _recorded_origin(self, fid: int) -> tuple[int, str] | None:
+        """``(size, version)`` of the newest cached version of ``files[fid]``, or None when the cache has none."""
+        ident, unit = self._ident(fid), (self.block_size if self.mode == "block" else "full")
+        best = None
+        try:
+            entries = list(os.scandir(self.cache_dir))
+        except OSError:
+            return None
+        for entry in entries:
+            meta = os.path.join(entry.path, "meta.json")
+            try:
+                with open(meta) as f:
+                    body = json.load(f)
+                if body.get("file") != ident or body.get("unit") != unit or "version" not in body:
+                    continue
+                stamp = os.path.getmtime(meta)
+                if best is None or stamp > best[0]:
+                    best = (stamp, int(body["size"]), body["version"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return None if best is None else (best[1], best[2])
 
     def _dir_key(self, fid: int) -> str:
         unit = self.block_size if self.mode == "block" else "full"
@@ -425,7 +460,14 @@ class CachedSource:
         if not os.path.exists(meta):
             size = self.file_size(fid)
             os.makedirs(d, exist_ok=True)
-            body = {"owner": OWNER, "file": self._ident(fid), "size": size, "unit": unit, "evictable": True}
+            body = {
+                "owner": OWNER,
+                "file": self._ident(fid),
+                "size": size,
+                "unit": unit,
+                "version": self._origin(fid)[1],
+                "evictable": True,
+            }
             _atomic_write(meta, json.dumps(body).encode())
         self._dirs[fid] = d
         return d

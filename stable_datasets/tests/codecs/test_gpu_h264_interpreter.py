@@ -37,7 +37,7 @@ def test_prepare_device_equals_the_host_preparation():
     run(
         """
         import numpy as np, torch
-        from stable_datasets.transforms.kernels import gpu_h264
+        from stable_datasets.codecs import gpu_h264
         from stable_datasets.storage._mp4_store import encode, read_slice_index, slice_index
 
         rng = np.random.default_rng(0)
@@ -70,7 +70,7 @@ def test_to_canvas_equals_yuv420_to_rgb():
         """
         import numpy as np, torch
         from stable_datasets.codecs.video import yuv420_to_rgb
-        from stable_datasets.transforms.kernels import gpu_h264
+        from stable_datasets.codecs import gpu_h264
 
         rng = np.random.default_rng(0)
         F, HP, WP, T = 5, 48, 64, 3
@@ -103,7 +103,7 @@ def test_decode_scratch_pool_is_reused_and_only_grows():
     run(
         """
         import torch
-        from stable_datasets.transforms.kernels import gpu_h264
+        from stable_datasets.codecs import gpu_h264
 
         a = gpu_h264._buffers("cpu", 8, 2, 3, 16)
         b = gpu_h264._buffers("cpu", 6, 2, 3, 12)  # a smaller batch: views of the same memory

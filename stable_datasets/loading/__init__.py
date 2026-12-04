@@ -82,6 +82,10 @@ def __getattr__(
     return getattr(importlib.import_module(f"{__name__}.{_WHERE[name]}"), name)
 
 
+def __dir__():
+    return sorted({*globals(), *_WHERE})
+
+
 __all__ = [
     "AnalyzeStats",
     "ClassBalanced",

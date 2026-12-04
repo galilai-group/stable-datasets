@@ -952,3 +952,61 @@ def test_an_overwritten_origin_file_is_not_served_from_the_old_cached_bytes(tmp_
     assert cached.file_size(0) == len(new)
     assert _read_all(cached, 0, len(new)) == new
     cached.close()
+
+
+def _unreachable(cached):
+    def refuse(fid):
+        raise ConnectionError("origin unreachable")
+
+    cached.upstream.file_version = refuse
+    return cached
+
+
+def test_a_warm_cache_serves_an_object_while_its_origin_is_unreachable(tmp_path):
+    pytest.importorskip("obstore")
+    data = tmp_path / "data"
+    data.mkdir()
+    blob = bytes(range(256)) * 200
+    (data / "f.bin").write_bytes(blob)
+    shared = tmp_path / "cache"
+    warm = _object_cached(data, "f.bin", shared)
+    assert _read_all(warm, 0, len(blob)) == blob
+    warm.close()
+
+    offline = _unreachable(_object_cached(data, "f.bin", shared))
+    with pytest.warns(Warning, match="serving the copy in the cache"):
+        assert offline.file_size(0) == len(blob)
+    assert _read_all(offline, 0, len(blob)) == blob
+    offline.close()
+
+
+def test_a_cold_cache_still_raises_when_the_origin_is_unreachable(tmp_path):
+    pytest.importorskip("obstore")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "f.bin").write_bytes(b"x" * 1000)
+    offline = _unreachable(_object_cached(data, "f.bin", tmp_path / "cache"))
+    with pytest.raises(ConnectionError):
+        offline.file_size(0)
+    offline.close()
+
+
+def test_an_overwritten_object_is_served_as_its_newest_cached_version_while_offline(tmp_path):
+    pytest.importorskip("obstore")
+    data = tmp_path / "data"
+    data.mkdir()
+    path = data / "f.bin"
+    shared = tmp_path / "cache"
+    old, new = b"o" * 3000, b"n" * 5000
+    path.write_bytes(old)
+    cached = _object_cached(data, "f.bin", shared)
+    assert _read_all(cached, 0, len(old)) == old
+    cached.close()
+    _rewrite(path, new)
+    cached = _object_cached(data, "f.bin", shared)
+    assert _read_all(cached, 0, len(new)) == new
+    cached.close()
+    offline = _unreachable(_object_cached(data, "f.bin", shared))
+    with pytest.warns(Warning):
+        assert _read_all(offline, 0, len(new)) == new
+    offline.close()

@@ -10,17 +10,24 @@ import importlib.util
 import io
 import os
 import sys
+import types
 
 import numpy as np
 from PIL import Image
 
 
 pkg = importlib.util.find_spec("stable_datasets").submodule_search_locations[0]  # without importing the package
-spec = importlib.util.spec_from_file_location("_native", os.path.join(pkg, "core", "_native.py"))
+# _native imports its sibling fallbacks relatively, so load it under its real name with the two packages stubbed
+# (importing stable_datasets itself would need the dependencies this check runs without).
+for stub, path in (("stable_datasets", pkg), ("stable_datasets.core", os.path.join(pkg, "core"))):
+    sys.modules[stub] = types.ModuleType(stub)
+    sys.modules[stub].__path__ = [path]
+spec = importlib.util.spec_from_file_location("stable_datasets.core._native", os.path.join(pkg, "core", "_native.py"))
 native = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = native
 spec.loader.exec_module(native)
 
-for package, name in (("storage/sources", "pread_many"), ("codecs", "jpeg_restart")):
+for package, name in (("storage/sources", "pread_many"), ("codecs", "jpeg_restart"), ("codecs", "volume_gather")):
     pkg_dir = os.path.join(pkg, *package.split("/"))
     src = os.path.join(pkg_dir, "csrc", f"{name}.c")
     lib = native.prebuilt(name, src, prebuilt_dir=pkg_dir)

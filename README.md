@@ -151,10 +151,13 @@ The library has four main layers:
    The cache layer turns builder output into a processed on-disk representation. Most datasets use the generic row-per-example writers in `stable_datasets/core/cache.py`.
 
 3. Storage backends
-   Backends reopen processed caches and provide row access. The main layouts today are:
-   - `arrow-shards`
-   - `lance-rows`
+   Storage layouts write a processed cache and reopen it for row access. The built-in layouts are:
+   - `lance-rows` (the default)
+   - `resized-images`
+   - `tiles`
    - `lance-video-frames`
+   - `video-store`
+   - `volume-chunks`
 
 4. `StableDataset`
    The dataset object presents a uniform map-style API, handles formatting, and optionally applies read-time video decoding.
@@ -167,16 +170,20 @@ Builder -> cache writer -> backend -> formatter -> StableDataset
 
 ### Repository shape
 
-- `stable_datasets/core/schema.py`
-  Public schema surface plus dataset metadata/config types.
-- `stable_datasets/core/features/`
-  Feature implementations such as `Image`, `Video`, `Array3D`, `ClassLabel`, and `Value`.
-- `stable_datasets/storage/backends/`
-  Physical storage layouts and read-side logic.
-- `stable_datasets/core/cache.py`
-  Cache writers, metadata, and cache opening.
-- `stable_datasets/core/dataset.py`
-  `StableDataset`, `StableDatasetDict`, and read-time video decode integration.
+`stable_datasets/` is split into layers; each imports only from the ones above it in this list, and `import stable_datasets` re-exports the public names.
+
+- `core/`
+  `StableDataset` / `StableDatasetDict` (`dataset.py`), the schema and dataset metadata types (`schema.py`), the feature implementations (`features/`: `Image`, `Video`, `Array3D`, `ClassLabel`, `Value`, ...), builders (`utils.py`), cache writers and opening (`cache.py`), `materialize.py` / `reencode.py`, the lazy loader plumbing (`auto.py`, `lazy.py`, `recipe.py`), and `_native.py`, which loads the C helpers.
+- `storage/`
+  Storage layouts (`rows`, `resized`, `tiles`, `video`, `volume`, ...), the read-side `backends/`, and byte `sources/` (local, object stores, the node-wide `CachedSource`). The `pread_many` C helper lives in `sources/csrc/`.
+- `codecs/`
+  What a record's bytes mean: JPEG with restart markers, H.264, chunked arrays, the `*Prep` classes used when materializing, and the reference and GPU decoders (`gpu_jpeg`, `gpu_h264`, `video_decode`). The `jpeg_restart` and `volume_gather` C helpers live in `csrc/`.
+- `transforms/`
+  Composable dict-in/dict-out transforms (`ops/`) and, in `kernels/`, the fused CPU/GPU/JAX view kernels and the registry that picks them.
+- `loading/`
+  Samplers, plans, the `PlanLoader` engine, mixing, shard streams, `iterable.py`, `samplers.py` and auto-tuning (`tuning/`).
+- `images/`, `timeseries/`, `video/`
+  The dataset builders, one module per dataset.
 
 ### Features and schema
 
