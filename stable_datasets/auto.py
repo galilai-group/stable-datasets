@@ -444,8 +444,15 @@ def _separate(ds, storage: Storage, into):
     recipe, split = _recipe_of(ds)
     if recipe is not None:
         logging.info("materialize('separate'): converting straight from the download, no raw copy is written")
-        return recipe.materialize(split, storage.spec(ds.features), path=None if into is None else Path(into))
-    return ds.materialize(into, storage=storage)
+        made = recipe.materialize(split, storage.spec(ds.features), path=None if into is None else Path(into))
+    else:
+        made = ds.materialize(into, storage=storage)
+    return made._shallow_copy(
+        _transform=ds._transform,
+        _format_type=ds._format_type,
+        _decode_images=ds._decode_images,
+        _video_decode_config=ds._video_decode_config,
+    )
 
 
 def _recipe_of(ds):

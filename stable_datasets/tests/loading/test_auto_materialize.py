@@ -545,6 +545,49 @@ def test_a_separate_store_of_a_selection_records_its_rows(kw):
     assert len(made) == 5 and [made[i]["label"] for i in range(5)] == [0] * 5
 
 
+def _settings(ds):
+    return ds._transform, ds._format_type, ds._decode_images, ds._video_decode_config
+
+
+@pytest.mark.parametrize("built", [True, False], ids=["built", "unbuilt"])
+def test_separate_keeps_the_view_settings_of_the_dataset_it_was_made_from(kw, built):
+    tf = chain()
+    marker = object()  # a video decode config would need a video column: only the attribute is carried
+    ds = canonical(kw) if built else Pictures(split="train", **kw)
+    view = ds.with_transform(tf).with_format("numpy").set_decode(False)._shallow_copy(_video_decode_config=marker)
+    assert _settings(view) == (tf, "numpy", False, marker)
+    for made in (
+        view.loader(4, materialize="separate")._plan.dataset,
+        view.loader(4).materialize("separate")._plan.dataset,
+    ):
+        assert made._cache_dir != view._cache_dir and type(made.storage) is ResizedImageStorage
+        assert _settings(made) == (tf, "numpy", False, marker)
+    assert _settings(view) == (tf, "numpy", False, marker)
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        lambda ds: ds.with_transform(chain()),
+        lambda ds: ds.with_format("numpy"),
+        lambda ds: ds.set_decode(False),
+    ],
+    ids=["with_transform", "with_format", "set_decode"],
+)
+def test_each_view_setting_survives_separate_alone(kw, view):
+    ds = view(canonical(kw))
+    made = ds.loader(4, transforms=chain()).materialize("separate")._plan.dataset
+    assert _settings(made) == _settings(ds)
+
+
+def test_a_transform_on_the_dataset_runs_in_the_loader_over_the_separate_store(kw):
+    """The layout is inferred from ``ds._transform``; the loader over the new store must then apply it too."""
+    ds = canonical(kw).with_transform(chain())
+    loader = ds.loader(4, materialize="separate", shuffle=False)
+    assert loader._plan.dataset._transform is ds._transform
+    assert next(iter(loader))["image"].shape == (4, 3, 16, 16)
+
+
 # -- "in_place" ------------------------------------------------------------------------------------------------------
 
 
