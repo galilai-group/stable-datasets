@@ -125,3 +125,41 @@ def test_loader_outputs_are_identical_for_any_worker_count(tmp_path):
         assert x.keys() == y.keys()
         for k in x:
             assert torch.equal(x[k], y[k]), k
+
+
+_COLD_CACHE_CHILD = """
+import sys
+import numpy as np
+import torch
+from stable_datasets.fast.views import cpu
+
+rng = np.random.default_rng(0)
+src = torch.from_numpy(rng.integers(0, 256, (4, 40, 56, 3), dtype=np.uint8))
+info = {
+    "B": 4, "out_h": 24, "out_w": 24, "sr": np.full(4, 2), "flip": np.array([True, False, True, False]),
+    "boxes": np.array([[2, 3, 30, 40], [0, 0, 40, 56], [10, 12, 25, 30], [5, 5, 35, 50]], np.float32),
+    "jitter": rng.uniform(0.6, 1.4, (4, 4)).astype(np.float32), "hue": None, "has_contrast": True,
+    "solarize": None, "sol_thresh": None, "apply_norm": True, "mean": np.array([0.4, 0.5, 0.6], np.float32),
+    "std": np.array([0.2, 0.25, 0.3], np.float32), "contrast_pivot": "image", "trailing_ops": [], "trailing_params": [],
+}  # fmt: skip
+zeros = np.zeros(4, np.int64)
+out = cpu.dense_views(src, (zeros, zeros, np.full(4, 40), np.full(4, 56)), True, info)
+np.save(sys.argv[1], out.numpy())
+"""
+
+
+def test_a_kernel_loaded_from_the_numba_cache_gives_the_bits_of_the_one_that_compiled_it(tmp_path):
+    """A worker that loads a kernel from the on-disk cache and the process that compiled it run one machine code: the
+    batches must not depend on the worker count."""
+    import os
+    import subprocess
+    import sys
+
+    child = tmp_path / "child.py"
+    child.write_text(_COLD_CACHE_CHILD)
+    outs = []
+    for name in ("compiled", "cached"):
+        env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"), PYTHONPATH=os.pathsep.join(sys.path))
+        subprocess.run([sys.executable, str(child), str(tmp_path / f"{name}.npy")], check=True, env=env)
+        outs.append(np.load(tmp_path / f"{name}.npy"))
+    assert np.array_equal(outs[0], outs[1])

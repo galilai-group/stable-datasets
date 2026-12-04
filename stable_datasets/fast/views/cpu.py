@@ -32,7 +32,9 @@ LUMA = (np.float32(0.299), np.float32(0.587), np.float32(0.114))
 
 
 if numba is not None:
-    _jit = numba.njit(cache=True, nogil=True, fastmath=True)
+    # No ``reassoc`` / ``contract``: with them a kernel JIT-compiled in this process and the same kernel loaded from the
+    # on-disk cache by a spawned DataLoader worker differ in the last bit, so batches would depend on the worker count.
+    _jit = numba.njit(cache=True, nogil=True, fastmath={"nnan", "ninf", "nsz", "arcp"})
 
     @_jit
     def _axis_taps(start, bin_, sr, extent, g0, n, rev, lo, w, weight):
