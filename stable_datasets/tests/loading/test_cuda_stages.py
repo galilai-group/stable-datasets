@@ -244,8 +244,6 @@ def test_device_validation(tmp_path):
     ds = _image_ds(tmp_path, n=8)
     with pytest.raises(ValueError, match="device must be"):
         ds.loader(4, device="mps")
-    with pytest.raises(ValueError, match="jax"):
-        ds.loader(4, device="cuda", backend="jax")
     with pytest.raises(ValueError, match="persistent_workers"):
         ds.loader(4, persistent_workers=True, workers=0)
     if not torch.cuda.is_available():
@@ -254,6 +252,13 @@ def test_device_validation(tmp_path):
             assert "CUDA stage" in str(loader.explain())
             with pytest.raises(RuntimeError, match="CUDA is not available"):
                 next(iter(loader))
+
+
+def test_cuda_device_rejects_the_jax_backend(tmp_path):
+    pytest.importorskip("jax")  # without jax, backend="jax" fails earlier with ImportError
+    ds = _image_ds(tmp_path, n=8)
+    with pytest.raises(ValueError, match="jax"):
+        ds.loader(4, device="cuda", backend="jax")
 
 
 def test_cpu_defaults(tmp_path):
