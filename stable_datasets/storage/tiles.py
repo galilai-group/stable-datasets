@@ -148,7 +148,7 @@ class TileStorage(RowStorage):
         keep = [name for name in features if name not in (*RESERVED, "image", "mask")]
         for key, example in generator:
             slide = open_slide(example["image"], self.reader)
-            mask = None if example.get("mask") is None else open_slide(example["mask"], self.reader)
+            mask = None if example.get("mask") is None else open_slide(example["mask"], self.reader, mask=True)
             try:
                 yield from self._slide_tiles(str(key), slide, mask, example, "mask" in features, keep)
             finally:
