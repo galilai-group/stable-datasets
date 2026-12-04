@@ -217,7 +217,31 @@ class Mp4Store:
         if self.read == "pread":
             from .lance_files import blob_files
 
-            self.fds = [os.open(f, os.O_RDONLY) for f in blob_files(path, ds.get_fragments())[0]]
+            self.fds = []
+            try:
+                for f in blob_files(path, ds.get_fragments())[0]:
+                    self.fds.append(os.open(f, os.O_RDONLY))
+            except BaseException:
+                self.close()
+                raise
+
+    def close(self):
+        """Close the descriptors this store opened (read="pread"); a file() of it cannot be read afterwards."""
+        fds, self.fds = getattr(self, "fds", None), None
+        for fd in fds or ():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __del__(self):
+        self.close()
 
     def __len__(self):
         return len(self.n)

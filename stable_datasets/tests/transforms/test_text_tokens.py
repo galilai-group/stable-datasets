@@ -148,6 +148,23 @@ class TestTextAndTokensFeatures:
             feat.encode(np.zeros((4, 4), dtype=np.uint16))
         with pytest.raises(ValueError, match="Negative"):
             feat.encode(np.array([-1, 2], dtype=np.int64))
+
+    @pytest.mark.parametrize(
+        ("dtype", "bad", "ok"),
+        [
+            ("uint16", 65536, 65535),
+            ("int32", 1 << 31, (1 << 31) - 1),
+            ("int32", -(1 << 31) - 1, -(1 << 31)),
+            ("uint32", 1 << 32, (1 << 32) - 1),
+        ],
+    )
+    def test_tokens_that_do_not_fit_the_dtype_are_refused_instead_of_wrapping(self, dtype, bad, ok):
+        feat = Tokens(dtype=dtype, chunk_size=32)
+        with pytest.raises(ValueError, match="do not fit"):
+            feat.encode(np.array([1, bad], dtype=np.int64))
+        enc = feat.encode(np.array([1, ok], dtype=np.int64))
+        decoded = feat.decode_region(enc, 0, 2)
+        assert decoded.tolist() == [1, ok]
         with pytest.raises(ValueError, match="Tokens dtype"):
             Tokens(dtype="float32")
 

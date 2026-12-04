@@ -130,12 +130,16 @@ class Tokens(FeatureType):
         if arr.size > 0 and not np.issubdtype(arr.dtype, np.integer):
             raise TypeError(f"Tokens requires an integer dtype, got {arr.dtype}")
         if arr.size > 0:
-            if self.dtype.startswith("uint") and int(arr.min()) < 0:
+            lo, hi = int(arr.min()), int(arr.max())
+            info = np.iinfo(self.dtype)
+            if self.dtype.startswith("uint") and lo < 0:
+                raise ValueError(f"Negative token id {lo} cannot be stored in unsigned dtype {self.dtype!r}")
+            if lo < info.min or hi > info.max:
                 raise ValueError(
-                    f"Negative token id {int(arr.min())} cannot be stored in unsigned dtype {self.dtype!r}"
+                    f"Token ids [{lo}, {hi}] do not fit dtype {self.dtype!r} ([{info.min}, {info.max}]): "
+                    "use a wider dtype"
                 )
             if self.vocab_size is not None:
-                lo, hi = int(arr.min()), int(arr.max())
                 if lo < 0 or hi >= self.vocab_size:
                     raise ValueError(f"Token ids [{lo}, {hi}] out of bounds for vocab_size={self.vocab_size}")
         return np.ascontiguousarray(arr, dtype=self.dtype)
