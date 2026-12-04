@@ -90,8 +90,10 @@ class VolumeStorage(RowStorage):
         settings = {k: v for k, v in self.__dict__.items() if v is not None}
 
         def one(f):
+            if not isinstance(f, Volume):
+                return f
             kw = {k: v for k, v in settings.items() if not (k == "dtype" and f.kind == "label")}
-            return f.replace(**kw) if isinstance(f, Volume) and kw else f
+            return f.replace(**kw) if kw else f
 
         return Features((name, one(f)) for name, f in features.items())
 

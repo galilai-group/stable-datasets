@@ -156,6 +156,17 @@ def test_dtype_applies_to_image_volumes_only(tmp_path):
     assert ds[1]["image"].dtype == np.float16 and ds[1]["mask"].dtype == np.uint8
 
 
+def test_dtype_override_leaves_scalar_columns_alone(tmp_path):
+    features = Features({**FEATURES, "label": Value("int64")})
+    storage = VolumeStorage(chunk=8, dtype="float16")
+    applied = storage.apply(features)
+    assert applied["label"] == features["label"] and applied["mask"].dtype == "uint8"
+    assert applied["image"].dtype == "float16"
+    rows = [{"image": volume(i), "mask": mask_of(i), "label": i} for i in range(2)]
+    ds = build(tmp_path, storage, features=features, rows=rows)
+    assert ds[1]["image"].dtype == np.float16 and ds[1]["mask"].dtype == np.uint8 and ds[1]["label"] == 1
+
+
 def test_a_volume_and_its_mask_must_have_the_same_shape(tmp_path):
     rows = [{"image": volume(0), "mask": mask_of(0)[:-1]}]
     ds = build(tmp_path, rows=rows)
