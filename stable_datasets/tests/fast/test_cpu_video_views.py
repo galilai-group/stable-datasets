@@ -217,3 +217,41 @@ def test_channels_first_clips_and_unsupported_inputs():
         cpu.tubelet_tokens(last, geo, True, _info(b, 16, 16, rng, contrast=True), np.zeros((b, 1), np.int64), 2)
         is None
     )
+
+
+_COLD_CACHE_CHILD = """
+import sys
+import numpy as np
+import torch
+import stable_datasets.transforms as T
+from stable_datasets.fast.views import cpu
+from stable_datasets.schema import Features, Value, Video
+from stable_datasets.transforms import compile_pipeline
+
+g = torch.Generator().manual_seed(0)
+x = torch.randint(0, 256, (3, 8, 3, 40, 48), generator=g, dtype=torch.uint8)
+tf = T.Compose(
+    T.RandomResizedCrop(32, scale=(0.25, 0.9)), T.Flip(p=0.5), T.ColorJitter(0.4, 0.4, 0.4, 0.2, p=1.0), T.Normalize()
+)
+compiled = compile_pipeline(tf, features=Features({"video": Video(), "label": Value("int64")}), warn_fusion_breaks=False)
+out = compiled.apply_batch({"video": x}, rng=np.random.default_rng(7), reference=False, backend="torch")["video"]
+np.save(sys.argv[1], out.numpy())
+"""
+
+
+def test_a_cold_numba_cache_gives_the_same_bits_as_a_warm_one(tmp_path):
+    """A kernel JIT-compiled in this process and the one a spawned worker loads from the on-disk cache are one machine
+    code: the batches must not depend on which process compiled it."""
+    import os
+    import subprocess
+    import sys
+
+    child = tmp_path / "child.py"
+    child.write_text(_COLD_CACHE_CHILD)
+    outs = []
+    for name in ("cold", "cold_again"):
+        cache = tmp_path / "cache"
+        env = dict(os.environ, NUMBA_CACHE_DIR=str(cache), PYTHONPATH=os.pathsep.join(sys.path))
+        subprocess.run([sys.executable, str(child), str(tmp_path / f"{name}.npy")], check=True, env=env)
+        outs.append(np.load(tmp_path / f"{name}.npy"))
+    assert np.array_equal(outs[0], outs[1]), "the second run loaded the cached kernel and must match the compiling run"
