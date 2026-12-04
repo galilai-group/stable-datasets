@@ -53,6 +53,7 @@ from typing import Any, Literal
 import numpy as np
 
 from .engine import LoaderExplainReport, PlanLoader
+from .sampling import _resolve_distributed
 
 
 Batching = Literal["random", "stratified", "per_source"]
@@ -327,8 +328,8 @@ class DatasetMixer:
         epoch_size: int | None = None,
         batching: Batching = "random",
         seed: int = 0,
-        rank: int = 0,
-        world_size: int = 1,
+        rank: int | None = None,
+        world_size: int | None = None,
         transforms: Any = None,
         loader_kwargs: Mapping[str, Any] | None = None,
         source_kwargs: Mapping[str, Mapping[str, Any]] | None = None,
@@ -341,8 +342,9 @@ class DatasetMixer:
         ``epoch_size``: rows per epoch over all ranks (default: ``sum(counts)``, or the total size of the sources, which
         then must all be datasets). ``batching``: ``"random"``, ``"stratified"`` or ``"per_source"``. ``transforms``: one
         pipeline for every source, or ``{name: pipeline}`` (a mapping whose keys are all dataset names) for per-source
-        pipelines; a missing name keeps the dataset's own. ``loader_kwargs`` go to every child loader built here (``shuffle``,
-        ``workers``, ``optimize``, ...), ``source_kwargs[name]`` to one of them (it wins). ``device``: where the mixed batch
+        pipelines; a missing name keeps the dataset's own. ``rank`` / ``world_size`` default to ``torch.distributed`` when
+        it is initialized (else 0 / 1), as for :class:`PlanLoader`. ``loader_kwargs`` go to every child loader built
+        here (``shuffle``, ``workers``, ``optimize``, ...), ``source_kwargs[name]`` to one of them (it wins). ``device``: where the mixed batch
         lives; the children run their pipelines there. ``keys``: keep only these keys of every batch (mixed sources must
         yield the same keys). ``include_source``: add ``batch["source"]``: the source name in ``"per_source"`` batches, a
         ``(batch,)`` tensor of indices into ``loader.names`` otherwise.
@@ -429,8 +431,8 @@ class MixedLoader:
         epoch_size: int | None = None,
         batching: Batching = "random",
         seed: int = 0,
-        rank: int = 0,
-        world_size: int = 1,
+        rank: int | None = None,
+        world_size: int | None = None,
         transforms: Any = None,
         loader_kwargs: Mapping[str, Any] | None = None,
         source_kwargs: Mapping[str, Mapping[str, Any]] | None = None,
@@ -442,8 +444,7 @@ class MixedLoader:
             raise ValueError(f"batch_size must be positive, got {batch_size}")
         if batching not in BATCHINGS:
             raise ValueError(f"batching must be one of {BATCHINGS}, got {batching!r}")
-        if int(world_size) < 1 or not 0 <= int(rank) < int(world_size):
-            raise ValueError(f"need 0 <= rank < world_size, got rank={rank}, world_size={world_size}")
+        rank, world_size = _resolve_distributed(rank, world_size)
         if int(seed) < 0:
             raise ValueError(f"seed must be >= 0, got {seed}")
         self.mixer = mixer

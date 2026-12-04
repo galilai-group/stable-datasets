@@ -396,6 +396,29 @@ def test_ranks_get_the_same_mix_and_disjoint_rows(ds_a, ds_b):
             assert len(set(flat)) == len(flat)
 
 
+def test_rank_and_world_size_default_to_torch_distributed(ds_a, ds_b, monkeypatch):
+    import torch.distributed as dist
+
+    state = {"rank": 1, "world": 2}
+    monkeypatch.setattr(dist, "is_available", lambda: True)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_rank", lambda *a, **k: state["rank"])
+    monkeypatch.setattr(dist, "get_world_size", lambda *a, **k: state["world"])
+
+    def ids(**kw):
+        loader = make(mixer_of(ds_a, ds_b), bs=4, batching="stratified", epoch_size=64, seed=2, **kw)
+        return loader, [i for b in loader for i in b["id"].tolist()]
+
+    loader, mine = ids()
+    assert (loader.rank, loader.world_size) == (1, 2) and len(loader) == 8
+    state["rank"] = 0
+    _, other = ids()
+    assert len(mine) == len(other) == 32 and not set(mine) & set(other), "the ranks read disjoint rows"
+    explicit, rows = ids(rank=0, world_size=1)
+    assert (explicit.rank, explicit.world_size) == (0, 1) and len(rows) == 64, "explicit arguments win"
+    assert (mixer_of(ds_a, ds_b).loader(4, transforms=view_tf(), loader_kwargs=LK).world_size) == 2
+
+
 # ---- pipelines: shared, per-source, and the children run unmodified -------------------------------------------------------
 
 
