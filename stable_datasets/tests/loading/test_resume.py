@@ -458,6 +458,64 @@ def test_dataset_midepoch_resume_is_bit_exact(image_ds, workers_before, workers_
     _assert_same(tail, ref[stop_after:])
 
 
+@pytest.mark.parametrize("shuffle", [False, True])
+@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize("stop_after", [1, 3])
+def test_resume_does_not_apply_start_a_second_time(image_ds, shuffle, workers, stop_after):
+    kw = {"start": 2, "batches": 5, "shuffle": shuffle}
+    ref = list(_ds_loader(image_ds, 2, **kw))
+    assert len(ref) == 5
+    first = _ds_loader(image_ds, 2, workers=workers, **kw)
+    head = _take(first, stop_after)
+    state = first.state_dict()
+    first.close()
+    assert state["samples_consumed"] == 2 * (2 + stop_after), "the saved cursor is absolute, start included"
+    _assert_same(head, ref[:stop_after])
+
+    resumed = _ds_loader(image_ds, 2, workers=workers, **kw)
+    resumed.load_state_dict(state)
+    tail = _take(resumed, len(ref) - stop_after)
+    resumed.close()
+    _assert_same(tail, ref[stop_after:])
+    if not shuffle:
+        assert _flat(ref)[:2] == [4, 5] and _flat(tail)[:2] == _flat(ref[stop_after:])[:2]
+
+
+def test_resume_applies_start_again_on_the_next_epoch(image_ds):
+    kw = {"start": 2, "shuffle": False}
+    ref0 = list(_ds_loader(image_ds, 2, **kw))
+    first = _ds_loader(image_ds, 2, **kw)
+    _take(first, 1)
+    second = _ds_loader(image_ds, 2, **kw)
+    second.load_state_dict(first.state_dict())
+    assert _flat(list(second)) == _flat(ref0)[2:]
+    assert second.state_dict()["epoch"] == 0
+    again = list(second)
+    assert second.state_dict()["epoch"] == 1 and _flat(again)[:2] == [4, 5], "a fresh epoch skips start batches again"
+
+
+def test_planner_uniform_sampler_resume_does_not_apply_start_twice(jpeg_records):
+    records, source = jpeg_records
+    tf = T.Compose(T.RandomResizedCrop(24, scale=(0.25, 0.75)), T.Flip(p=0.5), T.Normalize())
+
+    def make():
+        return PlanLoader(
+            Planner(RestartJpeg(), records, tf, sampler=Uniform()), source, 4, seed=8, start=2, batches=5
+        )  # fmt: skip
+
+    ref = list(make())
+    assert len(ref) == 5
+    a = make()
+    _take(a, 2)
+    b = make()
+    b.load_state_dict(a.state_dict())
+    assert len(b) == 3
+    tail = list(b)
+    assert len(tail) == 3
+    for got, want in zip(tail, ref[2:]):
+        assert torch.equal(got["record"], want["record"]) and torch.equal(got["image"], want["image"])
+
+
 @pytest.mark.parametrize("drop_last", [False, True])
 @pytest.mark.parametrize("shuffle", [True, False])
 def test_dataset_resume_over_drop_last_and_shuffle(image_ds, drop_last, shuffle):

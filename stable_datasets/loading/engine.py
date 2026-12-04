@@ -1698,6 +1698,7 @@ class PlanLoader:
         self._consumed = 0
         self._complete = False
         self._auto_advance = False
+        self._resumed = False  # a loaded mid-epoch state: its cursor is absolute, so ``start`` must not apply again
 
         tf_for_view = (
             _dataset_spec.transform if _dataset_spec is not None else (None if planner is None else planner.chain)
@@ -1938,7 +1939,7 @@ class PlanLoader:
         epoch = int(epoch)
         if epoch != self.epoch:
             self._cursor = self._consumed = 0
-            self._complete = self._auto_advance = False
+            self._complete = self._auto_advance = self._resumed = False
         self._apply_epoch(epoch)
 
     def _apply_epoch(self, epoch: int) -> None:
@@ -2040,6 +2041,7 @@ class PlanLoader:
         self._cursor = 0 if complete else consumed
         self._consumed = n if complete else consumed
         self._auto_advance = True
+        self._resumed = not complete
 
     def _begin_iteration(self) -> None:
         """Move to the epoch an ``iter()`` is about to play: the next one after a resumed epoch ended, else the same."""
@@ -2047,8 +2049,14 @@ class PlanLoader:
             if self._auto_advance:
                 self._cursor = 0
                 self._apply_epoch(self.epoch + 1)
-            self._complete = False
-        self._consumed = self._progress(self.start)
+            self._complete = self._resumed = False
+        self._consumed = self._progress(self._start_batch)
+
+    @property
+    def _start_batch(self) -> int:
+        """Batches an ``iter()`` skips at the start of its window: ``start`` on a fresh epoch, none when resuming (the
+        loaded cursor is the absolute position, ``start`` included)."""
+        return 0 if self._resumed else self.start
 
     def _progress(self, batches: int) -> int:
         """Global ``samples_consumed`` once ``batches`` batches (counted from ``_cursor``) reached the caller."""
@@ -2069,10 +2077,11 @@ class PlanLoader:
         """``(start, stop, cursor)`` batch window and sample cursor for the next ``iter()``."""
         sampler = self._epoch_sampler
         if sampler is None:
-            start = self.start + self._cursor // self.batch_size
+            start = self._start_batch + self._cursor // self.batch_size
             return start, (None if self.batches is None else self.start + self.batches), 0
         n_batches = self._effective_batches()
-        return self.start, (None if n_batches is None else self.start + n_batches), self._cursor
+        first = self._start_batch
+        return first, (None if n_batches is None else first + n_batches), self._cursor
 
     def _epoch_batches_left(self) -> int | None:
         """Batches left in the epoch from ``_cursor`` after ``start`` (``None`` without an ``EpochSampler``)."""
@@ -2081,7 +2090,7 @@ class PlanLoader:
             return None
         cursor = 0 if self._complete and self._auto_advance else self._cursor
         total = sampler.num_batches(self._num_samples, self.batch_size, drop_last=self.drop_last, cursor=cursor)
-        return max(0, total - self.start)
+        return max(0, total - self._start_batch)
 
     def _effective_batches(self) -> int | None:
         """How many batches one ``iter()`` yields: ``batches`` (if set) capped at what is left of the epoch.
@@ -2093,7 +2102,7 @@ class PlanLoader:
             return left if self.batches is None else min(self.batches, left)
         if self.batches is None:
             return None
-        return max(0, self.batches - self._cursor // self.batch_size)
+        return max(0, self.start + self.batches - self._start_batch - self._cursor // self.batch_size)
 
     def __len__(self) -> int:
         n = self._effective_batches()
@@ -2134,7 +2143,7 @@ class PlanLoader:
         from ._batches import make_control
 
         if self._batch_bytes is None:
-            ctrl = make_control(self.epoch, self.start, None, shared=False, cursor=self._cursor)
+            ctrl = make_control(self.epoch, self._start_batch, None, shared=False, cursor=self._cursor)
             batches = iter(self._batch_data(ctrl))
             try:
                 self._batch_bytes = batch_nbytes(next(batches, None))
@@ -2159,7 +2168,7 @@ class PlanLoader:
         from ._batches import make_control, worker_init
 
         check_shm(self.shm_estimate(), stacklevel=3)
-        self._ctrl = make_control(self.epoch, self.start, None, shared=self.workers > 0, cursor=self._cursor)
+        self._ctrl = make_control(self.epoch, self._start_batch, None, shared=self.workers > 0, cursor=self._cursor)
         data = self._batch_data(self._ctrl)
         kw: dict[str, Any] = {}
         if self.workers > 0:
@@ -2235,7 +2244,7 @@ class PlanLoader:
         yielded = 0
         for batch in self._iter_batches():
             yielded += 1
-            self._consumed = self._progress(self.start + yielded)
+            self._consumed = self._progress(self._start_batch + yielded)
             yield batch
         left = self._epoch_batches_left()
         if left is not None and yielded >= left:
@@ -2545,7 +2554,7 @@ class PlanLoader:
             spec = replace(self._dataset_spec, cursor=self._cursor)
             ds = spec.dataset
             for step in range(num_batches):
-                b = self.start + step
+                b = self._start_batch + step
                 if spec.series is not None:
                     from .series import finish_series_cpu, read_series_batch, stage_series
 
@@ -2644,7 +2653,7 @@ class PlanLoader:
             source_stats = getattr(self.source, "stats", None)
             remote_before = source_stats() if callable(source_stats) else None
             for step in range(num_batches):
-                b = self.start + step
+                b = self._start_batch + step
                 t0 = time.perf_counter()
                 plan, _ = _plan_for_batch(
                     planner,
