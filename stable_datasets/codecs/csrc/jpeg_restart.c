@@ -595,6 +595,7 @@ static int find_sof(const uint8_t *h, int64_t n, int64_t *sof, int *mcu_w, int *
             *ncomp = nc;
             *mcu_w = nc == 1 ? 8 : 8 * hm;
             *mcu_h = nc == 1 ? 8 : 8 * vm;
+            if (*mcu_h > 16) return 0; /* decode_mcus_many's row table holds 16 rows */
         } else if (m == 0xDD && len == 4) {
             dri = (h[i + 4] << 8) | h[i + 5];
         } else if (m == 0xDA) {

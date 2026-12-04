@@ -259,3 +259,33 @@ def test_numba_port_tables_are_libjpegs():
         i += 2 + L
     for t, key in enumerate((0x00, 0x10, 0x01, 0x11)):  # DC/AC luminance, DC/AC chrominance
         assert tables[key] == (numba_recode._STD_BITS[t], numba_recode._STD_VALS[t])
+
+
+@pytest.mark.parametrize("luma_sampling", [0x14, 0x24, 0x44])
+def test_decode_mcus_leaves_tall_sampling_to_the_numpy_decoder(luma_sampling):
+    """A frame whose luma vertical sampling factor is above 2 has MCUs taller than decode_mcus_many's 16-row table:
+    the C declines it (the caller decodes in numpy) instead of writing past the stack array."""
+    try:
+        codec._restart()
+    except OSError:
+        pytest.skip("the C helper is not built")
+    rgb = np.random.default_rng(0).integers(0, 256, (1, 32, 32, 3), dtype=np.uint8)
+    buf, off = codec.encode(rgb, 90, 1)
+    info = codec.probe(buf, off)
+    seg, _, ok = codec.segment_lengths(buf, off, info)
+    assert ok.all()
+    frame, sos_end, sof = buf[off[0] : off[1]].copy(), int(info["sos_end"][0]), int(info["sof_pos"][0])
+    seg_len = seg.astype(np.int64)
+    seg_off = sos_end + np.concatenate(([0], np.cumsum(seg_len[:-1] + 2)))
+    out_off = np.zeros(len(seg), np.int64)
+    canvas = np.zeros((64, 64, 3), np.uint8)
+
+    def decode(sampling):
+        patched = frame.copy()
+        patched[sof + 11] = sampling
+        return codec.decode_mcus(patched, patched[:sos_end], seg_off, seg_len, out_off, canvas, 64 * 3, 3)
+
+    assert decode(0x22)  # 4:2:0, untouched: the C decodes it
+    canvas[:] = 0
+    assert not decode(luma_sampling)
+    assert not canvas.any()
