@@ -681,11 +681,17 @@ def fused_batch(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_pl
 _GPU_KINDS = {"float32": 0, "float16": 1, "int16": 2, "uint8": 3, "int8": 4, "int32": 5}
 
 
-def gpu_gather_ok(planner, device) -> bool:
+def gpu_gather_ok(planner, device, workers: int = 0) -> bool:
     """Whether a CUDA loader over ``planner`` should leave the whole decode to the main-process GPU gather
     (:func:`fused_batch_gpu`): the codec is ``volume-chunks``, Triton can launch on ``device``, and the arrays' dtypes are
     ones the kernel assembles and their chunks raw or zstd with nvcomp there to decompress them. The workers then only
-    read chunk bytes. Anything else keeps the CPU workers' native gather."""
+    read chunk bytes. Anything else keeps the CPU workers' native gather.
+
+    With ``workers > 0`` that holds only when some array is compressed (nvcomp then does work the workers cannot). Raw
+    chunks are cheaper gathered in the workers (``volume_gather.c`` copies only the crop or the kept cubelets, in
+    parallel) than shipped whole through worker IPC and the host-to-device copy: measured 0.36x (masked) to 0.74x
+    (dense) of the workers' throughput. With no workers the main process reads the bytes itself, so raw is gathered on
+    the GPU as well."""
     from ..codecs.volume import _NVCOMP_ALGORITHMS, nvcomp_available
     from .volume_triton import triton_usable
 
@@ -700,7 +706,7 @@ def gpu_gather_ok(planner, device) -> bool:
             return False
         if spec["compression"] != "none" and not (spec["compression"] in _NVCOMP_ALGORITHMS and nvcomp_available()):
             return False
-    return True
+    return workers <= 0 or any(spec["compression"] != "none" for spec in specs)
 
 
 def fused_batch_gpu(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_plan, params, device) -> dict | None:

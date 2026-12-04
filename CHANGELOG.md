@@ -21,6 +21,9 @@
     Triton gather/flip/normalise/`PatchMask3D` kernels with no `pin_memory()` per batch and no stream sync, with no
     `gpu_decode=True` needed (it now works with `workers>0`); stores without nvcomp (zstd) or with unsupported
     pipelines fall back to the CPU workers, and `explain()`/`analyze()` name the active GPU stage
+  - `workers > 0` with only raw volume columns keeps the CPU workers' native gather (`gpu_gather_ok(..., workers)`);
+    shipping whole raw chunks over worker IPC and H2D was 0.36x (masked) / 0.74x (dense) on an L40S. `workers=0`
+    (raw or zstd) and zstd with any `workers` still use the GPU gather
   - nvcomp 5.x and 6.x: zstd frames decode as `BitstreamKind.RAW` through either the list (5.x) or `BatchArray` (6.x)
     API; a failed GPU decode falls back to CPU zstd with a `PerformanceWarning` naming the exception, never silently
   - `volume_triton._kernel` is cached per `TRITON_INTERPRET` setting, so switching the variable never returns a stale

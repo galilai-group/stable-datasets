@@ -420,7 +420,9 @@ def cuda_volumes(monkeypatch, fake_cuda):  # noqa: F811
         return out
 
     monkeypatch.setattr(engine, "fused_batch_gpu", gpu)
-    monkeypatch.setattr(engine, "gpu_gather_ok", lambda planner, device: fast_volume.gpu_gather_ok(planner, "cpu"))
+    monkeypatch.setattr(
+        engine, "gpu_gather_ok", lambda planner, device, workers=0: fast_volume.gpu_gather_ok(planner, "cpu", workers)
+    )
     yield calls
     volume_triton._kernel.cache_clear()
 
@@ -437,8 +439,9 @@ def _staged_batches(loader, n=2):
     return staged
 
 
-@pytest.mark.parametrize("workers", [0, 2])
-@pytest.mark.parametrize("compression", ["none", "zstd"])
+@pytest.mark.parametrize(
+    "workers, compression", [(0, "none"), (0, "zstd"), (2, "zstd")], ids=["raw-w0", "zstd-w0", "zstd-w2"]
+)
 def test_cuda_loader_workers_only_read_chunk_bytes_and_the_stream_gathers(
     tmp_path_factory, cuda_volumes, workers, compression
 ):
@@ -457,6 +460,49 @@ def test_cuda_loader_workers_only_read_chunk_bytes_and_the_stream_gathers(
     loader.close()
     assert cuda_volumes and all(cuda_volumes)
     assert_same(got, batches(ds, tf, reference=True), ["image", "idx"], atol=1e-5)
+
+
+@pytest.mark.parametrize("make_tf", [dense_pipeline, sparse_pipeline], ids=["dense", "masked"])
+def test_cuda_loader_gathers_raw_volumes_in_the_workers_not_on_the_stream(tmp_path_factory, cuda_volumes, make_tf):
+    """Raw chunks shipped whole through worker IPC and H2D lose to the workers' native gather (0.36x masked, 0.74x
+    dense on an L40S): with workers, only compressed volumes take the GPU route."""
+    ds = make(tmp_path_factory, dtype="float32", compression="none", chunk=8, channels=2, n=8)
+    tf = make_tf()
+    loader = _cuda_loader(ds, tf, workers=2)
+    assert loader.codec_stage != "bytes" and loader.exec_device == "cpu"
+    assert not any(s.kind == "codec" for s in _staged_batches(loader)), "the workers decode: no chunk bytes cross"
+
+    got = list(loader)
+    loader.close()
+    assert cuda_volumes == [], "the stream never ran the GPU gather"
+    keys = ["image", "idx"] if make_tf is sparse_pipeline else ["image"]
+    assert_same(got, batches(ds, tf, reference=True), keys, atol=1e-5)
+
+
+def _planner_of(*compressions):
+    from types import SimpleNamespace
+
+    specs = [{"dtype": "float32", "compression": c} for c in compressions]
+    return SimpleNamespace(
+        codec=SimpleNamespace(name="volume-chunks", arrays=specs),
+        records=SimpleNamespace(row=lambda i: {"arrays": specs}),
+    )
+
+
+@pytest.mark.parametrize(
+    "compressions, workers, want",
+    [
+        (("none",), 0, True),
+        (("zstd",), 0, True),
+        (("zstd",), 2, True),
+        (("none",), 2, False),
+        (("none", "none"), 3, False),
+        (("none", "zstd"), 2, True),
+        (("none", "zstd"), 0, True),
+    ],
+)
+def test_gpu_gather_routing_by_workers_and_compression(cuda_volumes, compressions, workers, want):
+    assert fast_volume.gpu_gather_ok(_planner_of(*compressions), "cpu", workers) is want
 
 
 def test_cuda_loader_matches_the_cpu_loader_for_a_dense_pipeline(tmp_path_factory, cuda_volumes):

@@ -1707,7 +1707,7 @@ class PlanLoader:
                 and not self.reference
                 and self.array_backend == "torch"
                 and not chain_cpu_only
-                and gpu_gather_ok(planner, self.device)
+                and gpu_gather_ok(planner, self.device, self.workers)
             )
             if volume_gpu or (
                 cuda_decode is not None and cuda_decode.matched and self.fused_views and not chain_cpu_only

@@ -129,9 +129,11 @@ class VolumeStorage(RowStorage):
         ``sampler=Foreground(classes, p)`` oversamples crops centred on a foreground voxel of a label volume; then
         ``batch["label"]`` is the class a crop was centred on (-1: a random crop). ``transforms``: a pipeline of
         :mod:`stable_datasets.transforms` over the column names (``source=["image", "mask"]`` crops them together).
-        With ``device="cuda"`` the CPU workers only read chunk bytes (``workers`` of any number, 0 included) and the CUDA
-        stream does the rest in one Triton launch per array: raw chunks directly, zstd chunks through ``nvcomp`` when it
-        is installed (else the workers decode on the CPU). ``gpu_decode=True`` is no longer needed for that; it only
+        With ``device="cuda"`` the CPU workers only read chunk bytes and the CUDA stream does the rest in one Triton
+        launch per array: raw chunks directly, zstd chunks through ``nvcomp`` when it is installed (else the workers
+        decode on the CPU). That holds for ``workers=0`` with raw or zstd volumes, but with ``workers > 0`` only when a
+        column is compressed: all-raw volumes stay on the CPU workers' native gather, which ships just the crop or the
+        kept cubelets instead of whole chunks. ``gpu_decode=True`` is no longer needed for that; it only
         makes a ``workers=0`` loader that still decodes in the main process use ``nvcomp`` there. The rest are
         :class:`PlanLoader` arguments."""
         from ..codecs.volume import VolumeChunks

@@ -66,8 +66,11 @@ it gathers the crop out of the decoded chunks and normalizes in one fused kernel
 ``torch.compile`` when requested), equal to ``reference=True`` within 1e-5. On CUDA tensors the crop indices are built
 on the device from one packed, pinned upload (no host index tensors, no synchronisation).
 
-``device="cuda"`` loaders (any ``workers``, ``0`` included) do the whole decode on the GPU when Triton is available and the
-chunks are raw or zstd with ``nvcomp`` installed. The CPU workers only read the batch's chunk bytes, straight into shared
+``device="cuda"`` loaders do the whole decode on the GPU when Triton is available and the
+chunks are raw or zstd with ``nvcomp`` installed: with ``workers=0`` for raw and zstd volumes, with ``workers > 0`` only
+when some column is compressed. All-raw volumes with ``workers > 0`` keep the CPU workers' native gather (below): they
+ship only the crop or the kept cubelets, while whole raw chunks through worker IPC and the host-to-device copy measured
+0.36x (masked) to 0.74x (dense) of that. The CPU workers only read the batch's chunk bytes, straight into shared
 memory (``workers=0``: pinned memory), plus the small per-batch plan. The CUDA stream copies those bytes once, ``nvcomp``
 decompresses every zstd chunk of an array in one call into one device arena (plain frames, nvcomp 5.x and 6.x), and one
 Triton launch per array (``fast/volume_triton.py``) gathers all samples' crops or kept cubelets, with flips and
