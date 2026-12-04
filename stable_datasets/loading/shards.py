@@ -607,6 +607,9 @@ class ShardStream:
         self._begin_iteration()
         policy = self.policy = ErrorPolicy(*self._policy_args, stage="stream")
         inner = self._batches(self.epoch, self._resume, policy)
+        # A loaded state is consumed by the pass it starts: a later pass (the next epoch, or a wrapped re-iteration by
+        # a mixer) starts from the beginning of its epoch, like an uninterrupted stream.
+        self._resume, self._resume_local = self._initial, 0
         if self._cuda:
             inner = self._staged_batches(inner, self.epoch)
         it = _Prefetch(inner, self.prefetch) if self.prefetch > 0 else inner

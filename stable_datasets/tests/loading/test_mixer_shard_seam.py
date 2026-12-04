@@ -331,6 +331,48 @@ def test_resume_into_the_next_epoch_after_a_full_pass(tar_dir, parquet_dir, lanc
         assert equal(got, ref)
 
 
+@pytest.mark.parametrize("batching", MODES)
+@pytest.mark.parametrize("explicit_epoch", [True, False])
+def test_resume_after_a_stream_wrapped_does_not_replay_a_stale_position_next_epoch(
+    tar_dir, parquet_dir, batching, explicit_epoch
+):
+    """A tar stream whose quota exceeds its 36 rows wraps inside the epoch; a state saved after the wrap and loaded
+    into a fresh loader must not leak the loaded mid-epoch position into the epoch after it."""
+
+    def make():
+        mixer = DatasetMixer(
+            {"tar": tar_stream(tar_dir), "parquet": parquet_stream(parquet_dir)}, weights={"tar": 3, "parquet": 1}
+        )
+        return mixer.loader(
+            6, batching=batching, epoch_size=96, seed=4, loader_kwargs=LK, keys=("image", "label")
+        )  # fmt: skip
+
+    ref = make()
+    want0 = list(ref)
+    ref.set_epoch(1)
+    want1 = list(ref)
+    assert len(want0) == 16
+
+    first = make()
+    it = iter(first)
+    head = [next(it) for _ in range(14)]
+    state = first.state_dict()
+    it.close()
+
+    resumed = make()
+    resumed.load_state_dict(state)
+    tail = list(resumed)
+    assert len(head) + len(tail) == len(want0)
+    for got, expect in zip(head + tail, want0):
+        assert equal(got, expect)
+    if explicit_epoch:
+        resumed.set_epoch(1)
+    again = list(resumed)  # without set_epoch, a loaded state advances to the next epoch by itself
+    assert len(again) == len(want1)
+    for got, expect in zip(again, want1):
+        assert equal(got, expect)
+
+
 def test_the_stream_children_state_matches_their_own_state_dict(tar_dir, parquet_dir, lance_ds):
     loader = mixed(tar_dir, parquet_dir, lance_ds, batching="per_source", epoch_size=96, seed=8)
     it = iter(loader)
