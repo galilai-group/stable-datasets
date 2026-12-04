@@ -58,6 +58,7 @@ from .plan import (
 from .sampling import EpochSampler, Sampler, SamplingIndex, coerce_sampler
 from .scaling import ShmEstimate, batch_nbytes, check_shm, estimate_shm, shm_free
 from .stages import (
+    PIN_AHEAD_MIN_BYTES,
     StagedBatch,
     check_prefix_cuda_free,
     check_worker_stage_cpu,
@@ -1787,8 +1788,9 @@ class PlanLoader:
         ``device="cuda"`` (or ``"cuda:N"`` / ``torch.device``) yields CUDA batches. CPU ``workers`` read, format and run
         any op that cannot run on a GPU; a dedicated CUDA stream in this process copies each batch (pinned,
         non-blocking) and runs the Site-2 fused views one batch ahead of your training step. See :meth:`explain`.
-        ``pin_memory`` defaults to ``True`` for CUDA, and ``persistent_workers`` to ``workers > 0``; ``prefetch`` is
-        the DataLoader's ``prefetch_factor``.
+        ``pin_memory`` defaults to ``True`` for CUDA (the DataLoader's pin thread, or for batches of 16 MB or more
+        a pool of threads, :func:`~stable_datasets.loading.stages.pin_ahead`), and ``persistent_workers`` to
+        ``workers > 0``; ``prefetch`` is the DataLoader's ``prefetch_factor``.
 
         ``shuffle`` is ``False`` (sequential), ``True`` / ``"uniform"`` (a uniform permutation per epoch),
         ``"windowed"`` (locality-aware: the shuffle stays inside windows of Lance fragments, so each node reads about
@@ -2160,9 +2162,35 @@ class PlanLoader:
                 "persistent_workers": self.persistent_workers,
                 "worker_init_fn": worker_init,
             }
-        return torch.utils.data.DataLoader(
-            data, batch_size=None, num_workers=self.workers, pin_memory=self.pin_memory and not self.cuda, **kw
-        )
+        if self.cuda:
+            pin = self.pin_memory and not self._pin_ahead() and torch.cuda.is_available()
+        else:
+            pin = self.pin_memory
+        return torch.utils.data.DataLoader(data, batch_size=None, num_workers=self.workers, pin_memory=pin, **kw)
+
+    def _shipped_batch_bytes(self) -> int:
+        """Bytes of the tensors one batch hands from the workers to the CUDA stage, from what is known without reading a
+        batch; ``0`` when that is not known (compressed image and video bytes, volumes, any other pipeline), which stays
+        below :data:`PIN_AHEAD_MIN_BYTES`. A series window crosses as its kept patches only when the chain ends in a
+        ``PatchMask`` (:func:`stable_datasets.fast.timeseries.gather_kept`)."""
+        spec = self._dataset_spec
+        s = None if spec is None else spec.series
+        if s is None:
+            return 0
+        from ..fast.timeseries import gathers_kept
+
+        steps = int(s.crop.length)
+        if s.stage is not None and spec.cuda is not None and gathers_kept(s.stage.suffix.ops):
+            mask = s.stage.suffix.ops[-1]
+            patch = int(mask._patch_shape()[0])
+            steps = mask._keep_count(steps // patch) * patch
+        return self.batch_size * steps * int(np.prod(s.pack.trailing, dtype=np.int64)) * s.pack.dtype.itemsize
+
+    def _pin_ahead(self) -> bool:
+        """Whether this CUDA loader page-locks its batches with :func:`pin_ahead` (threads, in the main process) instead of
+        ``DataLoader(pin_memory=True)``: only for batches of at least :data:`PIN_AHEAD_MIN_BYTES`, where the DataLoader's
+        single pin thread is the bottleneck."""
+        return self.cuda and self.pin_memory and self._shipped_batch_bytes() >= PIN_AHEAD_MIN_BYTES
 
     def _finish_staged(self, staged: StagedBatch, device: Any) -> Any:
         staged = unpack_staged(staged)
@@ -2236,7 +2264,7 @@ class PlanLoader:
             device = torch.device("cuda", torch.cuda.current_device())
         with torch.cuda.device(device):
             batches = iter(loader)
-        if self.pin_memory and torch.cuda.is_available():
+        if self._pin_ahead() and torch.cuda.is_available():
             batches = pin_ahead(batches, device)
 
         def check_deferred() -> None:

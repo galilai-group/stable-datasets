@@ -15,7 +15,9 @@
     device applies the affine, noise and mask-value steps to the gathered patches
   - `SeriesPack.read` allocates a dense hand-off window in shared memory in the worker, so nothing is copied when the
     batch is put on the result queue; a CUDA loader pins batches on a small thread pool (`pin_ahead`) instead of the
-    `DataLoader` pin thread, so the copies out of shared memory overlap
+    `DataLoader` pin thread, so the copies out of shared memory overlap; only for batches of 16 MB or more
+    (`PIN_AHEAD_MIN_BYTES`, A6000 A/B: 1.26x at 32 MB), smaller ones keep `DataLoader(pin_memory=True)`, which won or
+    tied every 3-9 MB cell; a bare `device="cuda"` is resolved to `torch.cuda.current_device()` for the pin threads
 
 - Video CPU Site-2 on the fused numba views, and the overnight cross-PR seams
   (`stable_datasets/fast/views/cpu.py`, `stable_datasets/fast/views/runners.py`, `stable_datasets/codecs/video.py`,
