@@ -39,7 +39,10 @@ def _crop_kernel(x, i0, i1, i2, valid):
     import torch
 
     lead = x.ndim - 4
+    if 0 in x.shape[-3:]:
+        return x.new_zeros((*x.shape[:-3], i0.shape[1], i1.shape[1], i2.shape[1]))
     for axis, idx in ((x.ndim - 3, i0), (x.ndim - 2, i1), (x.ndim - 1, i2)):
+        idx = idx.clamp(0, x.shape[axis] - 1)  # a crop running past the volume gathers a safe voxel, masked to 0 below
         shape = [x.shape[0]] + [1] * (x.ndim - 1)
         shape[axis] = idx.shape[1]
         expand = list(x.shape)

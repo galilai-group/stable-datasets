@@ -365,9 +365,41 @@ def test_center_crop_is_the_middle_of_the_volume(ds):
         np.testing.assert_array_equal(image[0].numpy(), volume(rec)[tuple(slice(a, a + 6) for a in lo)])
 
 
-def test_a_crop_larger_than_the_volume_is_padded_or_refused_like_other_crops(ds):
-    with pytest.raises((ValueError, RuntimeError)):
-        list(loader(ds, T.Compose(T.RandomCrop((64, 64, 64), source=["image", "mask"]))))
+@pytest.mark.parametrize(
+    "tf",
+    [
+        T.Compose(T.CenterCrop((26, 28, 30), source=["image", "mask"])),
+        T.Compose(T.RandomCrop((30, 26, 28), source=["image", "mask"])),
+        T.Compose(
+            T.Flip(p=1, axis=-1, source=["image", "mask"]),
+            T.RandomCrop((44, 26, 22), source=["image", "mask"]),
+            T.Flip(p=1, axis=-3, source=["image", "mask"]),
+            T.Normalize(mean=10.0, std=4.0, source="image"),
+        ),
+    ],
+    ids=["center", "random", "flips+normalize"],
+)
+def test_a_crop_larger_than_the_volume_is_zero_padded_like_the_reference(ds, tf):
+    fast = list(loader(ds, tf, batch_size=4, seed=3))
+    ref = list(loader(ds, tf, batch_size=4, seed=3, reference=True))
+    assert len(fast) == len(ref) == 2
+    for f, r in zip(fast, ref):
+        for key in ("image", "mask"):
+            assert f[key].shape == r[key].shape and f[key].dtype == r[key].dtype
+            assert torch.equal(f[key], r[key]), key
+        assert (f["mask"] == 0).any(), "the padding is zeros"
+
+
+def test_the_fused_crop_kernel_pads_when_the_source_is_smaller_or_empty():
+    from stable_datasets.fast.volume import _crop_kernel
+
+    x = torch.arange(2 * 4 * 4 * 4, dtype=torch.float32).reshape(2, 1, 4, 4, 4) + 1
+    r = torch.arange(6)[None].expand(2, 6)
+    valid = (r < 4)[:, :, None, None] & (r < 4)[:, None, :, None] & (r < 4)[:, None, None, :]
+    out = _crop_kernel(x, r, r, r, valid)
+    assert out.shape == (2, 1, 6, 6, 6) and torch.equal(out[..., :4, :4, :4], x) and not out[..., 4:, :, :].any()
+    empty = _crop_kernel(torch.zeros(2, 1, 0, 4, 4), r, r, r, torch.zeros(2, 6, 6, 6, dtype=torch.bool))
+    assert empty.shape == (2, 1, 6, 6, 6) and not empty.any()
 
 
 def test_aligned_volume_and_mask_share_the_crop_and_only_the_image_is_normalized(ds):

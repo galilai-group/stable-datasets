@@ -182,9 +182,11 @@ def test_without_the_c_helper_the_torch_kernels_give_the_same_batches(tmp_path_f
 
 def test_a_crop_past_the_volume_is_not_taken_by_the_kernel(tmp_path_factory, fused_calls):
     ds = make(tmp_path_factory)
-    with pytest.raises((ValueError, RuntimeError)):
-        batches(ds, T.Compose(T.RandomCrop((64, 64, 64), source="image")))
+    tf = T.Compose(T.RandomCrop((64, 64, 64), source="image"))
+    got = batches(ds, tf)
     assert not any(fused_calls)
+    assert_same(got, batches(ds, tf, reference=True), ["image"])
+    assert tuple(got[0]["image"].shape[-3:]) == (64, 64, 64)
 
 
 def test_the_kernel_zeroes_a_missing_chunk_and_a_window_past_the_volume():
