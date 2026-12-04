@@ -1222,19 +1222,25 @@ def fast_jax_img2d_paired_spatial(
             )
             out = set_path(out, mask_src, res_m)
     else:
-        # Paired Resize / RandomCrop / CenterCrop: run via reference then convert to JAX + layout
+        # Paired Resize / RandomCrop / CenterCrop (and the flips between them): the whole segment runs through the
+        # reference ops in canonical Torch layout, and only its results are converted to JAX + ``layout``, once.
         import torch
 
+        canonical: dict[str, Any] = {}
         for si in plan.paired_spatial_indices:
             op = plan.ops[si]
             p = p_list[si]
             for k_idx, (src, tgt) in enumerate(zip(op.sources, op.targets)):
                 interp = op.interpolation_for(src, k_idx)
-                val = get_path(out, src)
-                t_val = val if isinstance(val, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(to_numpy(val)))
-                res_t = op.apply_batch_tensor(t_val, p, key=src, interpolation=interp)
-                res_j = convert_nchw_to_layout(to_jax_array(res_t), layout, kind="img2d")
-                out = set_path(out, tgt, res_j)
+                t_val = canonical.get(src)
+                if t_val is None:
+                    val = get_path(out, src)
+                    t_val = (
+                        val if isinstance(val, torch.Tensor) else torch.from_numpy(np.ascontiguousarray(to_numpy(val)))
+                    )
+                canonical[tgt] = op.apply_batch_tensor(t_val, p, key=src, interpolation=interp)
+        for tgt, res_t in canonical.items():
+            out = set_path(out, tgt, convert_nchw_to_layout(to_jax_array(res_t), layout, kind="img2d"))
 
     # Trailing single-field ops (ColorJitter, Grayscale, Solarize, GaussianBlur, Normalize on image only)
     for pi in plan.paired_post_indices:
