@@ -51,6 +51,10 @@ static const uint8_t *chunk_bytes(int64_t cell, const uint8_t *blob, const int64
     if (off[cell] < 0) return NULL;
     if (slot[cell] >= 0) return zstd ? arena + slot[cell] : at(blob, off[cell]);
     if (!zstd) {
+        if (len[cell] < raw_size) {
+            *err = -4;
+            return NULL;
+        }
         slot[cell] = 0;
         (*touched)++;
         return at(blob, off[cell]);
@@ -71,7 +75,7 @@ static const uint8_t *chunk_bytes(int64_t cell, const uint8_t *blob, const int64
 }
 
 /* Returns the number of distinct chunks read (decompressed, for zstd), or -1 (zstd failed), -2 (arena too small),
- * -3 (unsupported mode). */
+ * -3 (unsupported mode), -4 (a raw chunk shorter than its decoded size). */
 int64_t sds_vol_gather(const int64_t *p, const double *norm, const uint8_t *blob, const int64_t *off,
                        const int64_t *len, uint8_t *arena, int64_t arena_size, int64_t *slot, sds_zstd_fn zfn,
                        void *dctx, const int64_t *box_org, const int64_t *box_dst, const void *lut, uint8_t *out) {

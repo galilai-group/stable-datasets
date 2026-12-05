@@ -27,10 +27,6 @@ import numpy as np
 from ._core import LayoutType, convert_nchw_to_layout, require_jax, to_jax_array, to_numpy
 
 
-_MEAN = (0.485, 0.456, 0.406)
-_STD = (0.229, 0.224, 0.225)
-_PATCH = 16
-
 # Compiled jax.jit caches keyed by static compile-time hyperparameters (zero retrace on repeated batches).
 _DENSE_JIT_CACHE: dict[tuple[Any, ...], Any] = {}
 _SPARSE_JIT_CACHE: dict[tuple[Any, ...], Any] = {}
@@ -941,7 +937,7 @@ def _unpack_source_jax(source: Any, base_boxes: np.ndarray | None = None):
             ch_last,
         )
 
-    raise ValueError(f"Unsupported input shape {tuple(arr.shape)} for JAX Site-2 view kernel")
+    raise ValueError(f"Unsupported input shape {tuple(arr.shape)} for JAX view stage kernel")
 
 
 def _execute_single_stream_branch_jax(

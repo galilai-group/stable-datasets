@@ -94,12 +94,20 @@ def test_univariate_series_and_integer_dtype(tmp_path):
     np.testing.assert_array_equal(window[1].numpy(), arrays[0][10:50])
 
 
-def test_the_pack_is_built_once_and_a_rewritten_store_gets_a_new_one(tmp_path, capsys):
-    ds = _dataset(tmp_path, _arrays())
-    series_pack(ds, "x")
-    assert "SERIES PACK" in capsys.readouterr().out
-    series_pack(ds, "x")
-    assert "SERIES PACK" not in capsys.readouterr().out
+def test_the_pack_is_built_once_and_a_rewritten_store_gets_a_new_one(tmp_path):
+    from loguru import logger
+
+    messages = []
+    sink = logger.add(messages.append, level="INFO")
+    try:
+        ds = _dataset(tmp_path, _arrays())
+        series_pack(ds, "x")
+        assert any("SERIES PACK" in str(m) for m in messages)
+        messages.clear()
+        series_pack(ds, "x")
+        assert not any("SERIES PACK" in str(m) for m in messages)
+    finally:
+        logger.remove(sink)
     assert len(list((tmp_path / "cache").glob("_series.x.*.bin"))) == 1
 
 

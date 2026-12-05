@@ -189,6 +189,22 @@ def test_a_crop_past_the_volume_is_not_taken_by_the_kernel(tmp_path_factory, fus
     assert tuple(got[0]["image"].shape[-3:]) == (64, 64, 64)
 
 
+def test_the_kernel_refuses_a_raw_chunk_shorter_than_its_decoded_size():
+    """A truncated raw chunk is an error, never an over-read of the bytes after it."""
+    lib = volume_gather.native()
+    vol = np.arange(64, dtype=np.float32).reshape(4, 4, 4)
+    blob = np.frombuffer(vol.tobytes(), np.uint8)
+    off, length = np.zeros(1, np.int64), np.array([vol.nbytes - 4], np.int64)
+    out = torch.zeros((1, 4, 4, 4))
+    spec = volume_gather.GatherSpec((4, 4, 4), (4, 4, 4), 1, 4, 4, (4, 4, 4), (0, 0, 0), (1, 1, 1), 64)
+    args = (np.zeros((1, 3), np.int64), np.zeros(1, np.int64))
+    with pytest.raises(RuntimeError, match="shorter than its decoded size"):
+        volume_gather.gather(lib, out, blob, off, length, spec, *args)
+    length[0] = vol.nbytes
+    assert volume_gather.gather(lib, out, blob, off, length, spec, *args) == 1
+    np.testing.assert_array_equal(out[0].numpy(), vol)
+
+
 def test_the_kernel_zeroes_a_missing_chunk_and_a_window_past_the_volume():
     """Chunks the plan did not fetch read as zeros and voxels outside the volume are zero: nothing is left uninitialised."""
     lib = volume_gather.native()

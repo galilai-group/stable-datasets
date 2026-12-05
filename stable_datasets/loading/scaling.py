@@ -18,6 +18,8 @@ import warnings
 from collections.abc import Mapping
 from typing import Any
 
+from ..storage.resources import shm_free
+
 
 SHM_PATH = "/dev/shm"
 WARN_FRACTION = 0.8  # warn once the projected peak exceeds this share of the free shared memory
@@ -37,15 +39,6 @@ def local_ranks() -> int:
         if head.isdigit() and int(head) > 0:
             return int(head)
     return 1
-
-
-def shm_free(path: str = SHM_PATH) -> int | None:
-    """Free bytes of ``/dev/shm`` (``statvfs``); ``None`` where it is not a shared-memory mount (macOS, Windows)."""
-    try:
-        st = os.statvfs(path)
-    except (AttributeError, OSError):
-        return None
-    return st.f_bavail * st.f_frsize
 
 
 def batch_nbytes(obj: Any) -> int:

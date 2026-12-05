@@ -170,7 +170,7 @@ Builder -> cache writer -> backend -> formatter -> StableDataset
 
 ### Repository shape
 
-`stable_datasets/` is split into layers; each imports only from the ones above it in this list, and `import stable_datasets` re-exports the public names.
+`stable_datasets/` has five layers (below), plus the dataset builders in `images/`, `timeseries/` and `video/`. The layers depend on one another in both directions: `core` builds and opens stores with `storage` and `codecs`, those in turn use `core`'s schema and feature types, and `loading` sits on top of all of them. Where a lower layer needs a higher one (for example `core` reaching `loading` or `transforms`), it imports it on first use, so `import stable_datasets` stays light and does not need torch. `import stable_datasets` re-exports the public names.
 
 - `core/`
   `StableDataset` / `StableDatasetDict` (`dataset.py`), the schema and dataset metadata types (`schema.py`), the feature implementations (`features/`: `Image`, `Video`, `Array3D`, `ClassLabel`, `Value`, ...), builders (`utils.py`), cache writers and opening (`cache.py`), `materialize.py` / `reencode.py`, the lazy loader plumbing (`auto.py`, `lazy.py`, `recipe.py`), and `_native.py`, which loads the C helpers.

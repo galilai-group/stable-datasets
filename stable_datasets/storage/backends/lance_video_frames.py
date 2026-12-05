@@ -231,24 +231,6 @@ class LanceVideoFramesBackend(ArrowReads):
     def video_paths(self) -> list[str]:
         return [video["path"] for video in self._videos]
 
-    @property
-    def segment_filenames(self) -> list[str]:
-        paths = self.video_paths
-        return [paths[int(video_id)] for video_id in self._seg_vid]
-
-    def segment_filename(self, idx: int) -> str:
-        return self._videos[int(self._seg_vid[idx])]["path"]
-
-    def segment_info(self, idx: int) -> dict:
-        vi = int(self._seg_vid[idx])
-        start = int(self._seg_start[idx])
-        return {
-            "video_idx": vi,
-            "filename": self._videos[vi]["path"],
-            "start_frame": start,
-            "frame_indices": [start + j * self._stride for j in range(self.window_length)],
-        }
-
     def get_row(self, idx: int) -> dict:
         if idx < 0:
             idx += self.num_rows

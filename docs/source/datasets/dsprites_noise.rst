@@ -99,13 +99,13 @@ Usage Example
 
 .. code-block:: python
 
-    from stable_datasets.images.dsprites_noisy import DSpritesNoisy
+    from stable_datasets.images import DSpritesNoise
 
     # First run will download + prepare cache, then return the split as a HF Dataset
-    ds = DSpritesNoisy(split="train")
+    ds = DSpritesNoise(split="train")
 
     # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = DSpritesNoisy(split=None)
+    ds_all = DSpritesNoise(split=None)
 
     sample = ds[0]
     print(sample.keys())

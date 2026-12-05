@@ -962,7 +962,7 @@ def test_plan_loader_explain_analyze_reports_jax_lowering(jpeg_store):
     assert rep.analyze is not None and rep.analyze.fast_view_name == "img2d.dense_ssl.jax"
     text = str(rep)
     assert "array_backend='jax'" in text and "layout='NHWC'" in text
-    assert "site-2 view: FAST[img2d.dense_ssl.jax]" in text and "device='jax'" in text
+    assert "view stage: FAST[img2d.dense_ssl.jax]" in text and "device='jax'" in text
 
     ref_rep = PlanLoader(planner, source, batch_size=2, batches=1, seed=0, backend="jax", reference=True).explain(
         analyze=True

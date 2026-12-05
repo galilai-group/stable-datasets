@@ -182,7 +182,7 @@ def finish_series_cpu(spec, sb: SeriesBatch) -> dict[str, Any]:
             keep_unused=getattr(s.stage.suffix, "keep_unused", True),
         )
         if out is None:
-            raise RuntimeError("the Site-2 view entry selected at loader construction is no longer available")
+            raise RuntimeError("the view stage entry selected at loader construction is no longer available")
     out.update(_collate_site2_extras(sb.samples, raw, out, spec.ragged_keys, spec.pad_value))
     _with_ragged_lengths(out, spec.ragged_keys)
     return _finalize_batch_backend(

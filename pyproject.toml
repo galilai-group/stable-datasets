@@ -23,7 +23,6 @@ dependencies = [
     "filelock",
     "requests",
     "gdown",
-    "scikit-learn",
     "scipy",
     "rarfile",
     "h5py",
@@ -196,7 +195,7 @@ extend-safe-fixes = ["UP006"]
 
 [tool.ruff.lint.per-file-ignores]
 # Only dataset builders are required to have docstrings for now.
-"!stable_datasets/{images,timeseries,video,tabular}/*.py" = ["D101", "D102", "D103"]
+"!stable_datasets/{images,timeseries,video}/*.py" = ["D101", "D102", "D103"]
 # Arrow is a Lance dependency: only the storage layer (storage and its backends, features, schema, and URI helpers) imports it.
 "stable_datasets/storage/**/*.py" = ["TID251"]
 "stable_datasets/core/features/*.py" = ["TID251"]

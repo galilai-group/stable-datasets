@@ -63,6 +63,7 @@ Available Datasets
    dtd
    not_mnist
    fashion_mnist
+   mnist
    fer2013
    kitti_distance
    oracle_mnist

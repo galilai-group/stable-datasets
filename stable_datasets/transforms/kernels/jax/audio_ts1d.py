@@ -28,7 +28,11 @@ _MEL_FB_CACHE: dict[tuple[Any, ...], np.ndarray] = {}
 _JIT_CACHE: dict[tuple[Any, ...], Any] = {}
 
 
-def _resolve_time_axis(ndim: int, time_axis: int, *, batched: bool = True) -> int:
+# ``_resolve_time_axis`` and ``_resolve_channel_axis`` mirror the helpers of the same names in
+# ``stable_datasets.transforms.timeseries`` so that this module does not import the torch-side ops module.
+# Keep the two copies in step; the defaults (``batched=False``) match too.
+def _resolve_time_axis(ndim: int, time_axis: int, *, batched: bool = False) -> int:
+    """Resolve a per-sample ``time_axis`` onto an unbatched or batched array of rank ``ndim``."""
     if batched:
         sample_ndim = ndim - 1
         if sample_ndim <= 1:
@@ -44,8 +48,9 @@ def _resolve_channel_axis(
     channel_axis: int | None,
     time_axis: int,
     *,
-    batched: bool = True,
+    batched: bool = False,
 ) -> int | None:
+    """Resolve the channel axis (``None`` for univariate 1D signals without a channel dimension)."""
     if batched:
         sample_ndim = ndim - 1
         if sample_ndim <= 1:
@@ -142,7 +147,7 @@ def jax_patch_mask_1d(xs, patch_idx, *, patch_size: int, time_axis: int = 0, fla
     _, jnp = require_jax()
     x = to_jax_array(xs)
     b = x.shape[0]
-    x = jnp.moveaxis(x, _resolve_time_axis(x.ndim, time_axis), 1)
+    x = jnp.moveaxis(x, _resolve_time_axis(x.ndim, time_axis, batched=True), 1)
     if x.ndim == 2:
         x = x[..., None]
     x = x.reshape(b, x.shape[1], -1)
@@ -828,7 +833,7 @@ def _run_1d_op_jax(op: Any, val: Any, p: Mapping[str, Any], *, key: str | None =
         )
     if isinstance(op, TimeMask):
         starts, widths = op._resolve_spans(
-            p["u_width"], p["u_start"], val.shape[_resolve_time_axis(val.ndim, op.time_axis)]
+            p["u_width"], p["u_start"], val.shape[_resolve_time_axis(val.ndim, op.time_axis, batched=True)]
         )
         return jax_time_mask(val, starts, widths, p["apply"], mask_value=op.mask_value, time_axis=op.time_axis)
     if isinstance(op, FreqMask):

@@ -307,7 +307,7 @@ def _unpack_source_for_canvas(source: Any, base_boxes: np.ndarray | None = None,
         vw = np.full(b, w, dtype=np.int32)
         return t, ly0, lx0, vh, vw, 1, False, None, ch_last
 
-    raise ValueError(f"Unsupported input shape {tuple(t.shape)} for Site-2 view kernel")
+    raise ValueError(f"Unsupported input shape {tuple(t.shape)} for view stage kernel")
 
 
 def _pack_single_launch(

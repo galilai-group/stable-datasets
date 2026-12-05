@@ -116,7 +116,7 @@ class SplitZipFile:
         streams = []
         for part in parts:
             if isinstance(part, str | Path):
-                stream = open(part, "rb")  # noqa: SIM115 - closed in close()
+                stream = open(part, "rb")  # closed in close()
                 self._owned.append(stream)
             else:
                 stream = part

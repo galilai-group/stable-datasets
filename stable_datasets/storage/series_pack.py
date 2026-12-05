@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from loguru import logger as logging
 
 from .record_index import RecordIndex
 
@@ -166,7 +167,7 @@ def _build(dataset, column: str, dtype: np.dtype, blob: Path, root: str) -> None
 
     backend = dataset._backend
     n_rows = backend.num_rows
-    print(f"SERIES PACK of {column!r}: writing {n_rows} rows to {blob} (once; later loaders map it)", flush=True)
+    logging.info(f"SERIES PACK of {column!r}: writing {n_rows} rows to {blob} (once; later loaders map it)")
     tmp = blob.with_name(blob.name + ".tmp")
     lengths = np.zeros(n_rows, np.int64)
     sizes = np.zeros(n_rows, np.int64)

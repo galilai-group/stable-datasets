@@ -124,12 +124,6 @@ class Bits:
             self.pos += 1
         return v
 
-    def peek(self, k):
-        p, v = self.pos, self.u(min(k, self.n - self.pos))
-        v <<= max(0, k - (self.n - p))
-        self.pos = p
-        return v
-
     def ue(self):
         z = 0
         while not self.u(1):

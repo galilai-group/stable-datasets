@@ -229,7 +229,7 @@ def register_view_fast_paths() -> None:
             fast_img2d_dense_ssl,
             False,
             {"max_abs_diff": 1.0 / 255.0},
-            "Fused 2D SSL view kernel reading directly from Site-1 DecodedCanvas",
+            "Fused 2D SSL view kernel reading directly from the decode stage's DecodedCanvas",
         ),
         # 2. img2d.sparse_patches (exact full-image contrast pivot)
         (
@@ -249,7 +249,7 @@ def register_view_fast_paths() -> None:
             fast_img2d_sparse_patches,
             True,
             {"contrast_pivot": "view", "max_abs_diff": 1.0 / 255.0},
-            "Fused 2D sparse patch token view (C2 visible-patches contrast pivot)",
+            "Fused 2D sparse patch token view (visible-patches contrast pivot)",
         ),
         # 4. img2d.paired_spatial (bilinear image + nearest-neighbor integer mask)
         (
@@ -289,7 +289,7 @@ def register_view_fast_paths() -> None:
             fast_video_sparse_patches,
             True,
             {"contrast_pivot": "view", "max_abs_diff": 1.0 / 255.0},
-            "Fused video sparse patch token view (C2 visible-patches contrast pivot)",
+            "Fused video sparse patch token view (visible-patches contrast pivot)",
         ),
     ]
 

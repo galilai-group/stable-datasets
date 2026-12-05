@@ -97,7 +97,7 @@ Usage Example
 
 **Manual Train/Test Split**
 
-Since Galaxy10 does not have pre-defined splits, you can create your own:
+Since Galaxy10 does not have pre-defined splits, you can create your own (this example uses scikit-learn: ``pip install scikit-learn``):
 
 .. code-block:: python
 

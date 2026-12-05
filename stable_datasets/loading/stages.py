@@ -293,13 +293,13 @@ class _TorchCuda:
     """The ``torch.cuda`` surface :func:`prefetch_cuda` uses (injectable so stream ordering is testable without a GPU)."""
 
     @staticmethod
-    def Stream(device: Any):  # noqa: N802
+    def Stream(device: Any):
         import torch
 
         return torch.cuda.Stream(device=device)
 
     @staticmethod
-    def Event():  # noqa: N802
+    def Event():
         import torch
 
         return torch.cuda.Event()

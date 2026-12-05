@@ -124,7 +124,7 @@ upscaled) or encode a JPEG a second time. Materialize from the canonical dataset
 
 Image columns are stored as restart-coded JPEG: a restart marker after every MCU, so any MCU decodes alone. The
 store is an ordinary row store (``ds[i]`` works), and ``ds.loader(...)`` reads it through the planner, so the ``FAST``
-site-1 decode (partial-MCU, CPU or CUDA) and the fused site-2 views apply:
+the decode stage (partial-MCU, CPU or CUDA) and the fused view stage apply:
 
 .. code-block:: python
 

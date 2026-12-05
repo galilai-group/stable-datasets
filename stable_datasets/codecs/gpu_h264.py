@@ -5,7 +5,7 @@
 
 Stages (one launch each):
     parse        one program per slice, scalar code (one slice is a sequential bitstream): CAVLC macroblock layer,
-                 motion vector prediction; writes the per-macroblock arrays of codecs.h264_parse
+                 motion vector prediction; writes the per-macroblock arrays used by the later stages
     inter        per frame step: one program per macroblock, the inter ones (P_Skip and P): luma six-tap / chroma
                  bilinear motion compensation from the frame before plus the dequantized, inverse-transformed residual
     intra        per frame step: one program per slice row, its intra macroblocks left to right (each predicts from its
@@ -19,7 +19,7 @@ are decoded in steps by their position in their GOP, so that every reference is 
 
 import numpy as np
 
-from . import h264, h264_parse
+from . import h264, h264_tables
 
 
 try:
@@ -42,8 +42,6 @@ def _require_triton():
             "crash while compiling its kernels; upgrade torch, or decode MP4 stores on the CPU (decoders='cpu')"
         )
 
-
-N_COEF = 27 * 16  # coefficient levels per macroblock (h264_parse.FrameArrays.coef)
 
 if triton is not None:
     # --- parse: LANES slices per program, one per lane; every branch a mask (lanes step one macroblock at a time) --
@@ -346,7 +344,7 @@ if triton is not None:
                     tl.store(mv + o * 2 + 1, zero8.to(tl.int16), mask=intr)
                 tl.store(mbtype + mb, zero8 + 2, mask=i4m)
                 tl.store(mbtype + mb, zero8 + 3, mask=i16m)
-                # I4x4 has no 16x16 mode: 0, as in h264_parse (the buffer is reused, so it must be written)
+                # I4x4 has no 16x16 mode: 0 (the buffer is reused, so it must be written)
                 tl.store(modes + mb * 2, tl.where(i16m, (t - 1) % 4, 0).to(tl.int8), mask=intr)
             if tl.max(i4m.to(tl.int32), 0) > 0:
                 for n in range(16):
@@ -858,7 +856,7 @@ def _tables(device):
     import torch
 
     if device not in _TABLES:
-        P = h264_parse
+        P = h264_tables
         t = lambda a, dt=torch.int32: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=device)  # noqa: E731
         _TABLES[device] = {
             "ct": t(P.COEFF_TOKEN_LUT),
@@ -894,7 +892,7 @@ def _level_lut():
 
 
 class Batch:
-    """Frames prepared for decode: the slices' bytes (unescaped, each followed by h264_parse.PAD or more zeros to a
+    """Frames prepared for decode: the slices' bytes (unescaped, each followed by h264_tables.PAD or more zeros to a
     whole word) as 32-bit words in bitstream order, a row per slice of info (word offset, data bit, slice type, qp,
     first mb, last mb, frame, slice number), each frame's
     reference (-1: an I frame) and decode step (its position in its GOP)."""
@@ -933,7 +931,7 @@ def prepare(clips):
                 raise h264.UnsupportedStream("the GPU decoder needs one slice per macroblock row")
             for r, (h, n) in enumerate(headers):
                 info.append((at // 4, h["data_bit"], h["type"], h["qp"], h["first_mb"], h["first_mb"] + W - 1, f, r))
-                parts.append(n + bytes(h264_parse.PAD + (-(len(n) + h264_parse.PAD)) % 4))  # whole words
+                parts.append(n + bytes(h264_tables.PAD + (-(len(n) + h264_tables.PAD)) % 4))  # whole words
                 at += len(parts[-1])
     return Batch(
         np.frombuffer(b"".join(parts), ">u4").astype(np.int32),  # big-endian words: bit order = bitstream order
@@ -1137,9 +1135,9 @@ def prepare_device(raw, table, geom, device="cuda"):
     tab = torch.as_tensor(table).to(dev, non_blocking=True)
     kept = torch.empty(S, dtype=torch.int32, device=dev)
     _epb_count_kernel[(S,)](raw, tab, kept, CH=256, num_warps=4)
-    padded = (kept.long() + h264_parse.PAD + 3) // 4 * 4
+    padded = (kept.long() + h264_tables.PAD + 3) // 4 * 4
     out_start = torch.cumsum(padded, 0) - padded
-    bound = int(table[:, 1].astype(np.int64).sum()) + S * (h264_parse.PAD + 3) + 4  # no sync for the size
+    bound = int(table[:, 1].astype(np.int64).sum()) + S * (h264_tables.PAD + 3) + 4  # no sync for the size
     out = torch.zeros(bound // 4 * 4, dtype=torch.uint8, device=dev)
     _epb_copy_kernel[(S,)](raw, tab, out_start, out, CH=256, num_warps=4)
     words = out.view(torch.int32)
@@ -1157,149 +1155,6 @@ def prepare_device(raw, table, geom, device="cuda"):
     ref_of = np.where(fi == 1, -1, k - 1).astype(np.int32)
     step = (k - last_key).astype(np.int32)
     return Batch(words, info, ref_of, step, H, W, coff, None)
-
-
-if triton is not None:
-
-    @triton.jit
-    def _hpass_kernel(src, sf, ss, dst, df, rows_n, clip_of, tab_of, hs, cols, xs, NO, K: tl.constexpr,
-                      WB: tl.constexpr):  # fmt: skip
-        """Horizontal resize of one source row of one frame into dst (float32, rows_n rows per frame, NO wide):
-        cols/xs[t]: weights and first source column per output column of region table t; hs[t]: the region's rows
-        in this plane (rows past it are skipped). sf, ss: the source's frame and row strides."""
-        pid = tl.program_id(0)
-        f = pid // rows_n
-        y = pid % rows_n
-        t = tl.load(tab_of + tl.load(clip_of + f) * 2)
-        if y < tl.load(hs + t):
-            b = tl.arange(0, WB)
-            ok = b < NO
-            x0 = tl.load(xs + t * NO + b, mask=ok, other=0)
-            row = src + f.to(tl.int64) * sf + y * ss
-            acc = tl.zeros([WB], tl.float32)
-            for k in tl.static_range(K):
-                w = tl.load(cols + (t * NO + b) * K + k, mask=ok, other=0.0)
-                acc += w * tl.load(row + x0 + k, mask=ok & (w != 0), other=0).to(tl.float32)
-            tl.store(dst + (f.to(tl.int64) * rows_n + y) * NO + b, acc, mask=ok)
-
-    @triton.jit
-    def _vpass_rgb_kernel(iy, iu, iv, out, clip_of, tab_of, rows, ys, cy, cys, HY, HCH, NO, H: tl.constexpr,
-                          W: tl.constexpr, WB: tl.constexpr, K: tl.constexpr):  # fmt: skip
-        """One output row of one frame: vertical resize of the horizontally resized planes (iy: HY rows per frame,
-        iu/iv: HCH), BT.601 limited range conversion, transposed back where the store transposed."""
-        pid = tl.program_id(0)
-        f = pid // H
-        r = pid % H
-        c = tl.arange(0, WB)
-        ok = c < W
-        clip = tl.load(clip_of + f)
-        t = tl.load(tab_of + clip * 2)
-        tr = tl.load(tab_of + clip * 2 + 1) == 1
-        a = tl.where(tr, c, r)  # output row and column in coded orientation
-        b = tl.where(tr, r, c)
-        y0 = tl.load(ys + t * NO + a, mask=ok, other=0)
-        c0 = tl.load(cys + t * NO + a, mask=ok, other=0)
-        fy = iy + f.to(tl.int64) * HY * NO
-        fc = f.to(tl.int64) * HCH * NO
-        yv = tl.zeros([WB], tl.float32)
-        u = tl.zeros([WB], tl.float32)
-        v = tl.zeros([WB], tl.float32)
-        for k in tl.static_range(K):
-            w = tl.load(rows + (t * NO + a) * K + k, mask=ok, other=0.0)
-            yv += w * tl.load(fy + (y0 + k) * NO + b, mask=ok & (w != 0), other=0.0)
-            wc = tl.load(cy + (t * NO + a) * K + k, mask=ok, other=0.0)
-            o = fc + (c0 + k) * NO + b
-            m = ok & (wc != 0)
-            u += wc * tl.load(iu + o, mask=m, other=0.0)
-            v += wc * tl.load(iv + o, mask=m, other=0.0)
-        yy = (yv - 16.0) * 1.164
-        u = u - 128.0
-        v = v - 128.0
-        dst = out + (f.to(tl.int64) * H + r) * (W * 3) + c * 3
-        tl.store(dst, (tl.minimum(tl.maximum(yy + 1.596 * v, 0.0), 255.0) + 0.5).to(tl.uint8), mask=ok)
-        tl.store(dst + 1, (tl.minimum(tl.maximum(yy - 0.392 * u - 0.813 * v, 0.0), 255.0) + 0.5).to(tl.uint8),
-                 mask=ok)  # fmt: skip
-        tl.store(dst + 2, (tl.minimum(tl.maximum(yy + 2.017 * u, 0.0), 255.0) + 0.5).to(tl.uint8), mask=ok)
-
-
-def _aa_weights(n_in, n_out, K):
-    """torch's antialiased bilinear resize as (first source index, K weights) per output index (n_in -> n_out)."""
-    scale = n_in / n_out
-    support = scale if scale > 1 else 1.0
-    inv = 1 / scale if scale > 1 else 1.0
-    first = np.zeros(n_out, np.int32)
-    w = np.zeros((n_out, K), np.float32)
-    for i in range(n_out):
-        center = scale * (i + 0.5)
-        lo = max(int(center - support + 0.5), 0)
-        hi = min(int(center + support + 0.5), n_in)
-        k = np.arange(lo, hi)
-        ww = np.maximum(0, 1 - np.abs((k - center + 0.5) * inv))
-        if hi - lo > K:
-            raise ValueError(f"resize {n_in} -> {n_out} needs {hi - lo} taps, more than {K}")
-        first[i] = lo
-        w[i, : hi - lo] = ww / ww.sum()
-    return first, w
-
-
-_RGB_TABLES = {}
-
-
-def to_rgb(Y, U, V, regions, frames, out, K=8):
-    """Decoded frames -> RGB clips resized into out (clips, frames, H, W, 3) uint8: clip c's frames are
-    c * frames ... (c + 1) * frames - 1 of Y, U, V; regions[c] = (h, w, transposed), its valid region of the coded
-    frame (storage._mp4_store's canvas). One kernel: antialiased bilinear resize (torch's weights) of the Y and chroma
-    planes and BT.601 limited range conversion, transposed back where the store transposed."""
-    _require_triton()
-    import torch
-
-    H, W = out.shape[2:4]
-    dev = Y.device
-    assert U.stride() == V.stride() and U.stride(1) == U.shape[2] and Y.is_contiguous()
-    keys = [tuple(int(x) for x in r) for r in regions]
-    uniq = sorted(set(keys))
-    NO = max(H, W)
-    tabs = []
-    for h, w, tr in uniq:
-        oh, ow = (W, H) if tr else (H, W)  # output size in coded orientation
-        key = (h, w, oh, ow, K, NO)
-        if key not in _RGB_TABLES:
-            parts = []
-            for n_in, n_out in ((h, oh), (w, ow), ((h + 1) // 2, oh), ((w + 1) // 2, ow)):
-                first, wt = _aa_weights(n_in, n_out, K)
-                fp = np.zeros(NO, np.int32)
-                wp = np.zeros((NO, K), np.float32)
-                fp[:n_out], wp[:n_out] = first, wt
-                parts.append((fp, wp))
-            _RGB_TABLES[key] = parts
-        tabs.append(_RGB_TABLES[key])
-    t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa: E731
-    rows = t(np.stack([p[0][1] for p in tabs]), torch.float32)
-    ys = t(np.stack([p[0][0] for p in tabs]), torch.int32)
-    cols = t(np.stack([p[1][1] for p in tabs]), torch.float32)
-    xs = t(np.stack([p[1][0] for p in tabs]), torch.int32)
-    cy = t(np.stack([p[2][1] for p in tabs]), torch.float32)
-    cys = t(np.stack([p[2][0] for p in tabs]), torch.int32)
-    cx = t(np.stack([p[3][1] for p in tabs]), torch.float32)
-    cxs = t(np.stack([p[3][0] for p in tabs]), torch.int32)
-    tab_of = t([[uniq.index(k), k[2]] for k in keys], torch.int32)
-    hs_y = t([k[0] for k in uniq], torch.int32)
-    hs_c = t([(k[0] + 1) // 2 for k in uniq], torch.int32)
-    nf = len(keys) * frames
-    clip_of = t(np.arange(nf) // frames, torch.int32)
-    HY, HC = Y.shape[1], U.shape[1]
-    WB = triton.next_power_of_2(NO)
-    iy = torch.empty((nf, HY, NO), dtype=torch.float32, device=dev)
-    iu = torch.empty((nf, HC, NO), dtype=torch.float32, device=dev)
-    iv = torch.empty((nf, HC, NO), dtype=torch.float32, device=dev)
-    _hpass_kernel[(nf * HY,)](Y, Y.stride(0), Y.stride(1), iy, 0, HY, clip_of, tab_of, hs_y, cols, xs, NO, K=K, WB=WB)
-    for src, dst in ((U, iu), (V, iv)):
-        _hpass_kernel[(nf * HC,)](
-            src, src.stride(0), src.stride(1), dst, 0, HC, clip_of, tab_of, hs_c, cx, cxs, NO, K=K, WB=WB
-        )  # fmt: skip
-    _vpass_rgb_kernel[(nf * H,)](
-        iy, iu, iv, out, clip_of, tab_of, rows, ys, cy, cys, HY, HC, NO, H=H, W=W, WB=triton.next_power_of_2(W), K=K,
-    )  # fmt: skip
 
 
 if triton is not None:

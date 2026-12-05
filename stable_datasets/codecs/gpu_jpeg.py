@@ -1148,20 +1148,6 @@ def decode_buffer(buf, off, device="cuda", stream=None, prof=None):
 _HEADERS = {}
 
 
-def table_headers(host, off):
-    """The tables of each JPEG host[off[i]:off[i + 1]] (only its header is read): (keys, {key: header}), equal keys
-    for equal tables and sampling; headers parsed once per process and kept."""
-    from . import jpeg_restart as codec
-
-    off = np.asarray(off, np.int64)
-    sos = codec.probe(host, off)["sos_end"]
-    keys = _table_keys(host, off, sos)
-    for i, k in enumerate(keys):
-        if k not in _HEADERS:
-            _HEADERS[k] = header(host[off[i] : sos[i]].tobytes() + b"\xff\xd9")
-    return keys, {k: _HEADERS[k] for k in dict.fromkeys(keys)}
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # decode-stage selective multi-box Regions decode into a padded batch canvas (CPU + GPU Triton)
 # ---------------------------------------------------------------------------------------------------------------

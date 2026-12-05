@@ -36,6 +36,7 @@ import uuid
 from collections.abc import Callable, Mapping
 
 import numpy as np
+from loguru import logger as logging
 
 
 VERSION = 2
@@ -58,10 +59,9 @@ def index_base(nbytes: int) -> str:
     if shm is not None and nbytes <= 0.5 * min(shm, memory_available()):
         return SHM_BASE
     if shm is not None:
-        print(
+        logging.warning(
             f"INDEX {gb(nbytes)} would take over half of the free shared memory ({gb(shm)}) or memory "
-            f"({gb(memory_available())}): building it on disk under {DISK_BASE}",
-            flush=True,
+            f"({gb(memory_available())}): building it on disk under {DISK_BASE}"
         )
     return DISK_BASE
 

@@ -168,11 +168,6 @@ def _metadata_field(raw: dict, field: str, cache_dir: str | Path):
     return raw[field]
 
 
-def detect_cache_layout(cache_dir: str | Path, storage_options: dict | None = None) -> str:
-    """Return the physical cache layout recorded in cache metadata."""
-    return _metadata_field(_read_metadata(cache_dir, storage_options), "layout", cache_dir)
-
-
 class CacheOpenResult:
     """Result of opening cache metadata into a backend."""
 

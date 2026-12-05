@@ -113,9 +113,6 @@ class DownloadInfo:
         if self.filename is not None and not isinstance(self.filename, str):
             raise TypeError("DownloadInfo.filename must be a string when provided.")
 
-    def all_urls(self) -> list[str]:
-        return [self.url, *self.fallbacks]
-
 
 URL = NewType("URL", str)
 

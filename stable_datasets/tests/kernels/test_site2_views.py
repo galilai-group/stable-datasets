@@ -185,7 +185,7 @@ def test_site2_test_matrix_covers_every_registered_cpu_view_entry():
     tested_keys = {(codec, sig) for _, codec, sig, _ in SITE2_CASES} | {(c[1], c[2]) for c in MODAL_CASES}
     tested_keys.add(VOL3D_KEY)  # test_vol3d_cpu_fast_equivalence_vs_reference
     tested_keys.add(VOL3D_SPARSE_KEY)  # test_vol3d_sparse_patches_cpu_fast_equivalence_vs_reference
-    assert registered_keys.issubset(tested_keys), f"untested Site-2 entries: {registered_keys - tested_keys}"
+    assert registered_keys.issubset(tested_keys), f"untested view stage entries: {registered_keys - tested_keys}"
 
 
 def test_vol3d_cpu_fast_equivalence_vs_reference():
@@ -506,7 +506,7 @@ def test_color_jitter_contrast_pivot_view_vs_image():
             ("img2d.sparse_patches", "image"),
         ),
         (
-            "sparse_c2_pivot",
+            "sparse_contrast_pivot",
             Compose(
                 RandomResizedCrop(64, scale=(0.35, 0.75)),
                 Flip(p=0.5),
@@ -588,13 +588,13 @@ def test_site1_canvas_to_site2_view_plan_loader_equivalence_and_explain(
     assert rep_fast.analyze.fast_decode_name == rep_fast.decode_fast.name
     assert rep_fast.analyze.fast_view_name == rep_fast.view_fast.name
     text_fast = str(rep_fast)
-    assert "site-1 decode: FAST[" in text_fast
-    assert "site-2 view: FAST[" in text_fast
+    assert "decode stage: FAST[" in text_fast
+    assert "view stage: FAST[" in text_fast
 
     rep_ref = ref_loader.explain(analyze=True)
     assert rep_ref.view_fast is not None and not rep_ref.view_fast.matched
     assert rep_ref.analyze is not None and rep_ref.analyze.fast_view_name is None
-    assert "site-2 view: reference (fallback: reference=True" in str(rep_ref)
+    assert "view stage: reference (fallback: reference=True" in str(rep_ref)
 
 
 def test_explain_reports_site2_fallback_for_unmatched_custom_callable(jpeg_store):
@@ -607,7 +607,7 @@ def test_explain_reports_site2_fallback_for_unmatched_custom_callable(jpeg_store
     assert rep.decode_fast is not None and rep.decode_fast.matched
     assert rep.view_fast is not None and not rep.view_fast.matched
     assert rep.view_fast.fallback_reason is not None
-    assert "site-2 view: reference (fallback:" in str(rep)
+    assert "view stage: reference (fallback:" in str(rep)
 
     # A custom callable AFTER RRC stays fused in view-stage (executed via trailing op helper) and matches reference=True
     chain_trail = Compose(RandomResizedCrop(48, scale=(0.3, 0.7)), lambda x: x * 0.5)

@@ -49,10 +49,10 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
      - str
      - Original image name (e.g. ``"00000155"``)
    * - ``segmentations``
-     - list[bytes]
-     - One PNG-encoded label map per annotator; decode with ``decode_mask``
+     - list[ndarray]
+     - One label map per annotator, a 2-D ``uint8`` array
 
-``decode_mask`` returns a 2-D ``uint8`` NumPy array with the same height and width as the image.
+Each entry is a 2-D ``uint8`` NumPy array with the same height and width as the image.
 
 Usage Example
 -------------
@@ -62,7 +62,6 @@ Usage Example
 .. code-block:: python
 
     from stable_datasets.images import WeizmannSegmentation
-    from stable_datasets.images.weizmann_seg import decode_mask
 
     # First run will download + prepare cache, then return the split
     ds = WeizmannSegmentation(split="one_object")  # or "two_objects"
@@ -73,8 +72,8 @@ Usage Example
     sample = ds[0]
     print(sample.keys())  # {"image", "image_bw", "image_id", "segmentations"}
 
-    # Decode the human segmentations: 0 = background, 1 = first object, 2 = second object
-    masks = [decode_mask(b) for b in sample["segmentations"]]
+    # The human segmentations: 0 = background, 1 = first object, 2 = second object
+    masks = sample["segmentations"]
     print(len(masks), masks[0].shape)  # e.g. 3 (225, 300)
 
 Evaluation

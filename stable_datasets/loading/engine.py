@@ -280,12 +280,12 @@ class LoaderExplainReport:
         if self.shm is not None:
             lines.append(f"  shared memory: {self.shm}" + (f"; to fit: {self.shm.advice()}" if self.shm.tight else ""))
         if self.decode_fast is not None:
-            lines.append(f"  site-1 decode: {self.decode_fast.summary()}")
+            lines.append(f"  decode stage: {self.decode_fast.summary()}")
         if self.view_fast is not None:
-            lines.append(f"  site-2 view: {self.view_fast.summary()}")
+            lines.append(f"  view stage: {self.view_fast.summary()}")
         if len(self.branch_view_fast) > 1:
             for b_name, b_sel in self.branch_view_fast:
-                lines.append(f"  site-2 view[{b_name}]: {b_sel.summary()}")
+                lines.append(f"  view stage[{b_name}]: {b_sel.summary()}")
         if self.transform_report is not None:
             for line in str(self.transform_report).splitlines():
                 lines.append(f"  {line}")
@@ -1199,7 +1199,7 @@ def finish_dataset_staged(staged: StagedBatch, spec: _DatasetBatchSpec, device: 
         keep_unused=getattr(raw, "keep_unused", True),
     )
     if out is None:
-        raise RuntimeError("the CUDA Site-2 view entry selected at loader construction is no longer available")
+        raise RuntimeError("the CUDA view stage entry selected at loader construction is no longer available")
     for k, v in to_device(staged.extras, device).items():
         out.setdefault(k, v)
     _with_ragged_lengths(out, spec.ragged_keys)
@@ -1514,7 +1514,7 @@ def finish_codec_hybrid(staged: StagedBatch, hybrid: _HybridStage, key: str, dev
         layout=layout,
     )
     if fast_res is None:
-        raise RuntimeError("the CUDA Site-2 view entry selected at loader construction is no longer available")
+        raise RuntimeError("the CUDA view stage entry selected at loader construction is no longer available")
     wrapped = _wrap_codec_fast_output(fast_res, staged.plan, staged.index, key, backend="torch")
     batch = _finalize_batch_backend(wrapped, backend="torch", layout=layout, modality="img2d", transform=hybrid.suffix)
     return to_device(batch, device)
@@ -2372,8 +2372,8 @@ class PlanLoader:
             if cs is not None:
                 if cs.prefix is not None and spec.series is None:
                     worker += [f"cpu-only op {_op_name(op)}" for op in cs.prefix.ops]
-                worker += ["stack site-2 inputs", "collate extras"]
-                label = f"site-2 view {_view_label(cs.view_fast, cs.branch_view_fast)}"
+                worker += ["stack view stage inputs", "collate extras"]
+                label = f"view stage {_view_label(cs.view_fast, cs.branch_view_fast)}"
                 trailing = [
                     bp.ops[j].name
                     for bp in cs.view_plan.branches
@@ -2388,14 +2388,14 @@ class PlanLoader:
                 if spec.transform is not None:
                     view = _view_label(self.view_fast, self.branch_view_fast)
                     worker.append(
-                        "transform (site-2 " + view + ")" if view != "reference" else "transform (per sample)"
+                        "transform (view stage " + view + ")" if view != "reference" else "transform (per sample)"
                     )
                 worker.append("collate")
                 if self.cuda:
                     main = [h2d]
                     if spec.transform is not None:
                         note = (
-                            "no CUDA site-2 view matches this pipeline (or reference=True), so it runs entirely in "
+                            "no CUDA view stage matches this pipeline (or reference=True), so it runs entirely in "
                             "the CPU workers and only the copy runs on the stream"
                         )
         else:
@@ -2417,7 +2417,7 @@ class PlanLoader:
                 decode = (
                     "none (raw chunks)" if comps == ["none"] else f"nvcomp {'/'.join(comps)} into one device arena"
                 )
-                main = [h2d, f"site-1 decode {decode}", f"site-2 view FAST[{sig}.triton] (Triton chunk-table gather)"]
+                main = [h2d, f"decode stage {decode}", f"view stage FAST[{sig}.triton] (Triton chunk-table gather)"]
                 note = (
                     "the CPU workers only read chunk bytes; the stream decompresses, crops, flips, normalizes"
                     + (" and patchifies" if sig == "vol3d.sparse_patches" else "")
@@ -2430,17 +2430,17 @@ class PlanLoader:
                         worker.insert(2, "prepare decode (canvas geometry, per-MCU offsets)")
                 main = [
                     h2d,
-                    f"site-1 decode {dec}",
-                    f"site-2 view {view}" if view != "reference" else "apply chain (cuda)",
+                    f"decode stage {dec}",
+                    f"view stage {view}" if view != "reference" else "apply chain (cuda)",
                 ]
             elif self.codec_stage == "hybrid":
                 hy = self._hybrid
                 assert hy is not None
-                worker = ["plan", "fetch compressed bytes", f"site-1 decode {dec} (cpu)"]
+                worker = ["plan", "fetch compressed bytes", f"decode stage {dec} (cpu)"]
                 if hy.prefix is not None:
                     worker += [f"cpu-only op {_op_name(op)}" for op in hy.prefix.ops]
                 worker.append("pack decoded canvas (pinned)")
-                label = f"site-2 view {view}"
+                label = f"view stage {view}"
                 trailing = [
                     bp.ops[j].name
                     for bp in hy.view_plan.branches
@@ -2455,10 +2455,10 @@ class PlanLoader:
                     note = "a CPU-only op precedes GPU-capable ops, so workers decode and run it; the stream runs the rest"
                 else:
                     why = None if self._cuda_decode is None else self._cuda_decode.fallback_reason
-                    note = f"no CUDA site-1 decode matches this codec ({why}), so workers decode and the stream runs the views"
+                    note = f"no CUDA decode stage matches this codec ({why}), so workers decode and the stream runs the views"
             else:
-                worker = ["plan", "fetch compressed bytes", f"site-1 decode {dec} (cpu)"]
-                worker.append(f"site-2 view {view} (cpu)" if view != "reference" else "apply chain (cpu)")
+                worker = ["plan", "fetch compressed bytes", f"decode stage {dec} (cpu)"]
+                worker.append(f"view stage {view} (cpu)" if view != "reference" else "apply chain (cpu)")
                 worker.append("collate")
                 if self.cuda:
                     main = [h2d]
@@ -2467,7 +2467,7 @@ class PlanLoader:
                     note = (
                         "the chain has a CPU-only op, so decode and the chain run in the CPU workers"
                         if chain_cpu
-                        else f"no CUDA site-1 decode matches this codec ({why}), so decode runs in the CPU workers"
+                        else f"no CUDA decode stage matches this codec ({why}), so decode runs in the CPU workers"
                     )
         return tuple(worker), tuple(main), note
 

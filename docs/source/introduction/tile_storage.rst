@@ -67,9 +67,9 @@ per epoch.
 Two read paths, chosen from the transforms:
 
 * **Image only** (the default). The planner reads each tile through the
-  :class:`~stable_datasets.storage.record_index.RecordIndex` and the ``FAST`` site-1 decode: a crop reads only the
+  :class:`~stable_datasets.storage.record_index.RecordIndex` and the fused decode stage: a crop reads only the
   restart segments of the MCUs it covers and decodes only those (``loader.explain(analyze=True)`` reports the bytes read
-  and MCUs decoded). The fused site-2 views apply. Crops stay inside their tile. Batches hold ``image`` (uint8 before
+  and MCUs decoded). The fused view stage applies. Crops stay inside their tile. Batches hold ``image`` (uint8 before
   ``Normalize``), ``label`` and the tile's ``record``.
 * **Image and mask** (``source=["image", "mask"]`` on an op). Whole tiles of both columns are decoded (a PNG mask has no
   partial decode) and the fused ``img2d.paired_spatial`` view crops them together: bilinear for the image, nearest for

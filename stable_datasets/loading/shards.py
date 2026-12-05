@@ -423,9 +423,6 @@ class ShardStream:
     def _complete_state(self) -> Any:
         raise NotImplementedError
 
-    def _epoch_done(self) -> bool:
-        return False
-
     @property
     def num_samples(self) -> int | None:
         """Rows in one epoch over all ranks (Parquet), ``None`` when the shards do not say (tar)."""

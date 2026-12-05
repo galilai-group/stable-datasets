@@ -42,7 +42,7 @@ from .dsprites_scream import DSpritesScream
 from .dtd import DTD
 from .e_mnist import EMNIST
 
-# from .celeb_a import CelebA
+# CelebA (celeb_a.py) is not exported: its 40 attributes are -1/1 integers stored as a 2-class ClassLabel, so -1 is out of range.
 from .eth80 import ETH80
 from .eurosat import EuroSAT
 from .face_pointing import FacePointing
@@ -81,11 +81,10 @@ from .lc25000 import LC25000
 from .linnaeus5 import Linnaeus5
 from .malaria import Malaria
 from .med_mnist import MedMNIST
+from .mnist import MNIST
 from .mnist_c import MNISTC
 from .mnist_m import MNISTM
 from .not_mnist import NotMNIST
-
-# from .mnist import MNIST
 from .office_home import OfficeHome
 from .olivetti_faces import OlivettiFaces
 from .omniglot import Omniglot
@@ -99,7 +98,7 @@ from .plant_village import PlantVillage
 from .plantdoc import PlantDoc
 from .q_mnist import QMNIST
 
-# from .places365_small import Places365Small
+# Places365Small (places365_small.py) is not exported: it has no tests or docs page, and its 26 GB train archive is unverified.
 from .rendered_sst2 import RenderedSST2
 from .rock_paper_scissor import RockPaperScissor
 from .scene8 import Scene8
@@ -199,6 +198,7 @@ __all__ = [
     "Linnaeus5",
     "Malaria",
     "MedMNIST",
+    "MNIST",
     "MNISTM",
     "MNISTC",
     "NotMNIST",

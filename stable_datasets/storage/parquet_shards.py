@@ -92,10 +92,6 @@ def read_row_group(pf: pq.ParquetFile, index: int, columns: list[str] | None) ->
     return pf.read_row_group(index, columns=columns, use_threads=False)
 
 
-def table_bytes(table: pa.Table) -> int:
-    return int(table.nbytes)
-
-
 def _unwrap(value):
     """HuggingFace stores Image and Audio as ``{"bytes": ..., "path": ...}``: the stored value is the bytes (or, with
     none inlined, the file at ``path``)."""

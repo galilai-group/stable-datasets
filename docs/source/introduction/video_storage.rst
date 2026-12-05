@@ -91,7 +91,7 @@ Clip loaders
   the main process copies the bytes to the device once, removes the emulation prevention bytes there, parses all
   slices with one 8-lane kernel per slice, reconstructs the GOPs step by step and writes the RGB canvas with one
   fused kernel; scratch buffers are pooled across batches; within +-1 of the reference), ``video.jpeg_cpu_canvas`` and
-  ``video.jpeg_gpu_canvas`` (restart-JPEG canvas decode). The Site-2 view is the existing ``video.dense_clips`` /
+  ``video.jpeg_gpu_canvas`` (restart-JPEG canvas decode). The view stage is the existing ``video.dense_clips`` /
   ``video.sparse_patches`` fused path (on the CPU, a numba ``roi_align`` over the uint8 canvas, equal to torchvision's
   up to float rounding and about twice as fast). ``reference=True`` bypasses every FAST path; missing dependencies or a CPU-only
   host fall back to the reference decode.

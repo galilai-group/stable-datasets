@@ -433,10 +433,6 @@ class CompiledPipeline:
     def num_slots(self) -> int:
         return len(self.slot_names)
 
-    def slot_of(self, key: str) -> int:
-        """Look up the integer slot id assigned to ``key`` at compile time."""
-        return self.slot_names.index(key)
-
     def draw(self, rng: np.random.Generator, shapes: Any) -> Any:
         if isinstance(self.transform, Op) and isinstance(shapes, Mapping):
             arr = (
@@ -563,18 +559,6 @@ class CompiledPipeline:
             for i in range(len(samples))
         ]
         return stack_batch_outputs(items)
-
-    def view_fast_selection(
-        self,
-        device: Any = "cpu",
-        *,
-        modality: str | None = None,
-        reference: bool = False,
-    ):
-        """Statically resolve view-stage ``FAST`` selection for this compiled pipeline."""
-        from .kernels.views import select_view_fast
-
-        return select_view_fast(self.transform, device=device, modality=modality, reference=reference)
 
     def _infer_modality_for_batch(self, batch: Mapping[str, Any]) -> str | None:
         from ._paths import get_path, has_path

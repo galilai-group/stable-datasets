@@ -127,11 +127,11 @@ def test_explain_reports_the_hybrid_split(tmp_path):
     )
     report = loader.explain()
     workers, stream = report.worker_stages, report.main_stages
-    assert any("site-1 decode FAST[" in s and s.endswith("(cpu)") for s in workers)
+    assert any("decode stage FAST[" in s and s.endswith("(cpu)") for s in workers)
     assert "cpu-only op <callable _invert>" in workers and "pack decoded canvas (pinned)" in workers
-    assert not any("site-2" in s for s in workers)
-    assert stream[0].startswith("h2d") and any(s.startswith("site-2 view FAST[") for s in stream)
-    assert not any("site-1" in s for s in stream)
+    assert not any("view stage" in s for s in workers)
+    assert stream[0].startswith("h2d") and any(s.startswith("view stage FAST[") for s in stream)
+    assert not any("decode stage" in s for s in stream)
     assert "CPU-only op precedes GPU-capable ops" in str(report)
 
 
@@ -142,8 +142,8 @@ def test_explain_reports_no_gpu_decoder_reason(tmp_path, monkeypatch):
     _drop_decoders(monkeypatch)
     report = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=2).explain()
     assert "pack decoded canvas (pinned)" in report.worker_stages
-    assert any(s.startswith("site-2 view FAST[") for s in report.main_stages)
-    assert "no CUDA site-1 decode matches" in str(report) and "workers decode" in str(report)
+    assert any(s.startswith("view stage FAST[") for s in report.main_stages)
+    assert "no CUDA decode stage matches" in str(report) and "workers decode" in str(report)
 
 
 @use_fake_cuda

@@ -6,10 +6,10 @@ decode), and ``"view"`` applies the fused view ops (crop, flip, color jitter, no
 batch of tensors. When nothing matches, the reference ``Op.apply`` path runs instead.
 """
 
-from ...codecs import gpu_jpeg as _gpu_jpeg  # noqa: F401  (registers built-in Site-1 JPEG fast paths)
+from ...codecs import gpu_jpeg as _gpu_jpeg  # noqa: F401  (registers built-in decode stage JPEG fast paths)
 from ...codecs.gpu_jpeg import DecodedCanvas, decode_canvas, decode_canvas_np, pixels_scaled_into, pixels_scaled_np
 from . import jax as _jax_fast  # noqa: F401  (lazy JAX backend; zero eager import of jax)
-from . import views as _views  # noqa: F401  (registers built-in Site-2 view fast paths)
+from . import views as _views  # noqa: F401  (registers built-in view stage fast paths)
 from .jax import (
     convert_batch_to_jax_layout,
     convert_nchw_to_layout,

@@ -38,7 +38,7 @@ class FastEntry:
     description: str = ""
     available: Callable[[], bool] | None = None
     prepare: Callable[..., Any] | None = None
-    """Site-1 only: the CPU half of ``fn``. ``prepare(plan, planner, buf, piece_start)`` returns an object that
+    """Decode stage only: the CPU half of ``fn``. ``prepare(plan, planner, buf, piece_start)`` returns an object that
     ``fn(..., prepared=...)`` consumes in place of recomputing it, so a CUDA loader can run it in a CPU worker."""
 
     @property

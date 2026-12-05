@@ -39,7 +39,7 @@ from pathlib import Path
 import numpy as np
 
 from ..codecs import jpeg_restart as codec
-from ._frame_store import MAX_ROWS_PER_FILE, format_metadata
+from ._frame_store import MAX_ROWS_PER_FILE, committed, format_metadata
 from .resources import job_cpus, limit_malloc_arenas, lower_priority
 
 
@@ -170,12 +170,6 @@ def _init_worker(nice):
     os.environ["OMP_NUM_THREADS"] = "1"  # torch (torchcodec) in a worker: one thread each
     limit_malloc_arenas()
     lower_priority(nice)
-
-
-def committed(path):
-    """Whether the lance store at `path` has a committed version (write_dataset makes the directory first)."""
-    v = os.path.join(path, "_versions")
-    return os.path.isdir(v) and any(f.endswith(".manifest") for f in os.listdir(v))
 
 
 def schema_for(settings, columns):

@@ -2,6 +2,7 @@ import tarfile
 from io import BytesIO
 
 import numpy as np
+from loguru import logger as logging
 from PIL import Image as PILImage
 
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
@@ -66,7 +67,7 @@ class CIFAR100C(BaseDatasetBuilder):
 
             for corruption in corruptions:
                 assert corruption in self._corruptions(), f"Unknown corruption type: {corruption}"
-                print(f"Loading corruption: {corruption}")
+                logging.info(f"Loading corruption: {corruption}")
 
                 array_file = BytesIO()
                 array_file.write(tar.extractfile(f"CIFAR-100-C/{corruption}.npy").read())

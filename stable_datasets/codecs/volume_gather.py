@@ -97,6 +97,22 @@ def native():
     return lib
 
 
+class _DCtx:
+    """One libzstd decompression context, freed when its thread exits (the thread-local holding it is dropped)."""
+
+    def __init__(self, lib):
+        lib.ZSTD_freeDCtx.argtypes = [ctypes.c_void_p]
+        lib.ZSTD_freeDCtx.restype = ctypes.c_size_t
+        self.lib = lib
+        self.ctx = lib.ZSTD_createDCtx()
+
+    def __del__(self):
+        try:
+            self.lib.ZSTD_freeDCtx(ctypes.c_void_p(self.ctx))
+        except Exception:
+            pass
+
+
 class _Zstd:
     """libzstd's one-shot decompress-with-context, and a decompression context per thread."""
 
@@ -117,10 +133,10 @@ class _Zstd:
         self.local = threading.local()
 
     def context(self) -> int:
-        ctx = getattr(self.local, "ctx", None)
-        if ctx is None:
-            ctx = self.local.ctx = self.lib.ZSTD_createDCtx()
-        return ctx
+        holder = getattr(self.local, "holder", None)
+        if holder is None:
+            holder = self.local.holder = _DCtx(self.lib)
+        return holder.ctx
 
 
 _zstd = _Zstd()
@@ -172,8 +188,10 @@ def gather(lib, out, blob: np.ndarray | int, off: np.ndarray, length: np.ndarray
     )
     if err < 0:
         raise RuntimeError(
-            {-1: "libzstd could not decompress a volume chunk", -2: "volume chunk arena too small"}.get(
-                int(err), f"volume gather failed ({err})"
-            )
+            {
+                -1: "libzstd could not decompress a volume chunk",
+                -2: "volume chunk arena too small",
+                -4: "a raw volume chunk is shorter than its decoded size",
+            }.get(int(err), f"volume gather failed ({err})")
         )
     return int(err)

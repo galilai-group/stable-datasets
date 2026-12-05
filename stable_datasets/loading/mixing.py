@@ -565,11 +565,6 @@ class MixedLoader:
 
     # ---- the schedule -------------------------------------------------------------------------------------------
 
-    @property
-    def rows_per_step(self) -> int:
-        """Rows per step over all ranks."""
-        return self.batch_size * self.world_size
-
     def _fresh(self) -> _Position:
         zeros = np.zeros(len(self.names), dtype=np.int64)
         return _Position(zeros.copy(), zeros, self.world_size, self.batch_size)

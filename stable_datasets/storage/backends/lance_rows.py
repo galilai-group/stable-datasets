@@ -189,9 +189,8 @@ class LanceBackend(ArrowReads):
         """Yield record batches from Lance fragments.
 
         ``shard`` maps to Lance ``Fragment``. Worker partitioning in
-        :class:`StableIterableDataset` works the same way as for the
-        Arrow backend: each worker receives a disjoint set of fragment
-        indices and iterates only those.
+        :class:`StableIterableDataset` gives each worker a disjoint
+        set of fragment indices and iterates only those.
 
         With ``shuffle=True``, shuffle the fragment order. A ``seed`` of
         ``None`` gives a different order on each call.

@@ -148,7 +148,7 @@ def register_jax_fast_paths() -> None:
             fast_jax_img2d_sparse_patches,
             True,
             {"contrast_pivot": "view", "max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap 2D sparse patch token view (C2 visible-patches contrast pivot)",
+            "Pure jax.jit + jax.vmap 2D sparse patch token view (visible-patches contrast pivot)",
         ),
         (
             "img2d",
@@ -184,7 +184,7 @@ def register_jax_fast_paths() -> None:
             fast_jax_video_sparse_patches,
             True,
             {"contrast_pivot": "view", "max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap video sparse patch token view (C2 visible-patches contrast pivot)",
+            "Pure jax.jit + jax.vmap video sparse patch token view (visible-patches contrast pivot)",
         ),
         (
             "vol3d",

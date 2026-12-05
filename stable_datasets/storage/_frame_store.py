@@ -32,6 +32,12 @@ FORMAT_KEY, FORMAT = b"stable_datasets.frame_store", 1
 MAX_ROWS_PER_FILE = (1 << 31) - 1
 
 
+def committed(path):
+    """Whether the lance store at `path` has a committed version (write_dataset makes the directory first)."""
+    v = os.path.join(path, "_versions")
+    return os.path.isdir(v) and any(f.endswith(".manifest") for f in os.listdir(v))
+
+
 def format_metadata(column):
     """The schema metadata entry the converter writes."""
     return {FORMAT_KEY: json.dumps({"format": FORMAT, "column": column, "seg_len": "uint16le"}).encode()}
@@ -184,11 +190,6 @@ class FrameStore:
             m._mmap.madvise(mmap.MADV_RANDOM)
         self.maps.append(m._mmap)
         return _readonly(m)
-
-    def drop_pages(self):
-        """Unmap every page this process has touched, so posix_fadvise(DONTNEED) can evict them (strictly cold runs)."""
-        for m in self.maps:
-            m.madvise(mmap.MADV_DONTNEED)
 
     def _cols(self):
         return [self.column, "h", "w"] + (["seg_len"] if self.has_seg else [])

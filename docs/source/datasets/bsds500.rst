@@ -46,13 +46,13 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
      - str
      - Original BSDS500 file name without extension (e.g. ``"100075"``)
    * - ``segmentations``
-     - list[bytes]
-     - One PNG-encoded region map per annotator; decode with ``decode_mask``
+     - list[ndarray]
+     - One region map per annotator, a 2-D ``uint16`` array
    * - ``boundaries``
-     - list[bytes]
-     - One PNG-encoded boundary map per annotator; decode with ``decode_mask``
+     - list[ndarray]
+     - One boundary map per annotator, a 2-D ``uint16`` array
 
-The number of annotators varies between images, so ``segmentations`` and ``boundaries`` are lists of varying length (always equal to each other). ``decode_mask`` returns a 2-D ``uint16`` NumPy array with the same height and width as the image.
+The number of annotators varies between images, so ``segmentations`` and ``boundaries`` are lists of varying length (always equal to each other). Each entry is a 2-D ``uint16`` NumPy array with the same height and width as the image.
 
 Usage Example
 -------------
@@ -62,7 +62,6 @@ Usage Example
 .. code-block:: python
 
     from stable_datasets.images import BSDS500
-    from stable_datasets.images.bsds500 import decode_mask
 
     # First run will download + prepare cache, then return the split
     ds = BSDS500(split="train")
@@ -74,9 +73,9 @@ Usage Example
     sample = ds[0]
     print(sample.keys())  # {"image", "image_id", "segmentations", "boundaries"}
 
-    # Decode the human annotations into 2-D integer arrays
-    regions = [decode_mask(b) for b in sample["segmentations"]]
-    edges = [decode_mask(b) for b in sample["boundaries"]]
+    # The human annotations are already 2-D integer arrays
+    regions = sample["segmentations"]
+    edges = sample["boundaries"]
     print(len(regions), regions[0].shape)  # e.g. 6 (321, 481)
 
 Evaluation

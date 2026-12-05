@@ -1,5 +1,6 @@
-"""stable_datasets.codecs.gpu_h264, the GPU decoder of the MP4 stores' H.264 subset: its parse arrays equal codecs.h264_parse's
-and its frames equal ffmpeg's (Y, U, V), for clips of whole GOPs from several videos in one batch.
+"""stable_datasets.codecs.gpu_h264, the GPU decoder of the MP4 stores' H.264 subset: its parse arrays equal those of the
+numba oracle (_h264_parse_oracle.py) and its frames equal ffmpeg's (Y, U, V), for clips of whole GOPs from several videos
+in one batch.
 
     pytest stable_datasets/tests/codecs/test_gpu_h264.py      (needs a GPU and ffmpeg)
 """
@@ -21,7 +22,9 @@ pytestmark = [
     pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg"),
 ]
 
-from stable_datasets.codecs import gpu_h264, h264, h264_parse
+import _h264_parse_oracle as h264_parse
+
+from stable_datasets.codecs import gpu_h264, h264
 
 
 def encode(path, w, h, frames, crf=18, keyint=4, source="testsrc2"):

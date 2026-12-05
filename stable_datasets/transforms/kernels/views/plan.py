@@ -72,10 +72,6 @@ class PipelineViewPlan:
     multiview_target: str = "views"
 
     @property
-    def matched_any(self) -> bool:
-        return any(b is not None for b in self.branches)
-
-    @property
     def matched_all(self) -> bool:
         return bool(self.branches) and all(b is not None for b in self.branches)
 
@@ -215,17 +211,17 @@ def _match_single_stream_branch(
     if idx < len(ops) and isinstance(ops[idx], Flip):
         fl = ops[idx]
         if len(fl.sources) != 1 or fl.axis not in (-1, 1):
-            return None, "non-horizontal Flip cannot fuse into Site-2 view"
+            return None, "non-horizontal Flip cannot fuse into the view stage"
         pre_flip_idx = idx
         idx += 1
 
     if idx >= len(ops) or not isinstance(ops[idx], RandomResizedCrop):
         first_name = type(ops[idx]).__name__ if idx < len(ops) else type(ops[0]).__name__
-        return None, f"leading op {first_name} has no Site-2 fused view kernel"
+        return None, f"leading op {first_name} has no fused view stage kernel"
 
     rrc = ops[idx]
     if len(rrc.sources) != 1 or rrc.interpolation_for(rrc.sources[0], 0) != "bilinear":
-        return None, "Site-2 dense/sparse view requires single-source bilinear RandomResizedCrop"
+        return None, "the fused dense/sparse view requires single-source bilinear RandomResizedCrop"
     rrc_idx = idx
     stream_src = ops[0].sources[0]
     cur_key = rrc.targets[0]
@@ -295,7 +291,7 @@ def _match_single_stream_branch(
     for ti in trailing_indices:
         top = ops[ti]
         if not isinstance(top, Op) or len(top.sources) != 1 or top.sources[0] != cur_key:
-            return None, f"trailing op {type(top).__name__} breaks single-stream Site-2 composition"
+            return None, f"trailing op {type(top).__name__} breaks single-stream view stage composition"
         cur_key = top.targets[0]
 
     extra_targets: tuple[str, ...] = ()
@@ -481,7 +477,7 @@ def select_view_fast(
     branch_sels: list[tuple[str, FastSelection]] = []
     for b_name, bp, reason in zip(plan.branch_names, plan.branches, plan.fallback_reasons):
         if bp is None:
-            fb = "reference=True" if reference else (reason or "no matching Site-2 view signature")
+            fb = "reference=True" if reference else (reason or "no matching view stage signature")
             sel = FastSelection(
                 stage="view",
                 codec=plan.codec,
@@ -507,7 +503,7 @@ def select_view_fast(
         elif matched_names:
             fb_reason = f"mixed MultiView branches ({len(matched_names)}/{len(branch_sels)} matched)"
         else:
-            fb_reason = branch_sels[0][1].fallback_reason if branch_sels else "no matching Site-2 view signature"
+            fb_reason = branch_sels[0][1].fallback_reason if branch_sels else "no matching view stage signature"
         top_sel = FastSelection(
             stage="view",
             codec=plan.codec,

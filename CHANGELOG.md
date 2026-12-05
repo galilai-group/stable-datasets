@@ -365,9 +365,9 @@
     slower. `profiling/planner_microbench.py` reports `draw_batch` / `draw_counter` / `draw_per_gen`
 
 - Stage 2/3 stability, usability and throughput (Hydra `qed` findings)
-  - `optimize="exact" | "approx" | "off"` and `disable={"dct_downscale", "sparse_c2_pivot", "sparse_decode",
+  - `optimize="exact" | "approx" | "off"` and `disable={"dct_downscale", "sparse_contrast_pivot", "sparse_decode",
     "fused_views"}` on `ds.loader(...)` / `PlanLoader` (`stable_datasets.loading.optimize`). `exact` (default) is
-    lossless; `approx` adds reduced-size DCT decode (`dct_scale="auto"`) and the C2 view contrast pivot in front of a
+    lossless; `approx` adds reduced-size DCT decode (`dct_scale="auto"`) and the view-level contrast pivot in front of a
     sparse `PatchMask`; `off` is the reference path and `reference=True` is its alias. Explicit `dct_scale=` /
     `contrast_pivot="view"` settings are kept (also under `off`, which only turns `dct_scale="auto"` into `1/1`)
     unless the matching `disable` removes them

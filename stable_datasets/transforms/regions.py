@@ -121,15 +121,6 @@ class Regions:
         shift = np.tile(origins[self.sample_ids()], 2)
         return Regions(self.boxes + shift, self.offsets, self.kind)
 
-    def total_box_area(self) -> np.ndarray:
-        """Per-sample sum of box volumes/areas (not deduplicated for overlaps), shape ``(N,)``."""
-        n, nd = len(self), self.ndim
-        if self.num_boxes == 0:
-            return np.zeros(n, dtype=np.int64)
-        spans = np.maximum(self.boxes[:, nd:] - self.boxes[:, :nd], 0)
-        areas = np.prod(spans, axis=1, dtype=np.int64)
-        return np.bincount(self.sample_ids(), weights=areas, minlength=n).astype(np.int64)
-
     def cover_grid(self, shapes: np.ndarray, unit_sizes: np.ndarray) -> Units:
         """Deduplicated sorted grid cell ids (MCUs / chunks) overlapping each sample's boxes."""
         return cover_regions(shapes, unit_sizes, self)

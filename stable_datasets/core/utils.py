@@ -891,7 +891,6 @@ def load_from_tsfile_to_dataframe(
                     token_len = len(tokens)
                     if token_len == 1:
                         raise OSError("problemname tag requires an associated value")
-                    # problem_name = line[len("@problemname") + 1:]
                     has_problem_name_tag = True
                     metadata_started = True
                 elif line.startswith("@timestamps"):
@@ -921,10 +920,8 @@ def load_from_tsfile_to_dataframe(
                     if token_len != 2:
                         raise OSError("univariate tag requires an associated Boolean  value")
                     elif tokens[1] == "true":
-                        # univariate = True
                         pass
                     elif tokens[1] == "false":
-                        # univariate = False
                         pass
                     else:
                         raise OSError("invalid univariate value")

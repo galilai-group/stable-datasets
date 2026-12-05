@@ -44,7 +44,7 @@ import numpy as np
 
 from ..codecs import jpeg_restart as codec
 from ..codecs.decoders import Decoder
-from ._frame_store import MAX_ROWS_PER_FILE, format_metadata
+from ._frame_store import MAX_ROWS_PER_FILE, committed, format_metadata
 from .resources import Budget, ResourceError, Resources, Stage, gb, limit_malloc_arenas
 
 
@@ -160,12 +160,6 @@ def cuda_available():
         return torch.cuda.is_available()
     except ImportError:
         return False
-
-
-def committed(path):
-    """Whether the lance store at `path` has a committed version (write_dataset makes the directory first)."""
-    v = os.path.join(path, "_versions")
-    return os.path.isdir(v) and any(f.endswith(".manifest") for f in os.listdir(v))
 
 
 def dir_bytes(p):

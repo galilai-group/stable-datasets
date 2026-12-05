@@ -110,11 +110,6 @@ class CacheStats:
         """Fraction of block lookups served from local disk (0 when nothing was read)."""
         return self.hits / self.lookups if self.lookups else 0.0
 
-    @property
-    def cached_ratio(self) -> float:
-        """Fraction of the requested bytes read from blocks that were already local."""
-        return self.cached_bytes / self.requested_bytes if self.requested_bytes else 0.0
-
     def __sub__(self, other: CacheStats) -> CacheStats:
         values = {}
         for f in fields(self):

@@ -25,7 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import MISSING, dataclass, field, fields, replace
+from dataclasses import MISSING, dataclass, field, fields
 from typing import Any
 
 import numpy as np
@@ -319,8 +319,3 @@ def derive(
         facts, profile, mpp=mpp, slide_mpp=slide_mpp, downsamples=downsamples, frames=frames or 16, stride=stride
     )
     return Derived(storage=chosen, profile=profile, facts=facts, reasons=reasons)
-
-
-def with_settings(storage: Storage, **changes) -> Storage:
-    """``storage`` with some settings replaced (a new frozen instance)."""
-    return replace(storage, **changes)

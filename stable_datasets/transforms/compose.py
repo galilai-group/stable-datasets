@@ -388,10 +388,6 @@ class Compose(Combinator):
                 cur = op.regions(p, cur, p["_in"])
         return cur
 
-    def regions_by_source(self, params: list[dict[str, Any]]) -> dict[str, Regions]:
-        """Required input ``Regions`` for every external source key."""
-        return {s: self.regions(params, source=s) for s in self.sources}
-
     def region(self, params: list[dict[str, Any]], *, source: str | None = None) -> np.ndarray:
         """``(N, 2 * ndim)`` enclosing input bounding box per sample (compatible with ``Planner``)."""
         if not self.ops:

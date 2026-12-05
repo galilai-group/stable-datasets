@@ -673,7 +673,9 @@ def fused_batch(plan, planner, buf: np.ndarray, piece_start: np.ndarray, view_pl
             if st.compression == "zstd" and zstd_native():
                 use_zstd = True
             elif st.compression != "none":
-                blob, off = _python_decompress(st.compression, buf, off, length, vshape, chunk, st.channels, st.item)
+                blob, off, length = _python_decompress(
+                    st.compression, buf, off, length, vshape, chunk, st.channels, st.item
+                )
             gspec = GatherSpec(vshape, chunk, st.channels, st.item, np.dtype(out_name).itemsize, box_dim,
                                tuple(int(v) for v in A[i]), tuple(int(v) for v in S[i]), cstride, mode, use_zstd)  # fmt: skip
             gather(lib, res[i], blob, off, length, gspec, box_org[i], box_dst, norm=mean_std, lut=lut)
@@ -850,19 +852,20 @@ def _nvcomp_arena(host, dev_buf, tables, st, dev):
 
 
 def _python_decompress(comp: str, buf: np.ndarray, off: np.ndarray, length: np.ndarray, vshape, chunk, channels, item):
-    """Decompress every present chunk of one array with a Python codec into one arena: ``(arena, offsets into it)``."""
+    """Decompress every present chunk of one array with a Python codec into one arena: ``(arena, offsets into it, decoded byte lengths)``."""
     from ...codecs.chunks import _decompressor
 
     decompress = _decompressor(comp)
     cells = np.flatnonzero(off >= 0)
     grid = -(-np.asarray(vshape) // np.asarray(chunk))
     out_off = np.full(len(off), -1, np.int64)
+    out_len = np.zeros(len(off), np.int64)
     parts, at = [], 0
     for c in cells.tolist():
         coord = np.unravel_index(c, tuple(int(g) for g in grid))
         ext = np.minimum(np.asarray(chunk), np.asarray(vshape) - np.asarray(coord) * np.asarray(chunk))
         raw = decompress(bytes(buf[off[c] : off[c] + length[c]]))
-        out_off[c] = at
+        out_off[c], out_len[c] = at, len(raw)
         parts.append(raw)
         at += len(raw)
         if len(raw) != channels * int(np.prod(ext)) * item:
@@ -870,7 +873,7 @@ def _python_decompress(comp: str, buf: np.ndarray, off: np.ndarray, length: np.n
                 f"chunk {c} decompressed to {len(raw)} bytes, expected {channels * int(np.prod(ext)) * item}"
             )
     arena = np.frombuffer(b"".join(parts), np.uint8) if parts else np.zeros(1, np.uint8)
-    return arena, out_off
+    return arena, out_off, out_len
 
 
 def register_volume_fast_paths() -> None:
