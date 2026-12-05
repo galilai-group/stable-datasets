@@ -57,11 +57,7 @@ def test_isic2016_rejects_image_label_mismatch(original_assets):
     labels = root / "labels.csv"
     labels.write_text("ISIC_0000001,benign\nISIC_9999999,malignant\n")
     with pytest.raises(ValueError, match="missing images=.*9999999.*unlabelled images=.*0000002"):
-        list(
-            object.__new__(ISIC2016)._generate_examples(
-                root / "ISBI2016_ISIC_Part3_Training_Data.zip", labels, "train"
-            )
-        )
+        list(object.__new__(ISIC2016)._iter_examples(root / "ISBI2016_ISIC_Part3_Training_Data.zip", labels, "train"))
 
 
 @pytest.fixture(scope="module")
@@ -84,8 +80,8 @@ def test_isic2016_real_dataset(real_isic2016, split, size, counts, prefix):
     ds = datasets[split]
     assert len(ds) == size
     assert ds.features["label"].names == ["benign", "malignant"]
-    labels = ds.table.column("label").to_pylist()
-    ids = ds.table.column("image_id").to_pylist()
+    labels = ds.column("label").tolist()
+    ids = ds.column("image_id")
     assert Counter(labels) == dict(enumerate(counts))
     assert len(set(ids)) == size and ids == sorted(ids)
     # The common downloader inserts a URL hash into each cached filename.
@@ -112,8 +108,6 @@ def test_isic2016_real_dataset(real_isic2016, split, size, counts, prefix):
             assert np.asarray(sample["image"]).dtype == np.uint8
             assert min(sample["image"].size) > 0
             assert ds.with_format("raw")[index]["image"] == archive.read(members[sample["image_id"]])
-    assert not set(datasets["train"].table.column("image_id").to_pylist()) & set(
-        datasets["test"].table.column("image_id").to_pylist()
-    )
+    assert not set(datasets["train"].column("image_id")) & set(datasets["test"].column("image_id"))
     reopened = ISIC2016(split=split, download_dir=root / "downloads", processed_cache_dir=root / "processed")
     assert reopened.with_format("raw")[0] == ds.with_format("raw")[0]

@@ -43,6 +43,13 @@ If you would like to start testing or contribute to ``stable-datasets`` then ple
 
    datasets/index
    introduction/quickstart
+   introduction/video_storage
+   introduction/volume_storage
+   introduction/materialize
+   introduction/resume
+   introduction/scaling
+   introduction/fallbacks
+   introduction/tile_storage
    introduction/showcase
    introduction/contributing
 

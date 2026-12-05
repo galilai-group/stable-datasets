@@ -79,8 +79,8 @@ def test_breakhis_dataset():
     assert len(ds_train) == 5005, f"Expected 5005 train samples, got {len(ds_train)}."
     assert len(ds_test) == 2904, f"Expected 2904 test samples, got {len(ds_test)}."
 
-    train_counts = Counter(ds_train.table.column("label").to_pylist())
-    test_counts = Counter(ds_test.table.column("label").to_pylist())
+    train_counts = Counter(ds_train.column("label"))
+    test_counts = Counter(ds_test.column("label"))
     assert [(train_counts[i], test_counts[i]) for i in range(8)] == FOLD1_CLASS_COUNTS
 
     sample = ds_test[0]
@@ -99,7 +99,7 @@ def test_breakhis_dataset():
     assert 0 <= sample["magnification"] < 4
 
     def slides(ds):
-        return set(zip(ds.table.column("label").to_pylist(), ds.table.column("patient_id").to_pylist()))
+        return set(zip(ds.column("label"), ds.column("patient_id")))
 
     train_slides, test_slides = slides(ds_train), slides(ds_test)
     assert len(train_slides) + len(test_slides) == 82

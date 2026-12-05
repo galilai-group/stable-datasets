@@ -4,7 +4,6 @@ import zipfile
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.compute as pc
 import pytest
 
 from stable_datasets.timeseries import UCIHAR
@@ -27,13 +26,13 @@ def test_uci_har_official_archive(tmp_path):
                 dataset = data[split]
                 assert len(dataset) == size
                 assert set(dataset[0]) == {"series", "label", "subject_id"}
-                assert dataset.table.schema.field("series").type == pa.list_(pa.list_(pa.float32()))
-                assert dataset.table.schema.field("subject_id").type == pa.int32()
-                series = dataset.table.column("series")
-                assert pc.list_value_length(series).unique().to_pylist() == [128]
-                assert pc.list_value_length(pc.list_flatten(series)).unique().to_pylist() == [9]
-                labels = dataset.table.column("label").to_numpy()
-                subjects = dataset.table.column("subject_id").to_numpy()
+                assert dataset.features.to_arrow_schema().field("series").type == pa.list_(pa.list_(pa.float32()))
+                assert dataset.features.to_arrow_schema().field("subject_id").type == pa.int32()
+                series = dataset.column("series")
+                assert {len(row) for row in series} == {128}
+                assert {len(step) for row in series for step in row} == {9}
+                labels = dataset.column("label")
+                subjects = dataset.column("subject_id")
                 np.testing.assert_array_equal(np.bincount(labels, minlength=6), expected_counts[split])
 
                 prefix = f"UCI HAR Dataset/{split}/"
@@ -135,4 +134,4 @@ def test_uci_har_splits_values_and_cache(tmp_path, monkeypatch):
 def test_uci_har_rejects_invalid_data(tmp_path, member, content, message):
     archive = _archive(tmp_path, {f"UCI HAR Dataset/train/{member}": content})
     with pytest.raises(ValueError, match=message):
-        list(_builder()._generate_examples(archive, "train"))
+        list(_builder()._iter_examples(archive, "train"))

@@ -47,7 +47,7 @@ def test_kmnist49_dataset():
     assert len(k49_test) == expected_num_test_samples, (
         f"Expected {expected_num_test_samples} test samples, got {len(k49_test)}."
     )
-    test_labels = set(k49_test.table.column("label").to_numpy().tolist())
+    test_labels = set(k49_test.column("label").tolist())
     assert test_labels == set(range(NUM_CLASSES)), (
         f"Expected all {NUM_CLASSES} classes in the test split, got {len(test_labels)}."
     )

@@ -131,6 +131,9 @@ class ClassLabel(FeatureType):
             return f"ClassLabel(names={self.names})"
         return f"ClassLabel(num_classes={self.num_classes})"
 
+    def fingerprint_data(self) -> str:
+        return f"ClassLabel(names={self.names!r})"
+
 
 class Sequence(FeatureType):
     """Variable-length list of a sub-feature."""
@@ -144,9 +147,34 @@ class Sequence(FeatureType):
     def encode(self, value, *, cache_dir: Path | None = None):
         if value is None:
             return None
+        if type(self.feature).encode is not FeatureType.encode:
+            return [self.feature.encode(item, cache_dir=cache_dir) for item in value]
         if hasattr(value, "tolist"):
             return value.tolist()
         return list(value)
 
+    def format(
+        self,
+        value,
+        *,
+        format_type: str,
+        decode_images: bool = True,
+        cache_dir: Path | None = None,
+    ):
+        if value is None or type(self.feature).format is FeatureType.format:
+            return value
+        return [
+            self.feature.format(
+                item,
+                format_type=format_type,
+                decode_images=decode_images,
+                cache_dir=cache_dir,
+            )
+            for item in value
+        ]
+
     def __repr__(self) -> str:
         return f"Sequence({self.feature!r})"
+
+    def fingerprint_data(self) -> str:
+        return f"Sequence({self.feature.fingerprint_data()})"

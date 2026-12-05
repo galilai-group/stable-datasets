@@ -70,10 +70,10 @@ def test_cinic10_dataset():
 
     # Every split has 9,000 images per class, 20,000 from CIFAR-10 and 70,000 from ImageNet.
     for split in ("train", "validation", "test"):
-        table = CINIC10(split=split).table
-        assert table.num_rows == 90000, f"{split}: expected 90000 rows, got {table.num_rows}"
-        labels = table.column("label").to_numpy()
-        origins = table.column("origin").to_numpy()
+        ds = CINIC10(split=split)
+        assert ds.num_rows == 90000, f"{split}: expected 90000 rows, got {ds.num_rows}"
+        labels = ds.column("label")
+        origins = ds.column("origin")
         assert np.bincount(labels, minlength=10).tolist() == [9000] * 10, split
         assert np.bincount(origins, minlength=2).tolist() == [20000, 70000], split
 

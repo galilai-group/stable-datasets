@@ -139,7 +139,7 @@ class FSD50K(BaseDatasetBuilder):
             SplitGenerator(name=Split.TEST, gen_kwargs={"audio_parts": eval_parts, "split": "eval", **common}),
         ]
 
-    def _generate_examples(self, audio_parts, ground_truth_path, metadata_path, split):
+    def _iter_examples(self, audio_parts, ground_truth_path, metadata_path, split):
         """Yield clips of one split.
 
         Args:

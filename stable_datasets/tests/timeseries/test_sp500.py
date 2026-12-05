@@ -44,7 +44,7 @@ def test_sp500_generate_examples(tmp_path):
 
     builder = object.__new__(SP500)
 
-    examples = list(builder._generate_examples(csv_path, Split.TRAIN))
+    examples = list(builder._iter_examples(csv_path, Split.TRAIN))
 
     # 70 training dates, with 2 stocks per date.
     assert len(examples) == 140
@@ -89,9 +89,9 @@ def test_sp500_chronological_splits(tmp_path):
 
     builder = object.__new__(SP500)
 
-    train = list(builder._generate_examples(csv_path, Split.TRAIN))
-    validation = list(builder._generate_examples(csv_path, Split.VALIDATION))
-    test = list(builder._generate_examples(csv_path, Split.TEST))
+    train = list(builder._iter_examples(csv_path, Split.TRAIN))
+    validation = list(builder._iter_examples(csv_path, Split.VALIDATION))
+    test = list(builder._iter_examples(csv_path, Split.TEST))
 
     # 100 dates, 2 stocks per date.
     assert len(train) == 140

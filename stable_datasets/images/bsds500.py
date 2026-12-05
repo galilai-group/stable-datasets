@@ -4,27 +4,24 @@ from pathlib import PurePosixPath
 
 import numpy as np
 import scipy.io as sio
-from PIL import Image as PILImage
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Sequence, Value, Version
+from stable_datasets.schema import (
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Image,
+    Mask,
+    Sequence,
+    Value,
+    Version,
+)
 from stable_datasets.utils import BaseDatasetBuilder
 
 
 _URL = "http://www2.eecs.berkeley.edu/Research/Projects/CS/vision/grouping/BSR/BSR_bsds500.tgz"
 _ROOT = PurePosixPath("BSR/BSDS500/data")
 _SPLIT_DIRS = {"train": "train", "validation": "val", "test": "test"}  # split name -> folder in archive
-
-
-def encode_mask(mask: np.ndarray) -> bytes:
-    """Encode a 2-D integer map as lossless 16-bit PNG bytes."""
-    buf = io.BytesIO()
-    PILImage.fromarray(np.asarray(mask, dtype=np.uint16)).save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def decode_mask(data: bytes) -> np.ndarray:
-    """Decode PNG bytes produced by `encode_mask` back to a 2-D uint16 array."""
-    return np.array(PILImage.open(io.BytesIO(data)), dtype=np.uint16)
 
 
 class BSDS500(BaseDatasetBuilder):
@@ -34,8 +31,8 @@ class BSDS500(BaseDatasetBuilder):
     segmentations given as region-label maps and boundary maps. The official
     split is 200 train / 100 validation / 200 test images. No class labels.
 
-    Segmentations and boundaries are stored as lists of PNG bytes (one per
-    annotator); use `decode_mask` to turn each into a 2-D integer array.
+    Segmentations and boundaries are stored as ``Sequence(Mask(dtype="uint16"))``
+    (lossless 16-bit PNG per annotator) and decoded directly to 2-D uint16 arrays.
     """
 
     VERSION = Version("1.0.0")
@@ -57,8 +54,8 @@ class BSDS500(BaseDatasetBuilder):
                 {
                     "image": Image(),
                     "image_id": Value("string"),
-                    "segmentations": Sequence(Value("binary")),  # PNG bytes, one per annotator
-                    "boundaries": Sequence(Value("binary")),  # PNG bytes, one per annotator
+                    "segmentations": Sequence(Mask(dtype="uint16")),
+                    "boundaries": Sequence(Mask(dtype="uint16")),
                 }
             ),
             supervised_keys=None,
@@ -66,7 +63,7 @@ class BSDS500(BaseDatasetBuilder):
             citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Yield one example per image, with all of its human annotations."""
         image_dir = _ROOT / "images" / _SPLIT_DIRS[split]
         truth_dir = _ROOT / "groundTruth" / _SPLIT_DIRS[split]
@@ -89,7 +86,7 @@ class BSDS500(BaseDatasetBuilder):
                 {
                     "image": images[image_id],  # original JPEG bytes, stored as-is
                     "image_id": image_id,
-                    "segmentations": [encode_mask(a[0, 0]["Segmentation"]) for a in annotations],
-                    "boundaries": [encode_mask(a[0, 0]["Boundaries"]) for a in annotations],
+                    "segmentations": [np.asarray(a[0, 0]["Segmentation"], dtype=np.uint16) for a in annotations],
+                    "boundaries": [np.asarray(a[0, 0]["Boundaries"], dtype=np.uint16) for a in annotations],
                 },
             )

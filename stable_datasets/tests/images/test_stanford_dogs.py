@@ -58,7 +58,7 @@ def test_stanford_dogs_dataset():
     assert 0 <= label < NUM_CLASSES, f"Label should be between 0 and {NUM_CLASSES - 1}, got {label}."
 
     # Test 5: The official training split has exactly 100 images per class
-    train_counts = np.bincount(dogs_train.table.column("label").to_numpy(), minlength=NUM_CLASSES)
+    train_counts = np.bincount(dogs_train.column("label"), minlength=NUM_CLASSES)
     assert (train_counts == 100).all(), f"Expected 100 training images per class, got {train_counts}."
 
     # Test 6: Validate class names
@@ -74,13 +74,12 @@ def test_stanford_dogs_dataset():
     assert len(dogs_test) == expected_num_test_samples, (
         f"Expected {expected_num_test_samples} test samples, got {len(dogs_test)}."
     )
-    test_classes = set(dogs_test.table.column("label").to_pylist())
+    test_classes = set(dogs_test.column("label"))
     assert test_classes == set(range(NUM_CLASSES)), f"Expected all {NUM_CLASSES} classes, got {len(test_classes)}."
 
     # Test 8: Every stored image is RGB (the archive has one RGBA PNG). Reads only each image
-    # header from the raw bytes, chunk by chunk, so it stays fast and light on memory.
+    # header from the raw bytes, so it stays fast and light on memory.
     for ds in (dogs_train, dogs_test):
-        for chunk in ds.table.column("image").chunks:
-            for value in chunk:
-                mode = Image.open(io.BytesIO(value.as_py())).mode
-                assert mode == "RGB", f"Found an image with mode {mode}, expected RGB."
+        for raw_bytes in ds.column("image"):
+            mode = Image.open(io.BytesIO(raw_bytes)).mode
+            assert mode == "RGB", f"Found an image with mode {mode}, expected RGB."

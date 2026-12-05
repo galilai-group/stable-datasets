@@ -37,11 +37,11 @@ def test_caltech101_silhouettes_dataset():
     label = ds_train[0]["label"]
     assert isinstance(label, int), f"Label should be an integer, got {type(label)}."
     for name, ds in splits.items():
-        labels = ds.table.column("label").to_numpy()
+        labels = ds.column("label")
         assert labels.min() == 0 and labels.max() == 100, (
             f"{name}: labels should span 0-100, got {labels.min()}-{labels.max()}."
         )
-    train_labels = ds_train.table.column("label").to_numpy()
+    train_labels = ds_train.column("label")
     assert len(np.unique(train_labels)) == 101, "Expected all 101 classes in the train split."
     assert np.bincount(train_labels).max() == 100, "Train split caps each class at 100 instances."
 

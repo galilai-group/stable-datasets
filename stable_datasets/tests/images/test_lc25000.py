@@ -64,7 +64,7 @@ def fake_build(tmp_path, monkeypatch):
     monkeypatch.setattr(lc25000, "download", lambda *args, **kwargs: groups_path)
 
     builder = object.__new__(LC25000)
-    examples = {split: dict(builder._generate_examples(images_path, split)) for split in ["train", "test"]}
+    examples = {split: dict(builder._iter_examples(images_path, split)) for split in ["train", "test"]}
     return examples, source_bytes
 
 
@@ -132,14 +132,14 @@ def test_lc25000_dataset(split):
 
     assert isinstance(sample["label"], int)
     assert isinstance(sample["group_id"], int)
-    label_counts = Counter(dataset.table.column("label").to_pylist())
+    label_counts = Counter(dataset.column("label"))
     assert dict(label_counts) == expected_counts
-    assert len(set(dataset.table.column("group_id").to_pylist())) == EXPECTED_GROUP_COUNTS[split]
+    assert len(set(dataset.column("group_id"))) == EXPECTED_GROUP_COUNTS[split]
 
 
 def test_lc25000_splits_are_disjoint_complete_and_pinned():
-    train_groups = LC25000(split="train").table.column("group_id").to_pylist()
-    test_groups = LC25000(split="test").table.column("group_id").to_pylist()
+    train_groups = LC25000(split="train").column("group_id")
+    test_groups = LC25000(split="test").column("group_id")
 
     assert set(train_groups).isdisjoint(test_groups)
     assert len(train_groups) + len(test_groups) == 25000

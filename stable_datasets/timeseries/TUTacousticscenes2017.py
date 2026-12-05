@@ -1,44 +1,27 @@
-"""TUT Acoustic Scenes 2017 audio scene classification loader."""
+"""TUT Acoustic Scenes 2017 audio scene classification dataset."""
 
 import io
-import os
 import zipfile
+from pathlib import PurePosixPath
 
-import numpy as np
-import soundfile as sf
-from tqdm import tqdm
-
-from ..utils import download_dataset
-
-
-_urls = {
-    f"https://zenodo.org/record/400515/files/TUT-acoustic-scenes-2017-development.audio.{u}.zip": f"TUT-acoustic-scenes-2017-development.audio.{u}.zip"
-    for u in range(1, 11)
-}
-
-
-_urls.update(
-    {
-        f"https://zenodo.org/record/1040168/files/TUT-acoustic-scenes-2017-evaluation.audio.{u}.zip": f"TUT-acoustic-scenes-2017-evaluation.audio.{u}.zip"
-        for u in range(1, 5)
-    }
+from stable_datasets.schema import (
+    Audio,
+    ClassLabel,
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Sequence,
+    Value,
+    Version,
 )
+from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+
+from ._audio_utils import wav_bytes_to_audio
 
 
-_urls.update(
-    {
-        "https://zenodo.org/record/400515/files/TUT-acoustic-scenes-2017-development.meta.zip": "TUT-acoustic-scenes-2017-development.meta.zip"
-    }
-)
-
-_urls.update(
-    {
-        "https://zenodo.org/record/1040168/files/TUT-acoustic-scenes-2017-evaluation.meta.zip": "TUT-acoustic-scenes-2017-evaluation.meta.zip"
-    }
-)
-
-
-classes = [
+TUT_CLASSES = [
     "metro_station",
     "office",
     "park",
@@ -55,138 +38,146 @@ classes = [
     "bus",
     "beach",
 ]
+_CLASS_TO_IDX = {name: i for i, name in enumerate(TUT_CLASSES)}
+
+_DEV_AUDIO_KEYS = [f"dev_audio_{u}" for u in range(1, 11)]
+_EVAL_AUDIO_KEYS = [f"eval_audio_{u}" for u in range(1, 5)]
 
 
-def load(path=None):
-    """Acoustic Scene classification
+def _build_assets() -> dict[str, DownloadInfo]:
+    assets = {
+        f"dev_audio_{u}": DownloadInfo(
+            url=f"https://zenodo.org/record/400515/files/TUT-acoustic-scenes-2017-development.audio.{u}.zip",
+            filename=f"TUT-acoustic-scenes-2017-development.audio.{u}.zip",
+        )
+        for u in range(1, 11)
+    }
+    assets.update(
+        {
+            f"eval_audio_{u}": DownloadInfo(
+                url=f"https://zenodo.org/record/1040168/files/TUT-acoustic-scenes-2017-evaluation.audio.{u}.zip",
+                filename=f"TUT-acoustic-scenes-2017-evaluation.audio.{u}.zip",
+            )
+            for u in range(1, 5)
+        }
+    )
+    assets["dev_meta"] = DownloadInfo(
+        url="https://zenodo.org/record/400515/files/TUT-acoustic-scenes-2017-development.meta.zip",
+        filename="TUT-acoustic-scenes-2017-development.meta.zip",
+    )
+    assets["eval_meta"] = DownloadInfo(
+        url="https://zenodo.org/record/1040168/files/TUT-acoustic-scenes-2017-evaluation.meta.zip",
+        filename="TUT-acoustic-scenes-2017-evaluation.meta.zip",
+    )
+    return assets
 
-    TUT Acoustic Scenes 2017 dataset consists of recordings from various
-    acoustic scenes, all having distinct recording locations. For each
-    recording location, 3-5 minute long audio recording was captured.
-    The original recordings were then split into segments with a length of 10
-    seconds. These audio segments are provided in individual files.
 
-    Roughly 11Go of data.
+class TUTAcousticScenes2017(BaseDatasetBuilder):
+    """TUT Acoustic Scenes 2017 15-class acoustic scene classification dataset.
 
-    Acoustic scenes for the task (15):
-
-        Bus - traveling by bus in the city (vehicle)
-        Cafe / Restaurant - small cafe/restaurant (indoor)
-        Car - driving or traveling as a passenger, in the city (vehicle)
-        City center (outdoor)
-        Forest path (outdoor)
-        Grocery store - medium size grocery store (indoor)
-        Home (indoor)
-        Lakeside beach (outdoor)
-        Library (indoor)
-        Metro station (indoor)
-        Office - multiple persons, typical work day (indoor)
-        Residential area (outdoor)
-        Train (traveling, vehicle)
-        Tram (traveling, vehicle)
-        Urban park (outdoor)
+    Contains 10-second audio segments recorded across 15 acoustic scenes,
+    partitioned into development (``train``, with 4-fold cross-validation
+    membership flags) and evaluation (``test``) sets.
     """
 
-    if path is None:
-        path = os.environ["DATASET_PATH"]
+    VERSION = Version("1.0.0")
+    SOURCE = DatasetSource(
+        homepage="https://zenodo.org/record/400515",
+        assets=_build_assets(),
+        citation="""@inproceedings{mesaros2017dcase,
+  title={DCASE 2017 Challenge Setup: Tasks, Datasets and Baseline System},
+  author={Mesaros, Annamaria and Heittola, Toni and Diment, Aleksandr and Elizalde, Benjamin and Shah, Ankit and Vincent, Emmanuel and Raj, Bhiksha and Virtanen, Tuomas},
+  booktitle={Proceedings of the Detection and Classification of Acoustic Scenes and Events 2017 Workshop (DCASE2017)},
+  year={2017}
+}""",
+    )
 
-    download_dataset(path, "irmas", _urls)
+    def _info(self):
+        return DatasetInfo(
+            description="TUT Acoustic Scenes 2017: 10-second recordings across 15 acoustic scenes.",
+            features=Features(
+                {
+                    "audio": Audio(),
+                    "label": ClassLabel(names=TUT_CLASSES),
+                    "train_folds": Sequence(Value("bool")),
+                    "filename": Value("string"),
+                }
+            ),
+            supervised_keys=("audio", "label"),
+            homepage=self.SOURCE["homepage"],
+            citation=self.SOURCE["citation"],
+        )
 
-    # meta data
-    filename = path + "TUTacousticscences2017/TUT-acoustic-scenes-2017-development.meta.zip"
-    meta = zipfile.ZipFile(filename)
-    meta_names = []
-    wav_names = []
-    wav_labels = []
-    for filename in meta.namelist():
-        if "train" not in filename and "evaluate" not in filename:
-            continue
-        meta_names.append(filename.split("/")[-1][:-4])
-        content = np.loadtxt(io.BytesIO(meta.read(filename)), delimiter="\t", dtype="str")
-        wav_names.append(list(content[:, 0]))
-        wav_labels.append(list(content[:, 1]))
-        for j in range(len(wav_names[-1])):
-            wav_names[-1][j] = wav_names[-1][j].split("/")[-1]
+    def _split_generators(self):
+        assets = self._source()["assets"]
+        keys = list(assets.keys())
+        paths = dict(zip(keys, bulk_download([assets[k] for k in keys], dest_folder=self._raw_download_dir)))
+        return [
+            SplitGenerator(
+                name=Split.TRAIN,
+                gen_kwargs={
+                    "audio_paths": [paths[k] for k in _DEV_AUDIO_KEYS],
+                    "meta_path": paths["dev_meta"],
+                    "split": "train",
+                },
+            ),
+            SplitGenerator(
+                name=Split.TEST,
+                gen_kwargs={
+                    "audio_paths": [paths[k] for k in _EVAL_AUDIO_KEYS],
+                    "meta_path": paths["eval_meta"],
+                    "split": "test",
+                },
+            ),
+        ]
 
-    folds = []
-    wavs = []
-    labels = []
+    def _iter_examples(self, audio_paths, meta_path, split):
+        labels_by_name: dict[str, int] = {}
+        train_folds_by_name: dict[str, list[bool]] = {}
 
-    filename = path + "TUTacousticscences2017/" + "TUT-acoustic-scenes-2017-development.audio.{}.zip"
+        with zipfile.ZipFile(meta_path) as meta_zip:
+            for member in sorted(meta_zip.namelist()):
+                if split == "train":
+                    if "train" not in member and "evaluate" not in member:
+                        continue
+                    stem = PurePosixPath(member).stem
+                    is_train_fold = "train" in stem
+                    fold_idx = int(stem.split("_")[0][-1]) - 1 if is_train_fold else None
+                    for line in io.TextIOWrapper(meta_zip.open(member), encoding="utf-8"):
+                        parts = line.strip().split("\t")
+                        if len(parts) < 2:
+                            continue
+                        fname = PurePosixPath(parts[0]).name
+                        labels_by_name.setdefault(fname, _CLASS_TO_IDX[parts[1]])
+                        flags = train_folds_by_name.setdefault(fname, [False, False, False, False])
+                        if fold_idx is not None and 0 <= fold_idx < 4:
+                            flags[fold_idx] = True
+                else:
+                    if "evaluate.txt" not in member:
+                        continue
+                    for line in io.TextIOWrapper(meta_zip.open(member), encoding="utf-8"):
+                        parts = line.strip().split("\t")
+                        if len(parts) < 2:
+                            continue
+                        fname = PurePosixPath(parts[0]).name
+                        labels_by_name[fname] = _CLASS_TO_IDX[parts[1]]
 
-    for part in range(1, 11):
-        # load wavs
-        f = zipfile.ZipFile(filename.format(part))
-        for name in tqdm(f.namelist(), ascii=True, desc=f"Train Part:{part}/10"):
-            if ".wav" not in name:
-                continue
-            wavfile = f.read(name)
-            byt = io.BytesIO(wavfile)
-            wavs.append(sf.read(byt)[0].astype("float32"))
-            nn = name.split("/")[-1]
-            add_label = 1
-            folds.append([])
-            for meta_name, wav_name, wav_label in zip(meta_names, wav_names, wav_labels):
-                if nn in wav_name:
-                    if add_label:
-                        index = wav_name.index(nn)
-                        labels.append(wav_label[index])
-                        add_label = 0
-                    folds[-1].append(meta_name)
-
-    # now format the folds
-    train_folds = np.zeros((len(folds), 4), dtype="bool")
-    for i in range(len(folds)):
-        for fold in folds[i]:
-            if "train" in fold:
-                train_folds[i, int(fold.split("_")[0][-1]) - 1] = 1
-
-    # now deal with the test set
-
-    # meta data
-    filename = path + "TUTacousticscences2017/" + "TUT-acoustic-scenes-2017-evaluation.meta.zip"
-    meta = zipfile.ZipFile(filename)
-    for filename in meta.namelist():
-        if "evaluate.txt" in filename:
-            targets = np.loadtxt(
-                io.BytesIO(meta.read(filename)),
-                delimiter="\t",
-                dtype="str",
-            )
-
-    targets_0 = [c.split("/")[1] for c in targets[:, 0]]
-    targets_1 = list(targets[:, 1])
-
-    mapping = dict(zip(targets_0, targets_1))
-
-    test_wavs = []
-    test_labels = []
-    filename = path + "TUTacousticscences2017/TUT-acoustic-scenes-2017-evaluation.audio.{}.zip"
-
-    for part in range(1, 5):
-        # load wavs
-        f = zipfile.ZipFile(filename.format(part))
-        for name in tqdm(
-            f.namelist(),
-            ascii=True,
-            desc=f"Test Data Part{part}/4",
-        ):
-            if ".wav" not in name:
-                continue
-            byt = io.BytesIO(f.read(name))
-            test_wavs.append(sf.read(byt)[0].astype("float32"))
-            test_labels.append(mapping[name.split("/")[-1]])
-
-    # turn the labels into integers
-    mapping = dict(zip(classes, list(range(15))))
-    labels = [mapping[l] for l in labels]
-    test_labels = [mapping[l] for l in test_labels]
-
-    data = {
-        "train_set/wavs": np.array(wavs),
-        "train_set/labels": np.array(labels),
-        "test_set/wavs": np.array(test_wavs),
-        "test_set/labels": np.array(test_labels),
-        "folds": train_folds,
-    }
-    return data
+        idx = 0
+        for audio_path in audio_paths:
+            with zipfile.ZipFile(audio_path) as audio_zip:
+                for member in sorted(audio_zip.namelist()):
+                    if not member.lower().endswith(".wav"):
+                        continue
+                    fname = PurePosixPath(member).name
+                    if fname not in labels_by_name:
+                        continue
+                    yield (
+                        idx,
+                        {
+                            "audio": wav_bytes_to_audio(audio_zip.read(member)),
+                            "label": labels_by_name[fname],
+                            "train_folds": train_folds_by_name.get(fname, [False, False, False, False]),
+                            "filename": fname,
+                        },
+                    )
+                    idx += 1

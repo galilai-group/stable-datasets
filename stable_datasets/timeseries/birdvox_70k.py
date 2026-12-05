@@ -1,126 +1,96 @@
-#!/usr/bin/env python
+"""BirdVox-70k avian flight-call detection dataset."""
 
-"""BirdVox-70k avian flight-call detection loader."""
-
-__author__ = "Randall Balestriero"
-import os
-import time
-
-import h5py
 import numpy as np
-from tqdm import tqdm
 
-from ..utils import download_dataset
+from stable_datasets.schema import (
+    Audio,
+    ClassLabel,
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Value,
+    Version,
+)
+from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.utils import BaseDatasetBuilder, bulk_download
 
 
-_urls = {
-    f"https://zenodo.org/record/1226427/files/BirdVox-70k_unit{i}.hdf5?download=1": f"BirdVox-70k_unit{i}.hdf5"
-    for i in ["01", "02", "03", "05", "07", "10"]
-}
+_UNIT_IDS = ("01", "02", "03", "05", "07", "10")
+_SAMPLE_RATE = 24000
 
 
-def load(path=None):
-    """a dataset for avian flight call detection in half-second clips
+class BirdVox70k(BaseDatasetBuilder):
+    """BirdVox-70k avian flight-call detection dataset.
 
-    Version 1.0, April 2018.
-
-    Created By
-
-    Vincent Lostanlen (1, 2, 3), Justin Salamon (2, 3), Andrew Farnsworth (1),
-    Steve Kelling (1), and Juan Pablo Bello (2, 3).
-
-    (1): Cornell Lab of Ornithology (CLO)
-    (2): Center for Urban Science and Progress, New York University
-    (3): Music and Audio Research Lab, New York University
-
-    https://wp.nyu.edu/birdvox
-
-    Description
-
-    The BirdVox-70k dataset contains 70k half-second clips from 6 audio
-    recordings in the BirdVox-full-night dataset, each about ten hours in
-    duration. These recordings come from ROBIN autonomous recording units,
-    placed near Ithaca, NY, USA during the fall 2015. They were captured on the
-    night of September 23rd, 2015, by six different sensors, originally
-    numbered 1, 2, 3, 5, 7, and 10.
-
-    Andrew Farnsworth used the Raven software to pinpoint every avian flight
-    call in time and frequency. He found 35402 flight calls in total.
-    He estimates that about 25 different species of passerines (thrushes,
-    warblers, and sparrows) are present in this recording. Species are not
-    labeled in BirdVox-70k, but it is possible to tell apart thrushes from
-    warblers and sparrows by looking at the center frequencies of their calls.
-    The annotation process took 102 hours.
-
-    The dataset can be used, among other things, for the research,development
-    and testing of bioacoustic classification models, including the
-    reproduction of the results reported in [1].
-
-    For details on the hardware of ROBIN recording units, we refer the reader
-    to [2].
-
-    [1] V. Lostanlen, J. Salamon, A. Farnsworth, S. Kelling, J. Bello. BirdVox-full-night: a dataset and benchmark for avian flight call detection. Proc. IEEE ICASSP, 2018.
-
-    [2] J. Salamon, J. P. Bello, A. Farnsworth, M. Robbins, S. Keen, H. Klinck, and S. Kelling. Towards the Automatic Classification of Avian Flight Calls for Bioacoustic Monitoring. PLoS One, 2016.
-
-    @inproceedings{lostanlen2018icassp,
-    title = {BirdVox-full-night: a dataset and benchmark for avian flight call detection},
-    author = {Lostanlen, Vincent and Salamon, Justin and Farnsworth, Andrew and Kelling, Steve and Bello, Juan Pablo},
-    booktitle = {Proc. IEEE ICASSP},
-    year = {2018},
-    published = {IEEE},
-    venue = {Calgary, Canada},
-    month = {April},
-    }
-
-    Parameters
-    ----------
-        path: str (optional)
-            default ($DATASET_PATH), the path to look for the data and
-            where the data will be downloaded if not present
-
-    Returns
-    -------
-
-        wavs: array(70804, 12000)
-            the waveforms in the time amplitude domain
-
-        labels: array(70804,)
-            binary values representing the presence or not of an avian
-
-        recording: array(70804,)
-            the file number from which the sample has been extracted
-
+    Contains 70,804 half-second audio clips (24 kHz) from six autonomous
+    recording units near Ithaca, NY, labeled for avian flight-call presence.
     """
 
-    if path is None:
-        path = os.environ["DATASET_PATH"]
+    VERSION = Version("1.0.0")
+    SOURCE = DatasetSource(
+        homepage="https://wp.nyu.edu/birdvox",
+        assets={
+            f"unit{unit}": DownloadInfo(
+                url=f"https://zenodo.org/record/1226427/files/BirdVox-70k_unit{unit}.hdf5?download=1",
+                filename=f"BirdVox-70k_unit{unit}.hdf5",
+            )
+            for unit in _UNIT_IDS
+        },
+        citation="""@inproceedings{lostanlen2018icassp,
+  title={BirdVox-full-night: a dataset and benchmark for avian flight call detection},
+  author={Lostanlen, Vincent and Salamon, Justin and Farnsworth, Andrew and Kelling, Steve and Bello, Juan Pablo},
+  booktitle={Proc. IEEE ICASSP},
+  year={2018},
+  month={April}
+}""",
+    )
 
-    if path is None:
-        path = os.environ["DATASET_PATH"]
-    download_dataset(path, "birdvox_70k", _urls)
-    t0 = time.time()
+    def _info(self):
+        return DatasetInfo(
+            description="BirdVox-70k: 70,804 half-second 24 kHz clips for avian flight-call detection.",
+            features=Features(
+                {
+                    "audio": Audio(sample_rate=_SAMPLE_RATE),
+                    "label": ClassLabel(names=["negative", "positive"]),
+                    "recording": Value("int32"),
+                    "filename": Value("string"),
+                }
+            ),
+            supervised_keys=("audio", "label"),
+            homepage=self.SOURCE["homepage"],
+            citation=self.SOURCE["citation"],
+        )
 
-    # Loading the file
-    path += "birdvox_70k/"
-    names = ["01", "02", "03", "05", "07", "10"]
-    basefile = "BirdVox-70k_unit{}.hdf5"
-    wavs = []
-    label = []
-    recording = []
-    for name in names:
-        f = h5py.File(path + basefile.format(name), "r")
-        for filename in tqdm(f["waveforms"].keys(), ascii=True, desc=f"recording {name}"):
-            wavs.append(f["waveforms"][filename][...])
-            label.append(int(filename[-1]))
-            recording.append(int(name))
+    def _split_generators(self):
+        assets = self._source()["assets"]
+        keys = [f"unit{unit}" for unit in _UNIT_IDS]
+        paths = bulk_download([assets[k] for k in keys], dest_folder=self._raw_download_dir)
+        return [
+            SplitGenerator(
+                name=Split.TRAIN,
+                gen_kwargs={"unit_paths": list(zip(_UNIT_IDS, paths))},
+            )
+        ]
 
-    data = {
-        "wavs": np.array(wavs).astype("float32"),
-        "labels": np.array(label).astype("int32"),
-        "recording": np.array(recording).astype("int32"),
-    }
+    def _iter_examples(self, unit_paths):
+        import h5py
 
-    print(f"Dataset birdvox_70k loaded in {time.time() - t0:.2f}s.")
-
-    return data
+        idx = 0
+        for unit_id, path in unit_paths:
+            with h5py.File(path, "r") as handle:
+                waveforms = handle["waveforms"]
+                for filename in sorted(waveforms.keys()):
+                    wav = np.asarray(waveforms[filename][...], dtype=np.float32)
+                    if wav.ndim == 1:
+                        wav = wav[:, None]
+                    yield (
+                        idx,
+                        {
+                            "audio": {"array": wav, "sample_rate": _SAMPLE_RATE},
+                            "label": int(filename[-1]),
+                            "recording": int(unit_id),
+                            "filename": filename,
+                        },
+                    )
+                    idx += 1

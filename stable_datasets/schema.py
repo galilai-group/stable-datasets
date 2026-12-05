@@ -1,6 +1,6 @@
 """Feature and metadata schema definitions.
 
-Each feature type maps itself to a PyArrow type for Arrow IPC serialization.
+Each feature type maps itself to a PyArrow type, the schema of its column in a Lance cache.
 """
 
 from __future__ import annotations
@@ -14,12 +14,30 @@ from typing import Any, Literal, NewType, Protocol
 
 import pyarrow as pa
 
-from .features import Array3D, Array4D, ClassLabel, FeatureType, Image, Sequence, Value, Video, VideoRef
+from .features import (
+    Array3D,
+    Array4D,
+    Audio,
+    ClassLabel,
+    FeatureType,
+    Image,
+    Mask,
+    Sequence,
+    Series,
+    Text,
+    Tokens,
+    Value,
+    Video,
+    VideoRef,
+    VideoStorage,
+    Volume,
+)
 
 
 __all__ = [
     "Array3D",
     "Array4D",
+    "Audio",
     "BuilderConfig",
     "ClassLabel",
     "DatasetInfo",
@@ -28,7 +46,11 @@ __all__ = [
     "FeatureType",
     "Features",
     "Image",
+    "Mask",
     "Sequence",
+    "Series",
+    "Text",
+    "Tokens",
     "URL",
     "Value",
     "Version",
@@ -37,6 +59,8 @@ __all__ = [
     "VideoDecodeFn",
     "VideoDecodeFnBatched",
     "VideoRef",
+    "VideoStorage",
+    "Volume",
     "collect_dataset_citations",
 ]
 
@@ -240,10 +264,14 @@ class VideoDecodeConfig:
     crop: Literal["none", "center", "random"] = "none"
     pad: Literal["error", "repeat_last", "loop"] = "error"
     seed: int | None = None
+    dct_scale: str | int | float | None = "1/1"
     decode_fn: VideoDecodeFn | None = None
     decode_fn_batched: VideoDecodeFnBatched | None = None
 
     def __post_init__(self):
+        from .codecs.jpeg import normalize_dct_scale
+
+        object.__setattr__(self, "dct_scale", normalize_dct_scale(self.dct_scale))
         if not isinstance(self.num_frames, int) or isinstance(self.num_frames, bool):
             raise TypeError("num_frames must be an int.")
         if self.num_frames < 1:
@@ -297,8 +325,12 @@ class Features(OrderedDict):
         return pa.schema(fields)
 
     def fingerprint_data(self) -> str:
-        # Preserve the historical dict-style payload so cache keys stay stable.
-        return repr(dict(self))
+        """Return a string that changes when any feature changes.
+
+        Use the ``fingerprint_data`` of each feature, not its short ``repr``.
+        """
+        fields = ", ".join(f"{name!r}: {feat.fingerprint_data()}" for name, feat in self.items())
+        return f"{{{fields}}}"
 
 
 @dataclass
@@ -321,3 +353,55 @@ class BuilderConfig:
     name: str = "default"
     version: Version | None = None
     description: str = ""
+
+
+def infer_feature(arrow_type: pa.DataType) -> FeatureType:
+    """Infer a Feature type from an Arrow data type.
+
+    Covers common scalar, integer, float, string, binary, boolean, and
+    list types. Raises ``TypeError`` for types that cannot be mapped
+    unambiguously — callers should provide explicit ``features=`` instead.
+    """
+    # Integer types
+    _INT_MAP = {
+        pa.int8(): "int8",
+        pa.int16(): "int16",
+        pa.int32(): "int32",
+        pa.int64(): "int64",
+        pa.uint8(): "uint8",
+        pa.uint16(): "uint16",
+        pa.uint32(): "uint32",
+        pa.uint64(): "uint64",
+    }
+    if arrow_type in _INT_MAP:
+        return Value(_INT_MAP[arrow_type])
+
+    # Float types
+    if pa.types.is_float16(arrow_type):
+        return Value("float16")
+    if pa.types.is_float32(arrow_type):
+        return Value("float32")
+    if pa.types.is_float64(arrow_type):
+        return Value("float64")
+
+    # Boolean
+    if pa.types.is_boolean(arrow_type):
+        return Value("bool")
+
+    # String
+    if pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type):
+        return Value("string")
+
+    # Binary
+    if pa.types.is_binary(arrow_type) or pa.types.is_large_binary(arrow_type):
+        return Value("binary")
+
+    # List → Sequence
+    if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type):
+        inner = infer_feature(arrow_type.value_type)
+        return Sequence(inner)
+
+    raise TypeError(
+        f"Cannot infer Feature type for Arrow type {arrow_type!r}. "
+        f"Provide explicit features= to map() or add_column()."
+    )

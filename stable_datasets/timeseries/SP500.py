@@ -100,7 +100,7 @@ class SP500(BaseDatasetBuilder):
             Split.TEST,
         ]
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Yield raw daily observations in chronological splits."""
 
         df = pd.read_csv(data_path, parse_dates=["date"])

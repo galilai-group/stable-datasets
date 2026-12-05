@@ -37,7 +37,7 @@ class _TinyLocalBuilder(BaseDatasetBuilder):
             SplitGenerator(name=Split.TEST, gen_kwargs={"n": 2}),
         ]
 
-    def _generate_examples(self, n):
+    def _iter_examples(self, n):
         for i in range(n):
             yield i, {"x": i}
 
@@ -64,7 +64,7 @@ class _TinyDynamicSourceBuilder(BaseDatasetBuilder):
             SplitGenerator(name=Split.TRAIN, gen_kwargs={"n": 1}),
         ]
 
-    def _generate_examples(self, n):
+    def _iter_examples(self, n):
         for i in range(n):
             yield i, {"x": i}
 
@@ -80,16 +80,13 @@ class _TinyVideoBuilder(BaseDatasetBuilder):
     def _info(self):
         return DatasetInfo(features=Features({"video": Video(storage="path"), "x": Value("int32")}))
 
-    def _candidate_splits(self):
-        return [Split.TRAIN, Split.TEST]
-
     def _split_generators(self):
         return [
             SplitGenerator(name=Split.TRAIN, gen_kwargs={"x": 1}),
             SplitGenerator(name=Split.TEST, gen_kwargs={"x": 2}),
         ]
 
-    def _generate_examples(self, x):
+    def _iter_examples(self, x):
         yield x, {"video": self.video_path, "x": x}
 
 
@@ -106,7 +103,7 @@ class _TinyBaseSplitBuilder(BaseDatasetBuilder):
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         # We don't touch data_path; tests monkeypatch bulk_download to avoid network.
         yield f"{split}-0", {"x": 0}
 
@@ -133,7 +130,7 @@ class _TinyFallbackSplitBuilder(BaseDatasetBuilder):
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         yield f"{split}-0", {"x": 0}
 
 
@@ -154,8 +151,31 @@ class _TinyMixedAssetBuilder(BaseDatasetBuilder):
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         yield f"{split}-0", {"x": 0}
+
+
+class _TinyArchiveBuilder(BaseDatasetBuilder):
+    """One archive asset holds several splits, so asset keys are not split names."""
+
+    VERSION = Version("0.0.0")
+    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {"archive": "https://example.com/a.zip"}}
+    split_generator_calls = 0
+
+    def _info(self):
+        return DatasetInfo(features=Features({"x": Value("int32")}))
+
+    def _split_generators(self):
+        type(self).split_generator_calls += 1
+        archive = utils.bulk_download([self._source()["assets"]["archive"]], dest_folder=self._raw_download_dir)[0]
+        return [
+            SplitGenerator(name=Split.TRAIN, gen_kwargs={"archive": archive, "n": 3}),
+            SplitGenerator(name=Split.TEST, gen_kwargs={"archive": archive, "n": 2}),
+        ]
+
+    def _iter_examples(self, archive, n):
+        for i in range(n):
+            yield i, {"x": i}
 
 
 def test_base_builder_returns_datasetdict_when_split_is_none(tmp_path):
@@ -243,7 +263,7 @@ def test_base_builder_passes_download_dir_to_bulk_download(tmp_path, monkeypatch
 
     def _fake_bulk_download(urls, dest_folder, checksums=None):
         seen["dest_folder"] = str(dest_folder)
-        # Return fake local paths; _generate_examples ignores data_path.
+        # Return fake local paths; _iter_examples ignores data_path.
         return [tmp_path / f"fake_{i}.bin" for i in range(len(list(urls)))]
 
     monkeypatch.setattr(utils, "bulk_download", _fake_bulk_download)
@@ -302,7 +322,7 @@ def test_base_builder_requires_version():
             def _info(self):
                 return DatasetInfo(features=Features({"x": Value("int32")}))
 
-            def _generate_examples(self, data_path, split):
+            def _iter_examples(self, data_path, split):
                 yield 0, {"x": 0}
 
 
@@ -315,7 +335,7 @@ def test_base_builder_requires_source_or_source_override():
             def _info(self):
                 return DatasetInfo(features=Features({"x": Value("int32")}))
 
-            def _generate_examples(self, data_path, split):
+            def _iter_examples(self, data_path, split):
                 yield 0, {"x": 0}
 
 
@@ -329,7 +349,7 @@ def test_base_builder_source_override_must_return_mapping(tmp_path):
         def _info(self):
             return DatasetInfo(features=Features({"x": Value("int32")}))
 
-        def _generate_examples(self, data_path, split):
+        def _iter_examples(self, data_path, split):
             yield 0, {"x": 0}
 
     with pytest.raises(TypeError):
@@ -354,7 +374,7 @@ def test_base_builder_requires_source_homepage(tmp_path):
             def _split_generators(self):
                 return [SplitGenerator(name=Split.TRAIN, gen_kwargs={"n": 1})]
 
-            def _generate_examples(self, n):
+            def _iter_examples(self, n):
                 yield 0, {"x": 0}
 
 
@@ -371,7 +391,7 @@ def test_base_builder_requires_source_citation(tmp_path):
             def _split_generators(self):
                 return [SplitGenerator(name=Split.TRAIN, gen_kwargs={"n": 1})]
 
-            def _generate_examples(self, n):
+            def _iter_examples(self, n):
                 yield 0, {"x": 0}
 
 
@@ -388,7 +408,7 @@ def test_base_builder_requires_source_assets(tmp_path):
             def _split_generators(self):
                 return [SplitGenerator(name=Split.TRAIN, gen_kwargs={"n": 1})]
 
-            def _generate_examples(self, n):
+            def _iter_examples(self, n):
                 yield 0, {"x": 0}
 
 
@@ -405,7 +425,7 @@ def test_base_builder_validates_source_field_types(tmp_path):
             def _split_generators(self):
                 return [SplitGenerator(name=Split.TRAIN, gen_kwargs={"n": 1})]
 
-            def _generate_examples(self, n):
+            def _iter_examples(self, n):
                 yield 0, {"x": 0}
 
 
@@ -417,7 +437,7 @@ def test_base_builder_empty_urls_raises(tmp_path):
         def _info(self):
             return DatasetInfo(features=Features({"x": Value("int32")}))
 
-        def _generate_examples(self, data_path, split):
+        def _iter_examples(self, data_path, split):
             yield 0, {"x": 0}
 
     with pytest.raises(ValueError):
@@ -438,7 +458,7 @@ def test_base_builder_maps_val_to_validation(monkeypatch, tmp_path):
         def _info(self):
             return DatasetInfo(features=Features({"x": Value("int32")}))
 
-        def _generate_examples(self, data_path, split):
+        def _iter_examples(self, data_path, split):
             yield 0, {"x": 0}
 
     def _fake_bulk_download(urls, dest_folder, checksums=None):
@@ -469,7 +489,7 @@ def test_base_builder_deduplicates_urls(monkeypatch, tmp_path):
         def _info(self):
             return DatasetInfo(features=Features({"x": Value("int32")}))
 
-        def _generate_examples(self, data_path, split):
+        def _iter_examples(self, data_path, split):
             yield 0, {"x": 0}
 
     seen = {}
@@ -892,7 +912,11 @@ def test_download_raises_host_unreachable_when_every_candidate_has_network_error
     fallback = "https://also-down.example.com/file.bin"
     session, seen = _failing_session([requests.ConnectionError("no route"), _http_error(503)])
 
-    with patch("stable_datasets.utils.requests.Session", return_value=session):
+    # one attempt per URL: this checks how failures are classified, not the retries
+    with (
+        patch.object(utils, "_DOWNLOAD_ATTEMPTS", 1),
+        patch("stable_datasets.utils.requests.Session", return_value=session),
+    ):
         with patch("stable_datasets.utils.FileLock"):
             with pytest.raises(utils.HostUnreachableError, match="Failed to download from all candidate URLs"):
                 utils.download(primary, dest_folder=tmp_path, progress_bar=False, fallbacks=[fallback])
@@ -907,7 +931,11 @@ def test_download_404_is_not_host_unreachable(tmp_path):
     fallback = "https://moved.example.com/file.bin"
     session, _ = _failing_session([requests.ConnectionError("no route"), _http_error(404)])
 
-    with patch("stable_datasets.utils.requests.Session", return_value=session):
+    # one attempt per URL: this checks how failures are classified, not the retries
+    with (
+        patch.object(utils, "_DOWNLOAD_ATTEMPTS", 1),
+        patch("stable_datasets.utils.requests.Session", return_value=session),
+    ):
         with patch("stable_datasets.utils.FileLock"):
             with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs") as excinfo:
                 utils.download(primary, dest_folder=tmp_path, progress_bar=False, fallbacks=[fallback])
@@ -1070,3 +1098,211 @@ def test_checksum_mismatch_deletes_and_raises(tmp_path):
         with patch("stable_datasets.utils.FileLock"):
             with pytest.raises(ValueError, match="Checksum mismatch"):
                 download(url, dest_folder=dest_folder, progress_bar=False, checksum=wrong_checksum)
+
+
+@pytest.fixture
+def archive_builder(tmp_path, monkeypatch):
+    downloads = []
+
+    def _fake_bulk_download(urls, dest_folder, checksums=None):
+        urls = list(urls)
+        downloads.extend(urls)
+        return [tmp_path / "a.zip" for _ in urls]
+
+    monkeypatch.setattr(utils, "bulk_download", _fake_bulk_download)
+    monkeypatch.setattr(_TinyArchiveBuilder, "split_generator_calls", 0)
+    return downloads
+
+
+def test_split_manifest_skips_download_on_cached_load(tmp_path, archive_builder):
+    first = _TinyArchiveBuilder(split=None, processed_cache_dir=tmp_path)
+    assert set(first) == {"train", "test"}
+    assert _TinyArchiveBuilder.split_generator_calls == 1
+
+    second = _TinyArchiveBuilder(split=None, processed_cache_dir=tmp_path)
+    assert _TinyArchiveBuilder.split_generator_calls == 1
+    assert len(archive_builder) == 1
+    assert len(second["train"]) == 3
+    assert len(_TinyArchiveBuilder(split="test", processed_cache_dir=tmp_path)) == 2
+    assert _TinyArchiveBuilder.split_generator_calls == 1
+
+
+def test_split_manifest_builds_only_requested_split(tmp_path, archive_builder):
+    train = _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path)
+    assert len(train) == 3
+    cache_dirs = sorted(p.name for p in tmp_path.iterdir() if p.is_dir())
+    assert len(cache_dirs) == 1 and "_train_" in cache_dirs[0]
+
+    _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path)
+    assert _TinyArchiveBuilder.split_generator_calls == 1
+    _TinyArchiveBuilder(split="test", processed_cache_dir=tmp_path)
+    assert _TinyArchiveBuilder.split_generator_calls == 2
+    _TinyArchiveBuilder(split=None, processed_cache_dir=tmp_path)
+    assert _TinyArchiveBuilder.split_generator_calls == 2
+
+
+def test_split_manifest_rejects_unknown_split_without_download(tmp_path, archive_builder):
+    _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path)
+    with pytest.raises(ValueError, match="Split 'validation' not found.*splits.json"):
+        _TinyArchiveBuilder(split="validation", processed_cache_dir=tmp_path)
+    assert _TinyArchiveBuilder.split_generator_calls == 1
+
+
+class _ScriptedResponse:
+    def __init__(self, status_code, body=b"", headers=None):
+        self.status_code = status_code
+        self.body = body
+        self.headers = {"content-length": str(len(body)), **(headers or {})}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+
+            raise requests.HTTPError(f"{self.status_code}", response=self)
+
+    def iter_content(self, chunk_size=8192):
+        return iter([self.body])
+
+    @property
+    def raw(self):  # download() streams the undecoded bytes
+        body = self.body
+
+        class _Raw:
+            def stream(self, chunk_size=8192, decode_content=True):
+                return iter([body])
+
+        return _Raw()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+class _ScriptedSession:
+    """Return the scripted responses in order and record the request headers."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.requests = []
+        self.headers = {}
+
+    def get(self, url, headers=None, **kwargs):
+        self.requests.append(dict(headers or {}))
+        step = self.script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+def _partial_download(tmp_path, content):
+    from stable_datasets.utils import download
+
+    url = "https://example.com/file.bin"
+    dest_folder = tmp_path / "downloads"
+    dest_folder.mkdir()
+    h = hashlib.sha256(url.encode("utf-8")).hexdigest()[:10]
+    tmp_file = dest_folder / f"file.{h}.bin.tmp"
+    tmp_file.write_bytes(content)
+
+    def run(session):
+        with patch("stable_datasets.utils.requests.Session", return_value=session):
+            return download(
+                url,
+                dest_folder=dest_folder,
+                progress_bar=False,
+                checksum=f"sha256:{hashlib.sha256(b'complete-file').hexdigest()}",
+            )
+
+    return tmp_file, run
+
+
+def test_download_416_on_complete_tmp_validates_and_renames(tmp_path):
+    tmp_file, run = _partial_download(tmp_path, b"complete-file")
+    session = _ScriptedSession([_ScriptedResponse(416, headers={"content-range": "bytes */13"})])
+
+    result = run(session)
+
+    assert result.read_bytes() == b"complete-file"
+    assert not tmp_file.exists()
+    assert session.requests == [{"Range": "bytes=13-"}]
+
+
+def test_download_416_without_total_validates_checksum(tmp_path):
+    tmp_file, run = _partial_download(tmp_path, b"complete-file")
+    assert run(_ScriptedSession([_ScriptedResponse(416)])).read_bytes() == b"complete-file"
+    assert not tmp_file.exists()
+
+
+def test_download_416_without_total_rejects_bad_checksum(tmp_path):
+    tmp_file, run = _partial_download(tmp_path, b"corrupt-bytes")
+    with pytest.raises(ValueError, match="Checksum mismatch"):
+        run(_ScriptedSession([_ScriptedResponse(416)]))
+    assert not tmp_file.exists()
+
+
+def test_download_416_on_stale_tmp_restarts(tmp_path, monkeypatch):
+    monkeypatch.setattr(utils.time, "sleep", lambda _: None)
+    _, run = _partial_download(tmp_path, b"stale-bytes-longer-than-file")
+    session = _ScriptedSession(
+        [
+            _ScriptedResponse(416, headers={"content-range": "bytes */13"}),
+            _ScriptedResponse(200, body=b"complete-file"),
+        ]
+    )
+
+    assert run(session).read_bytes() == b"complete-file"
+    assert session.requests == [{"Range": "bytes=28-"}, {}]
+
+
+def test_download_retries_transient_errors_with_backoff(tmp_path, monkeypatch):
+    import requests
+
+    from stable_datasets.utils import download
+
+    sleeps = []
+    monkeypatch.setattr(utils.time, "sleep", sleeps.append)
+    session = _ScriptedSession(
+        [
+            requests.ConnectionError("reset"),
+            _ScriptedResponse(503),
+            _ScriptedResponse(200, body=b"payload"),
+        ]
+    )
+    with patch("stable_datasets.utils.requests.Session", return_value=session):
+        result = download("https://example.com/f.bin", dest_folder=tmp_path, progress_bar=False)
+
+    assert result.read_bytes() == b"payload"
+    assert sleeps == [1.0, 2.0]
+
+
+def test_download_does_not_retry_client_errors(tmp_path, monkeypatch):
+    from stable_datasets.utils import download
+
+    monkeypatch.setattr(utils.time, "sleep", lambda _: pytest.fail("unexpected retry"))
+    session = _ScriptedSession([_ScriptedResponse(404)])
+    with patch("stable_datasets.utils.requests.Session", return_value=session):
+        with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs"):
+            download("https://example.com/f.bin", dest_folder=tmp_path, progress_bar=False)
+    assert len(session.requests) == 1
+
+
+def test_builders_use_iter_examples_hook():
+    import stable_datasets  # noqa: F401  (loads every builder module)
+
+    def subclasses(cls):
+        for sub in cls.__subclasses__():
+            yield sub
+            yield from subclasses(sub)
+
+    builders = [cls for cls in subclasses(BaseDatasetBuilder) if ".tests" not in cls.__module__]
+    assert len(builders) > 50
+    assert not [cls.__name__ for cls in [BaseDatasetBuilder, *builders] if hasattr(cls, "_generate_examples")]
+    assert all(cls._iter_examples is not BaseDatasetBuilder._iter_examples for cls in builders)

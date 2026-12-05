@@ -195,10 +195,10 @@ def test_mnist_m_dataset():
     assert len(mnistm_test) == EXPECTED_NUM_TEST, f"Expected {EXPECTED_NUM_TEST} test samples, got {len(mnistm_test)}."
 
     # Test 6: Per-class counts of the original release
-    assert Counter(mnistm_train.table.column("label").to_pylist()) == {
+    assert Counter(mnistm_train.column("label")) == {
         0: 5825, 1: 6640, 2: 5853, 3: 6028, 4: 5746, 5: 5331, 6: 5812, 7: 6158, 8: 5757, 9: 5851
     }  # fmt: skip
-    assert Counter(mnistm_test.table.column("label").to_pylist()) == {
+    assert Counter(mnistm_test.column("label")) == {
         0: 878, 1: 1016, 2: 933, 3: 908, 4: 890, 5: 807, 6: 856, 7: 914, 8: 880, 9: 919
     }  # fmt: skip
 

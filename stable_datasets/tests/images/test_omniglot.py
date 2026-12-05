@@ -29,7 +29,7 @@ def _archive(tmp_path, split, names=None):
 
 def test_pixels_global_labels_and_metadata(tmp_path):
     path, pixels = _archive(tmp_path, "background")
-    rows = list(object.__new__(Omniglot)._generate_examples(path, "background"))
+    rows = list(object.__new__(Omniglot)._iter_examples(path, "background"))
     assert len(rows) == 3
     assert [row["label"] for _, row in rows] == [0, 0, 1]
     assert [row["example_id"] for _, row in rows] == [1, 2, 1]
@@ -40,7 +40,7 @@ def test_pixels_global_labels_and_metadata(tmp_path):
     assert rows[2][1]["character"] == "Beta/character01"
     assert rows[0][1]["filename"] == "Alpha/character01/0001_01.png"
     path, _ = _archive(tmp_path, "evaluation")
-    row = next(object.__new__(Omniglot)._generate_examples(path, "evaluation"))[1]
+    row = next(object.__new__(Omniglot)._iter_examples(path, "evaluation"))[1]
     assert row["label"] == 964  # evaluation must not restart at label zero
 
 
@@ -48,7 +48,7 @@ def test_pixels_global_labels_and_metadata(tmp_path):
 def test_invalid_evaluation_ids_rejected(tmp_path, filename):
     path, _ = _archive(tmp_path, "evaluation", [f"Alpha/character01/{filename}"])
     with pytest.raises(ValueError, match="Omniglot"):
-        list(object.__new__(Omniglot)._generate_examples(path, "evaluation"))
+        list(object.__new__(Omniglot)._iter_examples(path, "evaluation"))
 
 
 def test_public_api_tensor_range_and_cache(tmp_path, monkeypatch):

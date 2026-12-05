@@ -1,6 +1,13 @@
 """Tests for the benchmarks package."""
 
+# ruff: noqa: E402  (the imports follow the importorskip check)
+
 import pytest
+
+
+# stable_pretraining ships with the optional `benchmarks` extra: skip this module instead of failing collection without it.
+pytest.importorskip("stable_pretraining")
+
 import torch
 
 from benchmarks.dataset import (

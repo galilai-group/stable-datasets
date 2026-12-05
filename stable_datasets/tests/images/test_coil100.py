@@ -29,5 +29,5 @@ def test_coil100_dataset():
     assert ds.features["label"].names == [f"obj{object_id}" for object_id in range(1, 101)]
 
     # Test 6: Check all 72 views of each object appear in order.
-    views = zip(ds.table.column("label").to_pylist(), ds.table.column("angle").to_pylist())
+    views = zip(ds.column("label"), ds.column("angle"))
     assert list(views) == [(label, angle) for label in range(100) for angle in range(0, 360, 5)]

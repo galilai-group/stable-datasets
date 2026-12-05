@@ -13,8 +13,10 @@ from .bsds500 import BSDS500
 from .caltech101 import Caltech101
 from .caltech101_silhouettes import Caltech101Silhouettes
 from .caltech256 import Caltech256
+from .camelyon16 import CAMELYON16
 from .cars3d import Cars3D
 from .cars196 import Cars196
+from .cassava import Cassava
 from .cct20 import CCT20
 from .cifar10 import CIFAR10
 from .cifar10_1 import CIFAR10_1
@@ -25,7 +27,6 @@ from .cifar100 import CIFAR100
 from .cifar100_c import CIFAR100C
 from .cifar100_n import CIFAR100N
 from .cinic10 import CINIC10
-from .clevrer import CLEVRER
 from .cmu_faces import CMUFaces
 from .coil20 import COIL20
 from .coil100 import COIL100
@@ -73,6 +74,7 @@ from .k_mnist import KMNIST
 from .k_mnist49 import KMNIST49
 from .kannada_mnist import KannadaMNIST
 from .kather_colorectal_histology import KatherColorectalHistology
+from .kits23 import KiTS23
 from .kitti_distance import KITTIDistance
 from .kth_tips import KTHTIPS
 from .lc25000 import LC25000
@@ -130,8 +132,10 @@ __all__ = [
     "BSDS500",
     "Caltech101Silhouettes",
     "Caltech256",
+    "CAMELYON16",
     "Cars196",
     "Cars3D",
+    "Cassava",
     "CCT20",
     "CIFAR10",
     "CIFAR10_1",
@@ -142,7 +146,6 @@ __all__ = [
     "CIFAR100C",
     "CIFAR100N",
     "CINIC10",
-    "CLEVRER",
     "CMUFaces",
     "COIL20",
     "COIL100",
@@ -186,6 +189,7 @@ __all__ = [
     "TFFlowers",
     "Imagewoof",
     "KITTIDistance",
+    "KiTS23",
     "KMNIST",
     "KannadaMNIST",
     "KTHTIPS",

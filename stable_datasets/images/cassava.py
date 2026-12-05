@@ -1,86 +1,93 @@
-#!/usr/bin/env python
+"""Cassava leaf disease image classification dataset."""
 
-"""Cassava leaf disease image classification loader."""
-
-import io
-import os
-import time
-import urllib
 import zipfile
+from pathlib import PurePosixPath
 
-import matplotlib.image as mpimg
-import numpy as np
+from stable_datasets.schema import (
+    ClassLabel,
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Image,
+    Value,
+    Version,
+)
+from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.utils import BaseDatasetBuilder, download
 
 
-__author__ = "Randall Balestriero"
+CASSAVA_CLASSES = ["cbb", "cmd", "cbsd", "cgm", "healthy"]
+_CLASS_TO_IDX = {name: i for i, name in enumerate(CASSAVA_CLASSES)}
 
 
-class cassava:
-    """Plant images classification.
+class Cassava(BaseDatasetBuilder):
+    """Cassava leaf disease classification dataset.
 
-    The data consists of two folders, a training folder that contains 5
-    subfolders that contain the respective images for the different 5 classes
-    and a test folder containing test images.
+    Contains photographs of cassava plants across 5 classes (4 diseases plus
+    healthy) organized into train, validation, and test splits.
     """
 
-    classes = ["cbb", "cmd", "cbsd", "cgm", "healthy"]
+    VERSION = Version("1.0.0")
+    SOURCE = DatasetSource(
+        homepage="https://www.kaggle.com/c/cassava-disease",
+        assets={
+            "archive": DownloadInfo(
+                url="https://storage.googleapis.com/emcassavadata/cassavaleafdata.zip",
+                filename="cassavaleafdata.zip",
+            ),
+        },
+        citation="""@article{mwebaze2019icassava,
+  title={iCassava 2019 Fine-Grained Visual Categorization Challenge},
+  author={Mwebaze, Ernest and Gebru, Timnit and Frome, Andrea and Nsumba, Solomon and Tusubira, Jeremy},
+  journal={arXiv preprint arXiv:1908.02900},
+  year={2019}
+}""",
+    )
 
-    @staticmethod
-    def download(path):
-        """Download ``cassavaleafdata.zip`` into ``<path>cassava/`` unless it is already there."""
-        # Check if directory exists
-        if not os.path.isdir(path + "cassava"):
-            print("Creating cassava Directory")
-            os.mkdir(path + "cassava")
-        # Check if file exists
-        if not os.path.exists(path + "cassava/cassavaleafdata.zip"):
-            url = "https://storage.googleapis.com/emcassavadata/" + "cassavaleafdata.zip"
-            urllib.request.urlretrieve(url, path + "cassava/cassavaleafdata.zip")
-
-    @staticmethod
-    def load(path=None):
-        """Download if needed and load all splits as numpy arrays.
-
-        Args:
-            path: Folder holding the ``cassava/`` data. Defaults to ``$DATASET_PATH``.
-
-        Returns:
-            ``(train_images, train_labels, valid_images, valid_labels, test_images, test_labels)``.
-        """
-        if path is None:
-            path = os.environ["DATASET_PATH"]
-
-        cassava.download(path)
-
-        t0 = time.time()
-
-        # Loading the file
-        data = {"train": [[], []], "test": [[], []], "validation": [[], []]}
-
-        f = zipfile.ZipFile(path + "cassava/cassavaleafdata.zip")
-        for filename in f.namelist():
-            if ".jpg" not in filename:
-                continue
-            setname, foldername = filename.split("/")[1:3]
-            img = mpimg.imread(io.BytesIO(f.read(filename)), "jpg")
-            data[setname][0].append(img)
-            data[setname][1].append(cassava.classes.index(foldername))
-
-        train_images = np.array(data["train"][0])
-        test_images = np.array(data["test"][0])
-        valid_images = np.array(data["validation"][0])
-
-        train_labels = np.array(data["train"][1])
-        test_labels = np.array(data["test"][1])
-        valid_labels = np.array(data["validation"][1])
-
-        print(f"Dataset cassava loaded in {time.time() - t0:.2f}s.")
-
-        return (
-            train_images,
-            train_labels,
-            valid_images,
-            valid_labels,
-            test_images,
-            test_labels,
+    def _info(self):
+        return DatasetInfo(
+            description="Cassava leaf disease image classification across 5 plant health categories.",
+            features=Features(
+                {
+                    "image": Image(),
+                    "label": ClassLabel(names=CASSAVA_CLASSES),
+                    "filename": Value("string"),
+                }
+            ),
+            supervised_keys=("image", "label"),
+            homepage=self.SOURCE["homepage"],
+            citation=self.SOURCE["citation"],
         )
+
+    def _split_generators(self):
+        archive_path = download(
+            self._source()["assets"]["archive"],
+            dest_folder=self._raw_download_dir,
+        )
+        return [
+            SplitGenerator(name=Split.TRAIN, gen_kwargs={"data_path": archive_path, "split": "train"}),
+            SplitGenerator(name=Split.VALIDATION, gen_kwargs={"data_path": archive_path, "split": "validation"}),
+            SplitGenerator(name=Split.TEST, gen_kwargs={"data_path": archive_path, "split": "test"}),
+        ]
+
+    def _iter_examples(self, data_path, split):
+        with zipfile.ZipFile(data_path) as archive:
+            idx = 0
+            for name in sorted(archive.namelist()):
+                path = PurePosixPath(name)
+                if path.suffix.lower() not in {".jpg", ".jpeg"} or len(path.parts) < 4:
+                    continue
+                if path.parts[1] != split:
+                    continue
+                folder = path.parts[2]
+                label = _CLASS_TO_IDX.get(folder, -1)
+                yield (
+                    idx,
+                    {
+                        "image": archive.read(name),
+                        "label": label,
+                        "filename": path.name,
+                    },
+                )
+                idx += 1

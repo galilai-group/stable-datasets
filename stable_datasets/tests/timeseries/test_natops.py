@@ -15,7 +15,7 @@ def test_natops_dataset(tmp_path):
     # Test 2: Check the sample fields, types and class names.
     first = train[0]
     assert set(first) == {"series", "label"}
-    assert train.table.schema.field("series").type == pa.list_(pa.list_(pa.float32()))
+    assert train.features.to_arrow_schema().field("series").type == pa.list_(pa.list_(pa.float32()))
     assert isinstance(first["series"], list)
     assert isinstance(first["label"], int)
     assert train.features["label"].names == [
@@ -30,12 +30,12 @@ def test_natops_dataset(tmp_path):
     # Test 3: Check the shapes and class balance: every series is 51 steps of 24 channels.
     shape = (NATOPS.SEQUENCE_LENGTH, NATOPS.NUM_CHANNELS)
     assert shape == (51, 24)
-    series = {name: np.asarray(split.table.column("series").to_pylist(), np.float64) for name, split in ds.items()}
+    series = {name: np.asarray(split.column("series"), np.float64) for name, split in ds.items()}
     assert series["train"].shape == (180, *shape)
     assert series["test"].shape == (180, *shape)
     assert all(np.isfinite(x).all() for x in series.values())
-    assert np.bincount(train.table.column("label").to_numpy()).tolist() == [30, 30, 30, 30, 30, 30]
-    assert np.bincount(test.table.column("label").to_numpy()).tolist() == [30, 30, 30, 30, 30, 30]
+    assert np.bincount(train.column("label")).tolist() == [30, 30, 30, 30, 30, 30]
+    assert np.bincount(test.column("label")).tolist() == [30, 30, 30, 30, 30, 30]
 
     # Test 4: Check the values and labels parse correctly from the .ts file (first six channels).
     np.testing.assert_allclose(

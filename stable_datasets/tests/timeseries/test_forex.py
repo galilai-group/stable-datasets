@@ -35,7 +35,7 @@ def test_forex_generate_examples(tmp_path):
     path = create_sample_data(tmp_path)
     builder = object.__new__(Forex)
 
-    examples = list(builder._generate_examples(path, Split.TRAIN))
+    examples = list(builder._iter_examples(path, Split.TRAIN))
 
     # 70% of 100 daily observations.
     assert len(examples) == 70
@@ -77,9 +77,9 @@ def test_forex_chronological_splits(tmp_path):
     path = create_sample_data(tmp_path)
     builder = object.__new__(Forex)
 
-    train = list(builder._generate_examples(path, Split.TRAIN))
-    validation = list(builder._generate_examples(path, Split.VALIDATION))
-    test = list(builder._generate_examples(path, Split.TEST))
+    train = list(builder._iter_examples(path, Split.TRAIN))
+    validation = list(builder._iter_examples(path, Split.VALIDATION))
+    test = list(builder._iter_examples(path, Split.TEST))
 
     assert len(train) == 70
     assert len(validation) == 15

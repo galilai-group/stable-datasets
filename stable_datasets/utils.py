@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import multiprocessing
 import os
@@ -9,7 +10,6 @@ from types import MappingProxyType
 from urllib.parse import urlparse
 
 import numpy as np
-import pandas as pd
 import requests
 import rich.progress
 from filelock import FileLock
@@ -23,17 +23,20 @@ from rich.progress import (
 )
 from tqdm import tqdm
 
+from . import _uri
 from .cache import (
     cache_fingerprint,
-    detect_cache_format,
     open_cache,
-    write_lance_cache,
-    write_lance_video_frames_cache,
-    write_sharded_arrow_cache,
+    read_split_manifest,
+    split_manifest_name,
+    write_split_manifest,
 )
 from .dataset import StableDataset, StableDatasetDict
-from .schema import BuilderConfig, DatasetSource, DownloadInfo, Image, Version, Video
+from .materialize import materialize_builder
+from .quarantine import ErrorPolicy, screen
+from .schema import BuilderConfig, DatasetSource, DownloadInfo, Version
 from .splits import Split, SplitGenerator
+from .storage.base import Storage, storage_of
 
 
 DEFAULT_CACHE_DIR = "~/.stable-datasets/"
@@ -60,8 +63,8 @@ class BaseDatasetBuilder:
     """
     Base class for stable-datasets builders.
 
-    Handles downloading, Arrow caching, and split generation. Subclasses
-    implement ``_info``, ``_split_generators``, and ``_generate_examples``.
+    Handles downloading, Lance caching, and split generation. Subclasses
+    implement ``_info``, ``_split_generators``, and ``_iter_examples``.
     """
 
     # Subclasses must define:
@@ -77,18 +80,9 @@ class BaseDatasetBuilder:
     BUILDER_CONFIGS: list = []
     DEFAULT_CONFIG_NAME: str | None = None
 
-    # Class-level default storage backend for the processed cache.
-    # "arrow" (library default) writes sharded Arrow IPC files via
-    # write_sharded_arrow_cache and reads through :class:`ArrowBackend`.
-    # "lance" writes a native Lance dataset via write_lance_cache and
-    # reads through :class:`LanceBackend`.
-    #
-    # End users can also override this per-call at load time by
-    # passing ``storage_format="arrow"`` or ``storage_format="lance"``
-    # to the builder constructor, e.g. ``CIFAR10(split="train",
-    # storage_format="lance")``. Arrow and Lance caches coexist at
-    # distinct paths; ``cache_fingerprint`` includes the format.
-    STORAGE_FORMAT: str = "arrow"
+    # Optional: how the dataset is stored when built (a stable_datasets.storage.Storage or one of its aliases,
+    # e.g. "mp4"); None keeps the storage the features declare. The storage= load argument overrides it.
+    STORAGE = None
 
     @staticmethod
     def _freeze(obj):
@@ -172,7 +166,7 @@ class BaseDatasetBuilder:
         else:
             self.config = BuilderConfig(name=config_name or "default")
 
-        # Populate self.info / self._dataset_info so _generate_examples can use it
+        # Populate self.info / self._dataset_info so _iter_examples can use it
         self._dataset_info = self._info()
         self._dataset_info.config_name = self.config.name
 
@@ -291,38 +285,28 @@ class BaseDatasetBuilder:
 
         split_to_path = dict(zip(split_names, local_paths))
 
-        name_map = {
-            "train": Split.TRAIN,
-            "test": Split.TEST,
-            "val": Split.VALIDATION,
-        }
-
         return [
             SplitGenerator(
-                name=name_map.get(split_name, split_name),
+                name=self._SPLIT_NAMES.get(split_name, split_name),
                 gen_kwargs={"data_path": split_to_path[split_name], "split": split_name},
             )
             for split_name in split_names
         ]
 
+    _SPLIT_NAMES = MappingProxyType({"train": Split.TRAIN, "test": Split.TEST, "val": Split.VALIDATION})
+
+    def _candidate_splits(self) -> list:
+        """The split names the default ``_split_generators`` yields, read from ``SOURCE["assets"]`` without any
+        download."""
+        return [self._SPLIT_NAMES.get(name, name) for name in self._source()["assets"]]
+
     def _info(self):
         """Return a DatasetInfo describing this dataset's schema. Must be overridden."""
         raise NotImplementedError
 
-    def _generate_examples(self, **kwargs):
+    def _iter_examples(self, **kwargs):
         """Yield (key, example_dict) pairs. Must be overridden."""
         raise NotImplementedError
-
-    def _candidate_splits(self) -> list:
-        """Return split names used for cache lookup before any download occurs."""
-        source = self._source()
-        _name_map = {
-            "train": Split.TRAIN,
-            "test": Split.TEST,
-            "val": Split.VALIDATION,
-        }
-        asset_split_names = list(source["assets"].keys())
-        return [_name_map.get(s, s) for s in asset_split_names]
 
     def __new__(
         cls,
@@ -330,9 +314,16 @@ class BaseDatasetBuilder:
         split=None,
         processed_cache_dir=None,
         download_dir=None,
-        storage_format=None,
         backend_kwargs=None,
+        storage_options=None,
         decode_video=None,
+        storage=None,
+        materialize=None,
+        path=None,
+        overwrite=False,
+        workers=None,
+        on_error="raise",
+        max_corrupt_ratio=None,
         **kwargs,
     ):
         """
@@ -342,20 +333,29 @@ class BaseDatasetBuilder:
             split: Dataset split to load (e.g., "train", "test", "validation"). If None,
                 loads all available splits and returns a StableDatasetDict.
             processed_cache_dir: Cache directory for processed datasets. If None,
-                defaults to ~/.stable_datasets/processed/.
+                defaults to ~/.stable_datasets/processed/. A URI such as
+                ``s3://bucket/prefix`` is valid. Caches are Lance datasets.
             download_dir: Directory for raw downloads (ZIP/NPZ/etc). If None, defaults to
                 ~/.stable_datasets/downloads/.
-            storage_format: Load-time override for the storage backend, either
-                ``"arrow"`` or ``"lance"``. When None (default), falls back to
-                the builder class's ``STORAGE_FORMAT`` attribute, which itself
-                defaults to ``"arrow"``. Arrow and Lance caches coexist at
-                distinct directories (``cache_fingerprint`` hashes the
-                format), so switching at load time does not invalidate or
-                clobber the other cache; the first load in a new format
-                pays a cache-miss build, subsequent loads hit instantly.
-                Note this is distinct from :meth:`StableDataset.with_format`,
-                which controls the output type (torch / numpy / raw) of
-                decoded rows.
+            backend_kwargs: Keyword arguments for the storage backend.
+            storage_options: Object store options for Lance caches and for
+                the cache metadata files of a remote ``processed_cache_dir``.
+            storage: How to store the dataset (a stable_datasets.storage.Storage such as VideoStorage, or an alias
+                such as "mp4", "jpeg" or "frames"; default: the builder's STORAGE, else what the features declare).
+                Part of the cache fingerprint.
+            materialize: Load a lossy, task-specific copy instead of the canonical dataset: the codec prep options
+                (``{"max_side": 128}`` for a dataset with one media column, else ``{"image": {...}}``). The copy
+                is made once from the canonical cache (or streamed from the download when there is none) and reused;
+                see :mod:`stable_datasets.materialize`. None (default): the canonical, lossless dataset.
+            path: Where the materialized copy is stored (a directory per split when ``split`` is None). Default: next
+                to the canonical cache.
+            overwrite: Replace a materialized store at ``path`` that holds different options instead of raising.
+            workers: Converter threads for ``materialize`` (default: up to 8, by CPUs).
+            on_error: What an item that fails to build or materialize does: ``"raise"`` (default) aborts, ``"skip"``
+                drops it, ``"quarantine"`` drops it and records it (retryable or permanent) in ``quarantine.jsonl``
+                next to the store; see :mod:`stable_datasets.quarantine`.
+            max_corrupt_ratio: With ``"skip"`` / ``"quarantine"``, abort with ``CorruptRatioExceeded`` when more than
+                this fraction of the items failed.
             decode_video: Optional read-time video decode config or mapping.
                 This is applied after cache open/build and is not part of the
                 cache fingerprint.
@@ -365,18 +365,16 @@ class BaseDatasetBuilder:
             Union[StableDataset, StableDatasetDict]: The loaded dataset (single split)
                 or a StableDatasetDict (all splits).
         """
-        if storage_format is not None and storage_format not in ("arrow", "lance"):
-            raise ValueError(f"storage_format must be 'arrow' or 'lance', got {storage_format!r}")
+        if "storage_format" in kwargs:
+            raise TypeError("storage_format was removed: every cache is a Lance dataset")
         backend_kwargs = dict(backend_kwargs or {})
 
         instance = object.__new__(cls)
-        effective_format = storage_format if storage_format is not None else cls.STORAGE_FORMAT
-        instance._effective_storage_format = effective_format
 
         # 1) Decide cache locations
         if processed_cache_dir is None:
             processed_cache_dir = str(_default_processed_cache_dir())
-        instance._processed_cache_dir = Path(processed_cache_dir)
+        instance._processed_cache_dir = os.fspath(processed_cache_dir)
 
         if download_dir is None:
             download_dir = str(_default_dest_folder())
@@ -390,113 +388,138 @@ class BaseDatasetBuilder:
         cls._validate_source(source)
 
         features = instance._dataset_info.features
-        has_frame_video = any(isinstance(f, Video) and f.storage == "frames" for f in features.values())
-        if has_frame_video and effective_format != "lance":
-            raise ValueError(
-                "Video(storage='frames') requires storage_format='lance' because "
-                "it uses the specialized lance-video-frames layout."
-            )
+        requested = storage if storage is not None else cls.STORAGE
+        if isinstance(requested, Storage) and requested.layout == "resized-images":
+            if materialize is not None:
+                raise TypeError("storage=ResizedImageStorage(...) is a materialize: pass one or the other")
+            materialize, requested = requested.spec(features), None
+        ErrorPolicy(on_error, max_corrupt_ratio)  # a bad argument fails before any download
+        if materialize is None and (path is not None or overwrite or workers is not None):
+            raise TypeError("path, overwrite and workers are materialize options: pass materialize=")
+        if requested is None:
+            layout = storage_of(features)
+        else:  # the features declare the storage's settings, so they are part of the cache key
+            layout = Storage.coerce(requested)
+            features = layout.apply(features)
+            instance._dataset_info.features = features
 
-        # 4) Try to load all splits from cache without downloading.
-        candidate_splits = instance._candidate_splits()
-
-        splits_data = {}
-        all_cached = bool(candidate_splits)  # empty assets → must call _split_generators
-        for split_name in candidate_splits:
-            shard_dir_name = cache_fingerprint(
+        # 4) Read the split manifest. When every wanted split is cached, do not download.
+        def _shard_dir(split_name) -> str:
+            name = cache_fingerprint(
                 cls.__name__,
                 str(cls.VERSION),
                 instance.config.name,
                 split_name,
-                storage_format=effective_format,
+                features=features,
             )
-            shard_dir = instance._processed_cache_dir / shard_dir_name
+            return _uri.join(instance._processed_cache_dir, name)
 
-            if (shard_dir / "_metadata.json").exists():
-                on_disk_format = detect_cache_format(shard_dir)
-                if on_disk_format != effective_format:
-                    # Mismatched format metadata is treated as a cache miss.
-                    all_cached = False
-                    break
-                opened = open_cache(shard_dir, features, backend_kwargs=backend_kwargs)
-                splits_data[split_name] = StableDataset(
-                    features=features,
-                    info=instance._dataset_info,
-                    backend=opened.backend,
-                    num_rows=opened.num_rows,
-                )
-            else:
-                all_cached = False
-                break
+        def _is_built(split_name) -> bool:
+            return _uri.exists(_uri.join(_shard_dir(split_name), "_metadata.json"), storage_options)
 
-        # 5) Cache miss: download raw files and generate caches.
-        #    Writer and backend are chosen by effective_format.
-        if not all_cached:
+        def _open_split(split_name) -> StableDataset:
+            opened = open_cache(
+                _shard_dir(split_name),
+                features,
+                backend_kwargs=backend_kwargs,
+                storage_options=storage_options,
+            )
+            return StableDataset(
+                features=features,
+                info=instance._dataset_info,
+                backend=opened.backend,
+                num_rows=opened.num_rows,
+                storage=opened.storage,
+            )
+
+        manifest_path = _uri.join(
+            instance._processed_cache_dir,
+            split_manifest_name(cls.__name__, str(cls.VERSION), instance.config.name),
+        )
+        split_names = read_split_manifest(manifest_path, storage_options)
+        if split is not None and split_names is not None and split not in split_names:
+            raise ValueError(
+                f"Split '{split}' not found. Available: {split_names}. "
+                f"If the builder has new splits, delete {manifest_path}."
+            )
+        wanted = split_names if split is None or split_names is None else [split]
+
+        def _generators() -> list:
+            generated = instance._split_generators()
+            names = [sg.name for sg in generated]
+            write_split_manifest(manifest_path, names, storage_options)
+            if split is not None and split not in names:
+                raise ValueError(f"Split '{split}' not found. Available: {names}")
+            return generated
+
+        if materialize is not None:
+            splits_data = materialize_builder(
+                instance=instance,
+                features=features,
+                split=split,
+                split_names=split_names,
+                opts=materialize,
+                path=path,
+                overwrite=overwrite,
+                workers=workers,
+                shard_dir=_shard_dir,
+                is_built=_is_built,
+                open_split=_open_split,
+                generators=_generators,
+                on_error=on_error,
+                max_corrupt_ratio=max_corrupt_ratio,
+            )
+        elif wanted is not None and all(_is_built(name) for name in wanted):
+            splits_data = {name: _open_split(name) for name in wanted}
+        else:
+            # 5) Cache miss: download raw files and build the wanted splits.
+            split_generators = _generators()
+
             splits_data = {}
-            split_generators = instance._split_generators()
-
             for sg in split_generators:
-                shard_dir_name = cache_fingerprint(
-                    cls.__name__,
-                    str(cls.VERSION),
-                    instance.config.name,
-                    sg.name,
-                    storage_format=effective_format,
-                )
-                shard_dir = instance._processed_cache_dir / shard_dir_name
+                if split is not None and sg.name != split:
+                    continue
+                shard_dir = _shard_dir(sg.name)
 
                 # Per-shard FileLock so concurrent workers (e.g. multiple SLURM
                 # jobs sharing the same scratch cache) don't all race to write
-                # the same lance/arrow shard. The first into the lock builds the
-                # cache; the rest wait and find _metadata.json present.
-                shard_dir.parent.mkdir(parents=True, exist_ok=True)
-                lock_path = shard_dir.parent / (shard_dir.name + ".build.lock")
+                # the same cache. The first into the lock builds the
+                # cache; the rest wait and find _metadata.json present. A remote
+                # URI has no lock: each Lance commit replaces the dataset atomically.
+                local_dir = _uri.local_path(shard_dir)
+                if local_dir is None:
+                    build_lock = contextlib.nullcontext()
+                else:
+                    local_dir.parent.mkdir(parents=True, exist_ok=True)
+                    build_lock = FileLock(str(local_dir.parent / (local_dir.name + ".build.lock")))
 
-                with FileLock(str(lock_path)):
-                    if has_frame_video:
-                        if not (shard_dir / "_metadata.json").exists():
-                            generator = instance._generate_examples(**sg.gen_kwargs)
-                            write_lance_video_frames_cache(
-                                generator,
-                                features,
-                                shard_dir,
-                            )
-                    elif effective_format == "lance":
-                        if not (shard_dir / "_metadata.json").exists():
-                            generator = instance._generate_examples(**sg.gen_kwargs)
-                            write_lance_cache(generator, features, shard_dir, num_encode_workers=4)
-                    else:
-                        if not (shard_dir / "_metadata.json").exists():
-                            generator = instance._generate_examples(**sg.gen_kwargs)
-                            has_images = any(isinstance(f, Image) for f in features.values())
-                            compression = None if has_images else "zstd"
-                            write_sharded_arrow_cache(
-                                generator, features, shard_dir, compression=compression, num_encode_workers=4
-                            )
+                with build_lock:
+                    if not _is_built(sg.name):
+                        generator = instance._iter_examples(**sg.gen_kwargs)
+                        policy = ErrorPolicy(on_error, max_corrupt_ratio)
+                        generator = screen(generator, features, policy, images=layout.screens_images)
+                        try:
+                            layout.write(generator, features, shard_dir, storage_options=storage_options)
+                        except BaseException as error:
+                            if policy.tripped is not None and error is not policy.tripped:
+                                raise policy.tripped from error
+                            raise
+                        finally:
+                            if policy.active:
+                                policy.flush(shard_dir, storage_options)
 
-                opened = open_cache(shard_dir, features, backend_kwargs=backend_kwargs)
-                splits_data[sg.name] = StableDataset(
-                    features=features,
-                    info=instance._dataset_info,
-                    backend=opened.backend,
-                    num_rows=opened.num_rows,
-                )
+                splits_data[sg.name] = _open_split(sg.name)
 
         # 6) Return single split or dict
-        if split is not None:
-            if split not in splits_data:
-                available = list(splits_data.keys())
-                raise ValueError(f"Split '{split}' not found. Available: {available}")
-            result = splits_data[split]
-        else:
-            result = StableDatasetDict(splits_data)
+        result = splits_data[split] if split is not None else StableDatasetDict(splits_data)
 
         if decode_video is not None:
             result = result.set_video_decode(decode_video)
 
         # Expose cache locations on the returned dataset object for convenience.
         try:
-            setattr(result, "_stable_datasets_processed_cache_dir", instance._processed_cache_dir)
+            processed_dir = _uri.local_path(instance._processed_cache_dir) or instance._processed_cache_dir
+            setattr(result, "_stable_datasets_processed_cache_dir", processed_dir)
         except Exception:
             pass
         try:
@@ -635,7 +658,14 @@ def download(
 
     Supports resumable downloads: if a ``.tmp`` file exists from a
     previous interrupted attempt, an HTTP ``Range`` header is sent.
-    The server may respond with 206 (append) or 200 (start over).
+    The server may respond with 206 (append) or 200 (start over). A 416
+    response means that the ``.tmp`` file is complete, unless its
+    ``Content-Range`` total is a different size. Then the download starts
+    again from byte 0. The checksum validates a complete ``.tmp`` file.
+
+    Each URL gets up to ``_DOWNLOAD_ATTEMPTS`` attempts with exponential
+    backoff for connection errors, timeouts, 5xx and 429 responses, and
+    truncated bodies.
 
     *checksum*, when provided, is an ``"algorithm:hex"`` string (e.g.
     ``"sha256:a3f8..."``).  The downloaded file is verified after
@@ -674,69 +704,16 @@ def download(
 
         try:
             errors = []
-            total_size = 0
             for candidate_url in candidate_urls:
                 try:
-                    with requests.Session() as session:
-                        # Ask for the file as stored, so hosts that compress on the fly send plain bytes.
-                        session.headers.update({"User-Agent": "stable-datasets", "Accept-Encoding": "identity"})
-
-                        # Resume from partial download if .tmp exists
-                        existing_size = tmp.stat().st_size if tmp.exists() else 0
-                        req_headers = {}
-                        if existing_size > 0:
-                            req_headers["Range"] = f"bytes={existing_size}-"
-                            logging.info(f"Resuming download from byte {existing_size}: {candidate_url}")
-                        else:
-                            logging.info(f"Downloading: {candidate_url}")
-
-                        with session.get(
-                            candidate_url,
-                            stream=True,
-                            allow_redirects=True,
-                            timeout=(10, 300),
-                            headers=req_headers,
-                        ) as response:
-                            response.raise_for_status()
-
-                            if response.status_code == 206:
-                                mode = "ab"
-                                remaining = int(response.headers.get("content-length", 0) or 0)
-                                total_size = existing_size + remaining
-                            else:
-                                mode = "wb"
-                                existing_size = 0
-                                total_size = int(response.headers.get("content-length", 0) or 0)
-
-                            logging.info(f"Total size: {total_size} bytes")
-
-                            downloaded = existing_size
-                            with (
-                                open(tmp, mode) as f,
-                                tqdm(
-                                    desc=dest.name,
-                                    total=total_size or None,
-                                    initial=existing_size,
-                                    unit="B",
-                                    unit_scale=True,
-                                    unit_divisor=1024,
-                                    disable=not progress_bar,
-                                ) as bar,
-                            ):
-                                # Save the bytes as sent: some hosts label a .tgz "Content-Encoding: gzip",
-                                # and decoding it would store a .tar that fails the size check.
-                                for chunk in response.raw.stream(8192, decode_content=False):
-                                    if not chunk:
-                                        continue
-                                    f.write(chunk)
-                                    downloaded += len(chunk)
-                                    bar.update(len(chunk))
-
-                                    if _progress_dict is not None and _task_id is not None:
-                                        _progress_dict[_task_id] = {
-                                            "progress": downloaded,
-                                            "total": total_size,
-                                        }
+                    _fetch_with_retries(
+                        candidate_url,
+                        tmp,
+                        desc=dest.name,
+                        progress_bar=progress_bar,
+                        progress_dict=_progress_dict,
+                        task_id=_task_id,
+                    )
                     break
                 except Exception as candidate_error:
                     errors.append((candidate_url, candidate_error))
@@ -746,10 +723,6 @@ def download(
                 # Network errors on every URL mean the host is down, not that a URL or file is wrong.
                 error_type = HostUnreachableError if all(_is_network_error(e) for _, e in errors) else RuntimeError
                 raise error_type(f"Failed to download from all candidate URLs: {attempted}") from errors[-1][1]
-
-            # Validate size on disk
-            if total_size and tmp.stat().st_size != total_size:
-                raise RuntimeError(f"Download incomplete for {url}: got {tmp.stat().st_size} of {total_size} bytes")
 
             # Validate checksum if provided
             if checksum:
@@ -781,13 +754,125 @@ def download(
                     pass
             logging.error(f"Error downloading {url}: {e}")
             raise
-        finally:
-            # Remove lock file so download dir stays clean (FileLock may leave it on some platforms / crash)
-            try:
-                if lock.exists():
-                    lock.unlink()
-            except Exception:
-                pass
+
+
+_DOWNLOAD_ATTEMPTS = 3
+_RETRY_BACKOFF_SECONDS = 1.0
+
+
+class _IncompleteDownloadError(RuntimeError):
+    """The server sent fewer bytes than expected. A retry can resume."""
+
+
+def _is_transient(error: Exception) -> bool:
+    """Return True if a new attempt can succeed after ``error``."""
+    if isinstance(error, requests.HTTPError):
+        status = error.response.status_code if error.response is not None else None
+        return status is not None and (status >= 500 or status == 429)
+    return isinstance(
+        error,
+        requests.ConnectionError
+        | requests.Timeout
+        | requests.exceptions.ChunkedEncodingError
+        | _IncompleteDownloadError,
+    )
+
+
+def _content_range_total(headers) -> int | None:
+    """Return the total size in a ``Content-Range`` header, or None."""
+    total = (headers.get("content-range") or "").rsplit("/", 1)[-1]
+    return int(total) if total.isdigit() else None
+
+
+def _fetch_with_retries(url: str, tmp: Path, **kwargs) -> None:
+    """Call ``_fetch`` until it succeeds, with exponential backoff for transient errors."""
+    for attempt in range(_DOWNLOAD_ATTEMPTS):
+        try:
+            _fetch(url, tmp, **kwargs)
+            return
+        except Exception as error:
+            if attempt + 1 == _DOWNLOAD_ATTEMPTS or not _is_transient(error):
+                raise
+            delay = _RETRY_BACKOFF_SECONDS * 2**attempt
+            logging.warning(f"Download attempt {attempt + 1} failed for {url}: {error}. Retry in {delay:.0f} s.")
+            time.sleep(delay)
+
+
+def _fetch(url: str, tmp: Path, *, desc: str, progress_bar: bool, progress_dict, task_id) -> None:
+    """Fetch ``url`` into ``tmp``. Resume after the bytes that ``tmp`` already holds."""
+    existing_size = tmp.stat().st_size if tmp.exists() else 0
+    req_headers = {}
+    if existing_size > 0:
+        req_headers["Range"] = f"bytes={existing_size}-"
+        logging.info(f"Resuming download from byte {existing_size}: {url}")
+    else:
+        logging.info(f"Downloading: {url}")
+
+    with requests.Session() as session:
+        # Ask for the file as stored, so hosts that compress on the fly send plain bytes.
+        session.headers.update({"User-Agent": "stable-datasets", "Accept-Encoding": "identity"})
+        with session.get(
+            url,
+            stream=True,
+            allow_redirects=True,
+            timeout=(10, 300),
+            headers=req_headers,
+        ) as response:
+            content_range_total = _content_range_total(response.headers)
+            if existing_size > 0 and (
+                content_range_total == existing_size or (response.status_code == 416 and content_range_total is None)
+            ):
+                # The server has no bytes after the end of tmp. The caller validates tmp.
+                logging.info(f"Partial file already holds all {existing_size} bytes: {url}")
+                return
+            if response.status_code == 416:
+                tmp.unlink()
+                raise _IncompleteDownloadError(f"Server rejected the resume of {url} at byte {existing_size}.")
+            response.raise_for_status()
+
+            if response.status_code == 206:
+                mode = "ab"
+                remaining = int(response.headers.get("content-length", 0) or 0)
+                total_size = content_range_total or existing_size + remaining
+            else:
+                mode = "wb"
+                existing_size = 0
+                total_size = int(response.headers.get("content-length", 0) or 0)
+
+            logging.info(f"Total size: {total_size} bytes")
+
+            downloaded = existing_size
+            with (
+                open(tmp, mode) as f,
+                tqdm(
+                    desc=desc,
+                    total=total_size or None,
+                    initial=existing_size,
+                    unit="B",
+                    unit_scale=True,
+                    unit_divisor=1024,
+                    disable=not progress_bar,
+                ) as bar,
+            ):
+                # Save the bytes as sent: some hosts label a .tgz "Content-Encoding: gzip",
+                # and decoding it would store a .tar that fails the size check.
+                for chunk in response.raw.stream(8192, decode_content=False):
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    bar.update(len(chunk))
+
+                    if progress_dict is not None and task_id is not None:
+                        progress_dict[task_id] = {
+                            "progress": downloaded,
+                            "total": total_size,
+                        }
+
+    if total_size and tmp.stat().st_size != total_size:
+        raise _IncompleteDownloadError(
+            f"Download incomplete for {url}: got {tmp.stat().st_size} of {total_size} bytes"
+        )
 
 
 def load_from_tsfile_to_dataframe(
@@ -819,6 +904,8 @@ def load_from_tsfile_to_dataframe(
         Otherwise a single DataFrame of all time series, with a "class_vals"
         column holding the class values if the file has them.
     """
+    import pandas as pd
+
     # Initialize flags and variables used when parsing the file
     metadata_started = False
     data_started = False
