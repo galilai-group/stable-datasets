@@ -124,8 +124,7 @@ class FrameStore:
     index=True reads every row's descriptor (and seg_len) once into numpy, so a batch touches lance not at all (for
     stores whose index fits in every worker's memory); index="shared" memory-maps the node's one copy of the same
     (index.py: built once into /dev/shm by the first process); index=False takes them from lance per batch. For
-    cold-storage runs, SDS_MADV_RANDOM=1 turns off the maps' fault readahead, and drop_pages() unmaps what a
-    batch touched.
+    cold-storage runs, SDS_MADV_RANDOM=1 turns off the maps' fault readahead.
 
     read="pread" (or SDS_READ=pread) reads each batch's frames with pread instead, from a pool of threads
     (SDS_READ_THREADS), into one buffer that stands in for the maps: one exact-size read per frame, where a page

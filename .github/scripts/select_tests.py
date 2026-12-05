@@ -34,7 +34,6 @@ FULL_SHARDS = 8
 # Changing these can affect every test.
 FULL_RUN_FILES = {
     "pyproject.toml",
-    "setup.cfg",
     "setup.py",
     ".github/workflows/testing.yaml",
     ".github/scripts/select_tests.py",

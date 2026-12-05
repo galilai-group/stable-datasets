@@ -23,7 +23,7 @@ pip install -e .
 pip install -e ".[dev,docs]"
 ```
 
-Processed caches are [Lance](https://lancedb.github.io/lance/) datasets. Optional extras: `torch` (DataLoader integration and torch outputs), `video` (video decoding and frame caches), `framestore` (JPEG frame stores with partial decoding), `volumes` (3D volume storage: zstd/lz4, NIfTI, DICOM), or `all`.
+Processed caches are [Lance](https://lancedb.github.io/lance/) datasets. Optional extras: `torch` (DataLoader integration and torch outputs), `jax` (JAX backend), `video` (video decoding and frame caches), `fast` (fast JPEG/H.264 codecs and GPU view kernels), `chunks` (zstd-compressed N-D chunks), `slides` (whole-slide images), `volumes` (3D volume storage: zstd/lz4, NIfTI, DICOM), `remote` (S3, GCS, Azure and HTTP object stores), or `all` (`torch`, `video` and `chunks`).
 
 By default, downloads and processed caches live under `~/.stable_datasets/`. You can override the root with:
 
