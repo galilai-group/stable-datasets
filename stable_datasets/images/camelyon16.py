@@ -4,11 +4,11 @@ import csv
 import os
 from pathlib import Path
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Mask, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Mask, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder
 from stable_datasets.storage import TileStorage
-from stable_datasets.utils import BaseDatasetBuilder, _default_dest_folder
 
 
 _HOMEPAGE = "https://camelyon16.grand-challenge.org/Data/"

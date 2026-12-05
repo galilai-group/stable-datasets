@@ -13,6 +13,26 @@ from ..regions import Regions
 from .base import _VALID_INTERP, Op, _broadcast_batch_param, _is_torch_tensor, _normalize_interpolation, _sizes
 
 
+def _crop_region(x, start: np.ndarray, size: np.ndarray, origin) -> Any:
+    """The crop ``[start, start + size)`` of the base volume cut from ``x``, a region of it starting at ``origin``.
+
+    Voxels of the crop outside ``x`` (past the base's end, or in a part of the crop that was never decoded because no
+    kept patch touches it) are zero."""
+    import torch.nn.functional as F
+
+    nd = len(size)
+    rel = np.asarray(start, dtype=np.int64) - (0 if origin is None else np.asarray(origin, dtype=np.int64))
+    spatial = np.array(x.shape[-nd:], dtype=np.int64)
+    lo = np.clip(rel, 0, spatial)
+    hi = np.maximum(np.minimum(rel + size, spatial), lo)
+    out = x[(..., *[slice(int(a), int(b)) for a, b in zip(lo, hi)])]
+    before = lo - rel
+    after = size - before - (hi - lo)
+    if before.any() or after.any():
+        out = F.pad(out, [p for b, a in zip(reversed(before.tolist()), reversed(after.tolist())) for p in (b, a)])
+    return out
+
+
 @dataclass(frozen=True)
 class RandomCrop(Op):
     """A crop of ``size`` at a uniform random position; inputs smaller than ``size`` on an axis are zero-padded at
@@ -49,18 +69,7 @@ class RandomCrop(Op):
         return downstream.translate(params["start"]).clip(shapes)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        import torch.nn.functional as F
-
-        nd = len(params["start"][i])
-        size = self._size(nd)
-        start = params["start"][i] - (0 if origin is None else np.asarray(origin, dtype=np.int64))
-        spatial = np.array(x.shape[-nd:], dtype=np.int64)
-        stop = np.minimum(start + size, spatial)
-        out = x[(..., *[slice(int(a), int(b)) for a, b in zip(start, stop)])]
-        pad = size - (stop - start)
-        if pad.any():
-            out = F.pad(out, [p for q in reversed(pad.tolist()) for p in (0, q)])
-        return out
+        return _crop_region(x, params["start"][i], self._size(len(params["start"][i])), origin)
 
     def signature(self) -> tuple:
         return ("RandomCrop", self.size)
@@ -101,18 +110,7 @@ class CenterCrop(Op):
         return downstream.translate(params["start"]).clip(shapes)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        import torch.nn.functional as F
-
-        nd = len(params["start"][i])
-        size = self._size(nd)
-        start = params["start"][i] - (0 if origin is None else np.asarray(origin, dtype=np.int64))
-        spatial = np.array(x.shape[-nd:], dtype=np.int64)
-        stop = np.minimum(start + size, spatial)
-        out = x[(..., *[slice(int(a), int(b)) for a, b in zip(start, stop)])]
-        pad = size - (stop - start)
-        if pad.any():
-            out = F.pad(out, [p for q in reversed(pad.tolist()) for p in (0, q)])
-        return out
+        return _crop_region(x, params["start"][i], self._size(len(params["start"][i])), origin)
 
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if _is_torch_tensor(xs) and origins is None and len(xs) > 0:

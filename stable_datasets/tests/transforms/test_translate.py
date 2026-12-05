@@ -501,6 +501,25 @@ def test_real_torchvision_pipeline_lowers_with_zero_fusion_break(tv):
     assert out["image"].shape[-3] == 3 and out["image"].shape[-2:] in {torch.Size([8, 8]), torch.Size([12, 12])}
 
 
+@pytest.mark.parametrize("threshold", [1, 1.0, 2, 128, 128.5, 200, 255])
+def test_random_solarize_on_uint8_images_matches_torchvision(tv, threshold):
+    x = torch.arange(256, dtype=torch.uint8).repeat(3, 1).reshape(3, 16, 16)
+    ext = tv.RandomSolarize(threshold, p=1.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", T.FusionBreakWarning)  # the ambiguous threshold runs the torchvision op as-is
+        got = T.Compose(ext)({"image": x}, rng=np.random.default_rng(0))["image"]
+    want = ext(x)
+    assert got.dtype == torch.uint8 and torch.equal(got, want), f"threshold={threshold}"
+
+
+def test_random_solarize_declines_the_threshold_whose_unit_is_ambiguous(tv):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", T.FusionBreakWarning)
+        assert isinstance(_lowered(tv.RandomSolarize(1.0, p=1.0)), _UnmarkedCallable)
+    assert isinstance(_lowered(tv.RandomSolarize(0.5, p=1.0)), T.Solarize)
+    assert _lowered(tv.RandomSolarize(128.5, p=1.0)).threshold == 129.0
+
+
 def test_real_torchvision_deterministic_ops_match_torchvision_numerically(tv):
     x = torch.rand(3, 40, 56)
     cases = [

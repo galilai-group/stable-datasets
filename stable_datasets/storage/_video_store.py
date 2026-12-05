@@ -11,9 +11,9 @@ from pathlib import Path
 import numpy as np
 from loguru import logger as logging
 
-from .. import _uri
-from ..cache import _CACHE_FORMAT_VERSION, _METADATA_FILE, LanceCacheMeta, _features_fingerprint, _writer_lock
-from ..schema import Features, Video
+from ..core import _uri
+from ..core.cache import _CACHE_FORMAT_VERSION, _METADATA_FILE, LanceCacheMeta, _features_fingerprint, _writer_lock
+from ..core.schema import Features, Video
 from .video_frames import _video_input_to_path
 
 

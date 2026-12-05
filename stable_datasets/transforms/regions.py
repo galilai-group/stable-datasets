@@ -121,15 +121,6 @@ class Regions:
         shift = np.tile(origins[self.sample_ids()], 2)
         return Regions(self.boxes + shift, self.offsets, self.kind)
 
-    def total_box_area(self) -> np.ndarray:
-        """Per-sample sum of box volumes/areas (not deduplicated for overlaps), shape ``(N,)``."""
-        n, nd = len(self), self.ndim
-        if self.num_boxes == 0:
-            return np.zeros(n, dtype=np.int64)
-        spans = np.maximum(self.boxes[:, nd:] - self.boxes[:, :nd], 0)
-        areas = np.prod(spans, axis=1, dtype=np.int64)
-        return np.bincount(self.sample_ids(), weights=areas, minlength=n).astype(np.int64)
-
     def cover_grid(self, shapes: np.ndarray, unit_sizes: np.ndarray) -> Units:
         """Deduplicated sorted grid cell ids (MCUs / chunks) overlapping each sample's boxes."""
         return cover_regions(shapes, unit_sizes, self)
@@ -280,7 +271,7 @@ def token_footprints(
 ) -> Regions:
     """Compute exact input pixel footprint boxes for kept ViT patches through ``roi_align``.
 
-    Matches ``levjepa_tokens`` / ``fast.views`` semantics:
+    Matches ``levjepa_tokens`` / ``transforms.kernels.views`` semantics:
     - ``crop_boxes``: ``(N, 4)`` float32 ``[y0, x0, y1, x1]`` in input pixel coordinates
     - ``patch_idx``: ``(N, S)`` int64 raster patch indices in ``[0, Gh * Gw)``
     - ``out_size``: ``size`` or ``(out_h, out_w)`` of the resampled view
@@ -312,7 +303,7 @@ def token_footprints(
     fy1 = fy0 + bh
     fx1 = fx0 + bw
 
-    # Same bilinear tap + border-rule margin as RandomResizedCrop.region() and fast.views._view_kernel.
+    # Same bilinear tap + border-rule margin as RandomResizedCrop.region() and transforms.kernels.views._view_kernel.
     h_lim = shapes[:, 0:1]
     w_lim = shapes[:, 1:2]
     lo_y = np.clip(np.floor(fy0 - 0.5).astype(np.int64) - 1, 0, h_lim)

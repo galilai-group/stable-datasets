@@ -9,8 +9,8 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
+from stable_datasets.core.schema import ClassLabel, Features, Image
 from stable_datasets.loading import PlanLoader
-from stable_datasets.schema import ClassLabel, Features, Image
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
 
 

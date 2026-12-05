@@ -42,8 +42,9 @@ log = logging.getLogger(__name__)
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 RESULTS_CSV = RESULTS_DIR / "transfer_results.csv"
 
-# Features land on scratch to stay off the 125 GB home quota.
-_DEFAULT_FEATURE_CACHE = Path.home() / "scratch" / ".stable-datasets" / "probe_features"
+# Set STABLE_DATASETS_ROOT to relocate the datasets and the pre-extracted features (for example onto scratch storage).
+_DEFAULT_DATA_DIR = os.environ.get("STABLE_DATASETS_ROOT", str(Path.home() / ".stable-datasets"))
+_DEFAULT_FEATURE_CACHE = Path(_DEFAULT_DATA_DIR) / "probe_features"
 
 # spt's CSVLogger can receive None as a metric key (e.g. from OnlineProbe on
 # certain datasets), which then crashes _rewrite_with_new_header. Patch it out
@@ -437,11 +438,11 @@ def _parse_args() -> argparse.Namespace:
     # main optimizer over the frozen backbone never sees a grad, so GradScaler
     # crashes. bf16 has no scaler.
     parser.add_argument("--precision", default="bf16-mixed")
-    parser.add_argument("--data-dir", default="/oscar/home/sboughan/scratch/.stable-datasets")
+    parser.add_argument("--data-dir", default=_DEFAULT_DATA_DIR)
     parser.add_argument(
         "--feature-cache-dir",
         default=None,
-        help="Directory for pre-extracted backbone features (default: ~/scratch/.stable-datasets/probe_features).",
+        help="Directory for pre-extracted backbone features (default: <data dir>/probe_features).",
     )
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--no-wandb", action="store_true")

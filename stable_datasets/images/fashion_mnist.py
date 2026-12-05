@@ -2,8 +2,8 @@ import gzip
 
 import numpy as np
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class FashionMNIST(BaseDatasetBuilder):
@@ -72,7 +72,7 @@ class FashionMNIST(BaseDatasetBuilder):
             labels_url = "http://fashion-mnist.s3-website.eu-central-1.amazonaws.com/t10k-labels-idx1-ubyte.gz"
 
         # Download labels file
-        from stable_datasets.utils import _default_dest_folder, bulk_download
+        from stable_datasets.core.utils import _default_dest_folder, bulk_download
 
         download_dir = getattr(self, "_raw_download_dir", None)
         if download_dir is None:

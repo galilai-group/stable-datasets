@@ -68,7 +68,7 @@ def test_oracle_mnist_reuses_processed_cache(tmp_path, monkeypatch):
         if path.is_file():
             path.unlink()
     monkeypatch.setattr("stable_datasets.images.oracle_mnist.bulk_download", no_download)
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", no_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
     reopened = OracleMNIST(split="test", **kwargs)
     assert len(reopened) == 3000
     assert set(reopened[0].keys()) == {"image", "label"}

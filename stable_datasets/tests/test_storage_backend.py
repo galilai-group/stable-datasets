@@ -18,10 +18,10 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from stable_datasets.backends import Columns
-from stable_datasets.backends.lance_rows import LanceBackend
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Value
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value
+from stable_datasets.storage.backends import Columns
+from stable_datasets.storage.backends.lance_rows import LanceBackend
 from stable_datasets.storage.rows import write_lance_cache
 
 
@@ -49,7 +49,7 @@ def make_ds(request, tmp_path) -> Callable[..., StableDataset]:
                 yield i, {"x": i, "label": i % 2}
 
         if kind == "table":
-            from stable_datasets.cache import encode_example
+            from stable_datasets.core.cache import encode_example
 
             rows = [encode_example(ex, features) for _, ex in gen()]
             return StableDataset.from_dict({k: [r[k] for r in rows] for k in features}, features, info)
@@ -214,7 +214,7 @@ class TestPickle:
 
 class TestProtocol:
     def test_backend_satisfies_protocol(self, make_ds):
-        from stable_datasets.backends.protocol import StorageBackend
+        from stable_datasets.storage.backends.protocol import StorageBackend
 
         ds = make_ds(n=5)
         assert isinstance(ds._backend, StorageBackend)
@@ -347,15 +347,9 @@ class _TinyLanceBuilder:
 
 
 def _make_lance_builder_class():
-    from stable_datasets.schema import (
-        ClassLabel,
-        DatasetInfo,
-        Features,
-        Value,
-        Version,
-    )
-    from stable_datasets.splits import Split, SplitGenerator
-    from stable_datasets.utils import BaseDatasetBuilder
+    from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value, Version
+    from stable_datasets.core.splits import Split, SplitGenerator
+    from stable_datasets.core.utils import BaseDatasetBuilder
 
     class _LanceBuilder(BaseDatasetBuilder):
         VERSION = Version("0.0.0")
@@ -378,7 +372,7 @@ class TestBuilderLanceCache:
     def test_lance_builder_writes_lance_cache(self, tmp_path):
         import json
 
-        from stable_datasets.backends.lance_rows import LanceBackend
+        from stable_datasets.storage.backends.lance_rows import LanceBackend
 
         Builder = _make_lance_builder_class()
         ds = Builder(processed_cache_dir=tmp_path, download_dir=tmp_path / "dl", split="train")
@@ -439,7 +433,7 @@ class TestLanceVersionPinning:
         return features
 
     def test_open_cache_pins_metadata_version_without_opening(self, tmp_path):
-        from stable_datasets.cache import open_cache
+        from stable_datasets.core.cache import open_cache
 
         features = self._write_two_versions(tmp_path)
         backend = open_cache(tmp_path / "lance", features).backend
@@ -464,7 +458,7 @@ class TestLanceVersionPinning:
         assert worker_copy.num_rows == worker_copy._dataset.count_rows() == 4
 
     def test_refresh_checks_out_latest_version(self, tmp_path):
-        from stable_datasets.cache import open_cache
+        from stable_datasets.core.cache import open_cache
 
         features = self._write_two_versions(tmp_path)
         backend = open_cache(tmp_path / "lance", features).backend

@@ -28,7 +28,7 @@ Usage
 
 .. code-block:: python
 
-    from stable_datasets.schema import VideoStorage
+    from stable_datasets.core.schema import VideoStorage
     from stable_datasets.video import Kinetics
 
     ds = Kinetics(split="train", data_dir="/data/kinetics400", storage=VideoStorage(fps=7.5, short_edge=384))

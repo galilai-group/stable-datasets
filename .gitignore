@@ -259,4 +259,4 @@ intraclass_variation/
 
 # C helpers built in place (pip install -e)
 stable_datasets/codecs/_*.so
-stable_datasets/sources/_*.so
+stable_datasets/storage/sources/_*.so

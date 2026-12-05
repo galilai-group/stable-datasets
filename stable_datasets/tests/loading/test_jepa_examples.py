@@ -15,7 +15,7 @@ import torch
 import torchvision.transforms.v2 as tv
 
 import stable_datasets.transforms as T
-from stable_datasets.schema import ClassLabel, Features, Image, Sequence, Value
+from stable_datasets.core.schema import ClassLabel, Features, Image, Sequence, Value
 from stable_datasets.tests.loading.test_cuda_modalities import _video_ds
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset

@@ -6,11 +6,11 @@ from dataclasses import dataclass
 import pyarrow as pa
 import pytest
 
-from stable_datasets.backends import TableBackend
-from stable_datasets.cache import _METADATA_FILE, CacheOpenResult, LanceCacheMeta, cache_fingerprint, open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Value, Version, Video
-from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.core.cache import _METADATA_FILE, CacheOpenResult, LanceCacheMeta, cache_fingerprint, open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value, Version, Video
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.storage import (
     RowStorage,
     Storage,
@@ -21,8 +21,8 @@ from stable_datasets.storage import (
     register_layout,
     storage_of,
 )
+from stable_datasets.storage.backends import TableBackend
 from stable_datasets.storage.base import _LAYOUTS
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 ROWS = Features({"x": Value("float32"), "y": ClassLabel(names=["a", "b"])})
@@ -126,7 +126,7 @@ def test_register_layout_rejects_a_second_class_for_one_name():
     [
         "import stable_datasets.storage.video",
         "import stable_datasets.storage",
-        "from stable_datasets.features import Video, VideoStorage",
+        "from stable_datasets.core.features import Video, VideoStorage",
         "from stable_datasets.storage import RowStorage, VideoFramesStorage",
     ],
 )

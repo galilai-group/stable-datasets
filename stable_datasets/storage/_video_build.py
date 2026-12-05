@@ -1,6 +1,6 @@
 """Build a frame store from videos: each video decoded, sampled to --fps, resized to --short-edge, and its frames
-encoded as JPEGs with a restart marker after every MCU as they are written (codec.encode), so the store is in the
-layout partial decoding reads without a conversion pass. One episode per video.
+encoded as JPEGs with a restart marker after every MCU as they are written (``codecs.jpeg_restart.encode``), so the
+store is in the layout partial decoding reads without a conversion pass. One episode per video.
 
     python -m stable_datasets.storage._video_build /data/k400/train --out /data/k400.lance --short-edge 384 --fps 15
     python -m stable_datasets.storage._video_build videos.txt --out /data/v.lance --label-from-parent
@@ -20,13 +20,10 @@ whole videos (--commit-gb); at most a few videos per worker are in flight, so me
 dataset. An interrupted build resumes where it stopped: run the same command again (the build's settings are kept
 in the store and must match).
 
-Decoding: decord where it is installed, resizing inside the decoder (ffmpeg's swscale); else torchcodec on the
-CPU, resizing inside the decoder where its version can, else with Pillow (bilinear). Frames are sampled every
-round(native fps / fps) frames. Workers: --cpu of the CPUs the container may use (resources.job_cpus, two
-always left free), at lower priority (--nice).
-
-Speed (H100 pod, 15 CPUs, Kinetics at 15 fps / 384 px short edge, q90): 2,798 frames/s with decord resizing in
-the decoder; 1,633 resizing with Pillow (benchmarks/bench_build.py).
+Decoding: decord where it is installed, resizing inside the decoder (ffmpeg's swscale), which is much faster than
+resizing decoded frames; else torchcodec on the CPU, resizing inside the decoder where its version can, else with
+Pillow (bilinear). Frames are sampled every round(native fps / fps) frames. Workers: --cpu of the CPUs the container
+may use (resources.job_cpus, two always left free), at lower priority (--nice).
 """
 
 import argparse
@@ -42,7 +39,7 @@ from pathlib import Path
 import numpy as np
 
 from ..codecs import jpeg_restart as codec
-from ._frame_store import MAX_ROWS_PER_FILE, format_metadata
+from ._frame_store import MAX_ROWS_PER_FILE, committed, format_metadata
 from .resources import job_cpus, limit_malloc_arenas, lower_priority
 
 
@@ -173,12 +170,6 @@ def _init_worker(nice):
     os.environ["OMP_NUM_THREADS"] = "1"  # torch (torchcodec) in a worker: one thread each
     limit_malloc_arenas()
     lower_priority(nice)
-
-
-def committed(path):
-    """Whether the lance store at `path` has a committed version (write_dataset makes the directory first)."""
-    v = os.path.join(path, "_versions")
-    return os.path.isdir(v) and any(f.endswith(".manifest") for f in os.listdir(v))
 
 
 def schema_for(settings, columns):

@@ -26,6 +26,7 @@ Extend the registry with :func:`register_translator`::
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -383,7 +384,14 @@ def _tv_random_solarize(fn: Any) -> Any:
     t, p = getattr(fn, "threshold", None), getattr(fn, "p", None)
     if not isinstance(t, (int, float)) or not isinstance(p, (int, float)):
         return decline(f"unsupported threshold={t!r} / p={p!r}")
-    return Solarize(threshold=float(t), p=float(p))
+    if t == 1:
+        return decline(
+            "threshold=1 is the whole float range but a single grey level on uint8 images, and the native op cannot "
+            "tell which one the pipeline feeds it"
+        )
+    # Native Solarize reads a threshold <= 1 as a fraction of full scale and a larger one as a raw 8-bit level, as
+    # torchvision does for float and uint8 images; a raw level compares ``x >= t``, so round fractions up to a level.
+    return Solarize(threshold=float(math.ceil(t)) if t > 1 else float(t), p=float(p))
 
 
 def _tv_normalize(fn: Any) -> Any:

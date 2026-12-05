@@ -32,7 +32,7 @@ from benchmarks.models import (
     ssl_augmentation,
     val_transform,
 )
-from stable_datasets.schema import ClassLabel, Features, Image, Sequence
+from stable_datasets.core.schema import ClassLabel, Features, Image, Sequence
 
 
 # A minimal ds_config for testing (no real data needed)

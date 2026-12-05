@@ -95,8 +95,8 @@ def test_iter_examples_on_fake_archive(tmp_path, monkeypatch):
         },
     )
 
-    # The default split logic downloads through stable_datasets.utils.bulk_download
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", lambda specs, *a, **k: [tar_path for _ in specs])
+    # The default split logic downloads through stable_datasets.core.utils.bulk_download
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", lambda specs, *a, **k: [tar_path for _ in specs])
 
     # A separate cache folder, so the real ImageNet-A cache (same cache name) is never reused here
     ds = ImageNetA(split="test", download_dir=tmp_path / "downloads", processed_cache_dir=tmp_path / "processed")

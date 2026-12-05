@@ -80,7 +80,7 @@ def device_param(name: str | None, arr: Any, *, device: Any, dtype=None):
     fresh ``torch.as_tensor`` upload.
 
     A staged batch ships every trailing op's numeric parameters in one buffer and one host-to-device copy
-    (:func:`stable_datasets.fast.trailing.stage_trailing`), so ops that look their parameters up here never upload them one
+    (:func:`stable_datasets.transforms.kernels.trailing.stage_trailing`), so ops that look their parameters up here never upload them one
     small array at a time. The staged value must be exactly what the op would upload: same name, same host array
     (:meth:`Op.device_arrays`).
     """
@@ -89,8 +89,20 @@ def device_param(name: str | None, arr: Any, *, device: Any, dtype=None):
     staged = _STAGED.get()
     t = None if staged is None or name is None else staged.get(name)
     if t is None or t.device != torch.device(device) or tuple(t.shape) != np.shape(arr):
-        return torch.as_tensor(arr, device=device, dtype=dtype)
+        return upload_param(arr, device, dtype)
     return t if dtype is None or t.dtype == dtype else t.to(dtype)
+
+
+def upload_param(arr: Any, device: Any, dtype=None):
+    """``arr`` as a tensor on ``device``. For CUDA the copy goes through pinned memory and is non-blocking: a plain
+    ``torch.as_tensor(arr, device="cuda")`` is a blocking copy from pageable memory, which synchronises the stream."""
+    import torch
+
+    dev = torch.device(device)
+    t = torch.as_tensor(arr, dtype=dtype)
+    if dev.type != "cuda" or t.device == dev:
+        return t.to(dev)
+    return (t if t.is_pinned() else t.pin_memory()).to(dev, non_blocking=True)
 
 
 def _broadcast_batch_param(arr: np.ndarray, ndim: int, *, device, dtype=None, name: str | None = None):

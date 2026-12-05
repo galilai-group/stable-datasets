@@ -1,11 +1,13 @@
+"""CLEVRER: synthetic videos of colliding objects, with their questions and event annotations."""
+
 import json
 import os
 import zipfile
 from pathlib import Path
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version, Video
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version, Video
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 
 class CLEVRER(BaseDatasetBuilder):

@@ -12,8 +12,8 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
+from stable_datasets.core.schema import Audio, Features, Sequence, Series, Tokens, Value, Video
 from stable_datasets.loading._batches import DatasetPlanBatches, make_control
-from stable_datasets.schema import Audio, Features, Sequence, Series, Tokens, Value, Video
 from stable_datasets.storage import VideoFramesStorage
 from stable_datasets.tests.loading.test_cuda_stages import _same, fake_cuda, needs_cuda  # noqa: F401
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
@@ -106,7 +106,7 @@ def test_trailing_compiled_callable_on_1d_series_runs_on_the_cuda_stream(tmp_pat
     assert fake_compile.calls > 0
 
     report = loader.explain()
-    assert report.main_stages[-1].startswith("site-2 view FAST[ts1d.window_norm_aug")
+    assert report.main_stages[-1].startswith("view stage FAST[ts1d.window_norm_aug")
     assert "trailing" in report.main_stages[-1]
 
 
@@ -184,7 +184,7 @@ def test_audio_column_runs_site2_on_the_cuda_stream_and_matches_reference(tmp_pa
     staged = _first_staged(loader)
     assert staged.kind == "view" and staged.src["audio"].shape == (4, 2048)
     assert ("audio_sample_rate" in staged.src) == (tf_factory is _gain_tf)
-    assert loader.explain().main_stages[-1].startswith("site-2 view FAST[audio.")
+    assert loader.explain().main_stages[-1].startswith("view stage FAST[audio.")
 
     ref = list(ds.loader(4, transforms=tf_factory(), reference=True, seed=3))
     got = list(loader)

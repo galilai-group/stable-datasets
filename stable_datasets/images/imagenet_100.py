@@ -1,4 +1,4 @@
-from stable_datasets.schema import DatasetSource, DownloadInfo, Version
+from stable_datasets.core.schema import DatasetSource, DownloadInfo, Version
 
 from ._imagenet_wnids import IN1K_CLASSES
 from .imagenet_1k import ImageNet1K

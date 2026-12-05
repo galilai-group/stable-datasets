@@ -137,7 +137,8 @@ training and validation, producing optimistic results. Group by the provided
 by ``source_image_id`` is weaker because a patient can contribute multiple images.
 
 For example, hold out 20% of the patient identifiers using
-`GroupShuffleSplit <https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html>`_:
+`GroupShuffleSplit <https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html>`_
+(``pip install scikit-learn``):
 
 .. code-block:: python
 

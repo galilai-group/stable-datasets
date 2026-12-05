@@ -1,4 +1,4 @@
-"""Materialize example: a small, fast copy of a dataset for one task, made once and reused."""
+"""Materialize example: a small, fast copy of a dataset for one task, made once and reused. Downloads CIFAR-10 once."""
 
 import time
 from pathlib import Path
@@ -27,7 +27,7 @@ def main() -> None:
     same = CIFAR10(split="train", storage=ResizedImageStorage(max_side=24))
     assert same._cache_dir == small._cache_dir
 
-    # 4) a materialized store loads through the planner with the FAST decode and fused views
+    # 4) a materialized store loads through the planner with the fused decode and views
     loader = small.loader(128, transforms=Compose(RandomResizedCrop(16), Flip(), Normalize()), shuffle=True, workers=2)
     batch = next(iter(loader))
     print("batch:", tuple(batch["image"].shape), batch["label"][:8].tolist())

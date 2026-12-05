@@ -143,7 +143,7 @@ class ImagePrep(Prep):
         try:
             out, off, status = jpeg_restart.to_restart(buf, np.array([0, len(buf)], np.int64), self.restart_interval)
         except OSError:  # nothing here can re-code this frame losslessly: the caller encodes it with Pillow
-            from ..fallbacks import warn_once
+            from ..core.fallbacks import warn_once
 
             warn_once(
                 "imageprep:lossy-recode",
@@ -162,7 +162,7 @@ class ImagePrep(Prep):
         return out[: off[1]].tobytes()
 
     def output_feature(self, feature):
-        from ..features.image import Image
+        from ..core.features.image import Image
 
         return Image(encode_format="JPEG")
 

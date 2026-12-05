@@ -1,4 +1,4 @@
-"""Fast offline validation of every active dataset builder's v2 schema and contract."""
+"""Fast offline validation of every active dataset builder's schema and contract."""
 
 import importlib
 import inspect
@@ -7,8 +7,8 @@ import pathlib
 import pytest
 
 from stable_datasets import images, timeseries, video
-from stable_datasets.schema import DatasetInfo, Features, FeatureType, Sequence, Value, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, Features, FeatureType, Sequence, Value, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _PACKAGES = (images, timeseries, video)

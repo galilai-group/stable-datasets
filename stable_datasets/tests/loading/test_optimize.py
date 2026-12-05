@@ -6,7 +6,7 @@
                             ``contrast_pivot="view"``
 ``optimize="off"``          ``reference=True``: full-record decode, reference decode and views; ``dct_scale`` -> ``"1/1"``
 ``disable={"dct_downscale"}``    ``dct_scale="1/1"``
-``disable={"sparse_c2_pivot"}``  every ``ColorJitter`` -> ``contrast_pivot="image"``
+``disable={"sparse_contrast_pivot"}``  every ``ColorJitter`` -> ``contrast_pivot="image"``
 ``disable={"sparse_decode"}``    the planner plans whole base images (``Planner(full_decode=True)``)
 ``disable={"fused_views"}``      the chain runs through the reference ``Op.apply`` (decode stays fast)
 ==========================  =========================================================================================
@@ -56,7 +56,7 @@ def test_unknown_rules_are_rejected_and_a_single_rule_may_be_a_string():
         resolve_optimization(disable={"dct_downscale", "bogus"})
     assert resolve_optimization(disable="fused_views").disable == {"fused_views"}
     assert set(MODES) == {"exact", "approx", "off"}
-    assert set(RULES) == {"dct_downscale", "sparse_c2_pivot", "sparse_decode", "fused_views"}
+    assert set(RULES) == {"dct_downscale", "sparse_contrast_pivot", "sparse_decode", "fused_views"}
 
 
 @pytest.mark.parametrize(
@@ -84,9 +84,9 @@ def test_dct_scale_mapping(mode, disable, codec_scale, want):
         ("exact", (), "view", True, "view"),
         ("approx", (), "image", True, "view"),
         ("approx", (), "image", False, "image"),
-        ("approx", ("sparse_c2_pivot",), "image", True, "image"),
-        ("approx", ("sparse_c2_pivot",), "view", True, "image"),
-        ("exact", ("sparse_c2_pivot",), "view", True, "image"),
+        ("approx", ("sparse_contrast_pivot",), "image", True, "image"),
+        ("approx", ("sparse_contrast_pivot",), "view", True, "image"),
+        ("exact", ("sparse_contrast_pivot",), "view", True, "image"),
         ("off", (), "view", True, "view"),
     ],
 )
@@ -137,8 +137,8 @@ def test_exact_and_off_leave_the_chain_untouched_and_disable_rewrites_view_to_im
     assert resolve_optimization("exact").apply_to_chain(chain) is chain
     assert resolve_optimization("off").apply_to_chain(chain) is chain
     assert resolve_optimization("approx").apply_to_chain(chain) is chain
-    assert _pivots(resolve_optimization("approx", {"sparse_c2_pivot"}).apply_to_chain(chain)) == ["image"]
-    assert _pivots(resolve_optimization("exact", {"sparse_c2_pivot"}).apply_to_chain(chain)) == ["image"]
+    assert _pivots(resolve_optimization("approx", {"sparse_contrast_pivot"}).apply_to_chain(chain)) == ["image"]
+    assert _pivots(resolve_optimization("exact", {"sparse_contrast_pivot"}).apply_to_chain(chain)) == ["image"]
 
 
 def _planner(tmp_path, scale="1/1"):
@@ -271,7 +271,7 @@ def test_dataset_loader_approx_and_disable_set_the_contrast_pivot(tmp_path):
     )
     assert _pivots(ds.loader(4, transforms=tf)._dataset_spec.transform) == ["image"]
     assert _pivots(ds.loader(4, transforms=tf, optimize="approx")._dataset_spec.transform) == ["view"]
-    both = ds.loader(4, transforms=tf, optimize="approx", disable={"sparse_c2_pivot"})
+    both = ds.loader(4, transforms=tf, optimize="approx", disable={"sparse_contrast_pivot"})
     assert _pivots(both._dataset_spec.transform) == ["image"]
     with pytest.raises(ValueError, match="optimize must be one of"):
         ds.loader(4, transforms=tf, optimize="fastest")

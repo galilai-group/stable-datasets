@@ -2,7 +2,7 @@
 
 `stable-datasets` is a research-oriented dataset library for images, time series/audio, and video. It is built around a simple idea: dataset onboarding should be easy, storage should be explicit, and the object you load should already be usable in PyTorch-style training code.
 
-The library ships dataset builders under `stable_datasets/images/`, `stable_datasets/timeseries/`, and `stable_datasets/video/`. On first load, a builder downloads raw assets, writes a processed cache, and returns a map-style `StableDataset` or `StableDatasetDict`. After that, repeated loads hit the processed cache directly.
+The library ships dataset builders under `stable_datasets/images/`, `stable_datasets/timeseries/`, and `stable_datasets/video/`. Creating a dataset is instant and lazy: nothing is downloaded or built until the first access (`ds[0]`, `len(ds)`, `ds.loader(...)`, or `ds.download()`), which downloads the raw assets and writes the processed cache once. After that, repeated loads hit the processed cache directly. `loader.materialize("separate")` / `loader.materialize("in_place")` write the layout a loader's pipeline wants (see `docs/source/introduction/auto_materialize.rst`).
 
 ## What This Library Is For
 
@@ -148,13 +148,16 @@ The library has four main layers:
    Each dataset defines provenance, schema, and example generation. Builders are responsible for sourcing raw data and yielding Python examples.
 
 2. Cache writers
-   The cache layer turns builder output into a processed on-disk representation. Most datasets use the generic row-per-example writers in `stable_datasets/cache.py`.
+   The cache layer turns builder output into a processed on-disk representation. Most datasets use the generic row-per-example writers in `stable_datasets/core/cache.py`.
 
 3. Storage backends
-   Backends reopen processed caches and provide row access. The main layouts today are:
-   - `arrow-shards`
-   - `lance-rows`
+   Storage layouts write a processed cache and reopen it for row access. The built-in layouts are:
+   - `lance-rows` (the default)
+   - `resized-images`
+   - `tiles`
    - `lance-video-frames`
+   - `video-store`
+   - `volume-chunks`
 
 4. `StableDataset`
    The dataset object presents a uniform map-style API, handles formatting, and optionally applies read-time video decoding.
@@ -167,22 +170,26 @@ Builder -> cache writer -> backend -> formatter -> StableDataset
 
 ### Repository shape
 
-- `stable_datasets/schema.py`
-  Public schema surface plus dataset metadata/config types.
-- `stable_datasets/features/`
-  Feature implementations such as `Image`, `Video`, `Array3D`, `ClassLabel`, and `Value`.
-- `stable_datasets/backends/`
-  Physical storage layouts and read-side logic.
-- `stable_datasets/cache.py`
-  Cache writers, metadata, and cache opening.
-- `stable_datasets/dataset.py`
-  `StableDataset`, `StableDatasetDict`, and read-time video decode integration.
+`stable_datasets/` has five layers (below), plus the dataset builders in `images/`, `timeseries/` and `video/`. The layers depend on one another in both directions: `core` builds and opens stores with `storage` and `codecs`, those in turn use `core`'s schema and feature types, and `loading` sits on top of all of them. Where a lower layer needs a higher one (for example `core` reaching `loading` or `transforms`), it imports it on first use, so `import stable_datasets` stays light and does not need torch. `import stable_datasets` re-exports the public names.
+
+- `core/`
+  `StableDataset` / `StableDatasetDict` (`dataset.py`), the schema and dataset metadata types (`schema.py`), the feature implementations (`features/`: `Image`, `Video`, `Array3D`, `ClassLabel`, `Value`, ...), builders (`utils.py`), cache writers and opening (`cache.py`), `materialize.py` / `reencode.py`, the lazy loader plumbing (`auto.py`, `lazy.py`, `recipe.py`), and `_native.py`, which loads the C helpers.
+- `storage/`
+  Storage layouts (`rows`, `resized`, `tiles`, `video`, `volume`, ...), the read-side `backends/`, and byte `sources/` (local, object stores, the node-wide `CachedSource`). The `pread_many` C helper lives in `sources/csrc/`.
+- `codecs/`
+  What a record's bytes mean: JPEG with restart markers, H.264, chunked arrays, the `*Prep` classes used when materializing, and the reference and GPU decoders (`gpu_jpeg`, `gpu_h264`, `video_decode`). The `jpeg_restart` and `volume_gather` C helpers live in `csrc/`.
+- `transforms/`
+  Composable dict-in/dict-out transforms (`ops/`) and, in `kernels/`, the fused CPU/GPU/JAX view kernels and the registry that picks them.
+- `loading/`
+  Samplers, plans, the `PlanLoader` engine, mixing, shard streams, `iterable.py`, `samplers.py` and auto-tuning (`tuning/`).
+- `images/`, `timeseries/`, `video/`
+  The dataset builders, one module per dataset.
 
 ### Features and schema
 
-The distinction between `schema.py` and `features/` is deliberate:
+The distinction between `schema.py` and `core/features/` is deliberate:
 
-- `features/` owns modality behavior
+- `core/features/` owns modality behavior
   This is where encode/decode/format logic for concrete feature types lives.
 - `schema.py` owns dataset description
   This is where dataset metadata types, `Features`, versioning, and the stable import surface live.

@@ -1,7 +1,7 @@
 """The restart re-coder's fast path in numba: what csrc/jpeg_restart.c's fast_restart_many does, for when that C
 cannot be built (no compiler, or no libjpeg headers). Same output bytes and statuses, bit for bit (tests compare the
 two); frames it does not handle (status 2: progressive, non-standard Huffman tables, Adobe/RGB, multi-scan,
-corrupt) need libjpeg, which codec.to_restart then reaches through jpegtran.
+corrupt) need libjpeg, which codecs.jpeg_restart.to_restart then reaches through jpegtran.
 
     out, out_off, status = fast_restart_many(buf, off)    # interval 1 only
 

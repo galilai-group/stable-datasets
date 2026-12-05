@@ -139,7 +139,7 @@ def test_optimize_exact_is_lossless_and_approx_is_a_bounded_dct_downscale(jpeg_s
     exact_loader, exact = run(optimize="exact")
     approx_loader, approx = run(optimize="approx")
     assert "dct_scale=1/1" in str(exact_loader.explain()) and "cpu_canvas_dct_auto" in str(approx_loader.explain())
-    assert "decode reference" in str(ref_loader.explain())
+    assert "decode stage reference" in str(ref_loader.explain())
 
     S.assert_batches_close(exact, ref, atol=1e-4, what="exact vs reference")
     assert S.batch_ids(approx, "record") == S.batch_ids(exact, "record"), "approximation never changes sampling"

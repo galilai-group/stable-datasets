@@ -6,7 +6,7 @@
     from stable_datasets.storage import TileStorage
 
     storage = TileStorage(tile=512, levels=(1, 2), min_tissue=0.05)
-    ds = Camelyon16(split="train", storage=storage)                   # or any builder that yields slides
+    ds = CAMELYON16(split="train", storage=storage)                   # or any builder that yields slides
     loader = ds.loader(64, transforms=Compose(RandomCrop(224), Flip(), Normalize()), mpp=0.5,
                        sampler=Tissue(min_fraction=0.5), workers=4)    # tiles of 0.5 microns per pixel
 
@@ -20,7 +20,7 @@ re-coded bit for bit; elsewhere the pixels are encoded once at ``quality``.
 
 ``loader`` reads the tiles through the planner (``Planner`` + ``RestartJpeg``, indexed by a per-node
 :class:`~stable_datasets.storage.record_index.RecordIndex`): a crop reads and decodes only the MCUs it covers, and
-the ``FAST`` decode and view paths apply. A pipeline with ``source=["image", "mask"]`` takes the paired path
+the fused decode and view fast paths apply. A pipeline with ``source=["image", "mask"]`` takes the paired path
 instead: whole tiles of both columns through ``PlanLoader.from_dataset`` and the fused ``img2d.paired_spatial`` view
 (bilinear image, nearest mask).
 """
@@ -31,10 +31,10 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
-from ..features.base import Value
-from ..features.image import Image
-from ..features.mask import Mask
-from ..schema import Features
+from ..core.features.base import Value
+from ..core.features.image import Image
+from ..core.features.mask import Mask
+from ..core.schema import Features
 from ._slides import open_slide, tissue_fraction, tissue_threshold
 from .base import register_layout
 from .rows import RowStorage, write_lance_cache
@@ -148,7 +148,7 @@ class TileStorage(RowStorage):
         keep = [name for name in features if name not in (*RESERVED, "image", "mask")]
         for key, example in generator:
             slide = open_slide(example["image"], self.reader)
-            mask = None if example.get("mask") is None else open_slide(example["mask"], self.reader)
+            mask = None if example.get("mask") is None else open_slide(example["mask"], self.reader, mask=True)
             try:
                 yield from self._slide_tiles(str(key), slide, mask, example, "mask" in features, keep)
             finally:
@@ -158,7 +158,7 @@ class TileStorage(RowStorage):
 
     def _slide_tiles(self, key, slide, mask, example, with_mask, keep):
         from ..codecs.image import ImagePrep
-        from ..materialize import ordered_map
+        from ..core.materialize import ordered_map
 
         levels = range(len(slide.levels)) if self.levels is None else self.levels
         missing = [lv for lv in levels if lv >= len(slide.levels)]
@@ -220,7 +220,7 @@ class TileStorage(RowStorage):
         full_tiles: bool = True,
         label: str | None = "label",
         sampler=None,
-        shuffle: bool = False,
+        shuffle: bool | str = False,
         seed: int = 0,
         epoch: int = 0,
         rank: int | None = None,

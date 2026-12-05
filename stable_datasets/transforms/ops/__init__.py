@@ -3,7 +3,7 @@
 from .base import Op, _broadcast_batch_param, _is_torch_tensor, device_param, staged_params
 from .callables import _UnmarkedCallable
 from .fitted import FittedOp, PercentileScaler, ZScoreScaler, _reshape_channel_stat
-from .patch import PatchMask
+from .patch import PatchMask, PatchMask1D, PatchMask2D, PatchMask3D
 from .photometric import (
     ColorJitter,
     GaussianBlur,
@@ -25,6 +25,9 @@ __all__ = [
     "Normalize",
     "Op",
     "PatchMask",
+    "PatchMask1D",
+    "PatchMask2D",
+    "PatchMask3D",
     "PercentileScaler",
     "RandomCrop",
     "RandomResizedCrop",

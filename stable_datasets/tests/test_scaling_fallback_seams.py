@@ -15,9 +15,9 @@ import numpy as np
 import pytest
 
 from stable_datasets import PerformanceWarning
-from stable_datasets.fallbacks import active_fallbacks
+from stable_datasets.core.fallbacks import active_fallbacks
 from stable_datasets.loading import scaling
-from stable_datasets.sources import LocalSource, preads
+from stable_datasets.storage.sources import LocalSource, preads
 from stable_datasets.tests.scenarios import _support as S
 
 
@@ -138,7 +138,7 @@ def test_explain_shows_shared_memory_and_active_fallbacks_together(tmp_path, no_
     assert clean.shm is not None and "shared memory:" in str(clean)
     assert clean.fallbacks == () and "fallbacks" not in str(clean)
 
-    from stable_datasets.fallbacks import warn_once
+    from stable_datasets.core.fallbacks import warn_once
 
     with pytest.warns(PerformanceWarning):
         warn_once("fast:demo.gpu_view", "FAST path 'demo.gpu_view' is unavailable", fix="pip install triton")

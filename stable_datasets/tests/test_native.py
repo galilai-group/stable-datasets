@@ -6,7 +6,8 @@ import warnings
 
 import pytest
 
-from stable_datasets import PerformanceWarning, _native
+from stable_datasets import PerformanceWarning
+from stable_datasets.core import _native
 
 
 pytestmark = pytest.mark.skipif(shutil.which("cc") is None, reason="needs a C compiler")

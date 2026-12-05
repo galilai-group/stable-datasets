@@ -187,7 +187,7 @@ convert.main([{store!r}, "--gpu", "none", "--batch", "32", "--memory", "2GB", "-
 @pytest.mark.parametrize("when", ["create", "after", "before", "rmtree", "progress"])
 def test_crash_and_resume(tmp_path, converted, when):
     """Killed at a risky step of an in-place conversion, then run again: the same store as a clean conversion, and
-    nothing left over (the cases tla/ConvertResume.tla checks)."""
+    nothing left over."""
     ref, _ = converted
     path = str(tmp_path / "frames.lance")
     make_store(path)

@@ -193,13 +193,13 @@ def test_draws_are_reproducible_and_signatures_name_settings():
 
 @pytest.mark.gpu
 def test_the_fused_view_kernel_takes_the_same_parameters():
-    """fast.views fuses RandomResizedCrop, Flip, ColorJitter and Normalize: same parameters, same output."""
+    """transforms.kernels.views fuses RandomResizedCrop, Flip, ColorJitter and Normalize: same parameters, same output."""
     if not torch.cuda.is_available():
         pytest.skip("needs a GPU")
     pytest.importorskip("triton")
     import math
 
-    from stable_datasets.fast.views import Views, view_frames
+    from stable_datasets.transforms.kernels.views import Views, view_frames
 
     B, T, H, W = 3, 4, 128, 160
     g = torch.Generator(device="cuda").manual_seed(0)
@@ -221,7 +221,7 @@ def test_the_view_kernels_reject_non_contiguous_parameters():
     """The kernels index box / flip / jitter by row * width: a column-indexed (strided) box would silently read the
     wrong rows for B > 1, so Views must hand them over contiguous."""
     pytest.importorskip("triton")
-    from stable_datasets.fast.views import Views, view_frames
+    from stable_datasets.transforms.kernels.views import Views, view_frames
 
     clip = torch.zeros(2, 1, 32, 32, 3, dtype=torch.uint8)
     boxes = np.array([[0, 0, 32, 32], [0, 0, 32, 32]], dtype=np.float32)[:, [1, 0, 3, 2]]

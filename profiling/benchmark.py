@@ -36,7 +36,7 @@ if __package__ in (None, ""):
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run one ImageNet-1K backend benchmark configuration.")
     parser.add_argument("--dataset", default="ImageNet-1K", choices=("ImageNet-1K",))
-    parser.add_argument("--backend", required=True, choices=("hf", "pyarrow", "lance"))
+    parser.add_argument("--backend", required=True, choices=("hf", "lance"))
     parser.add_argument("--regime", required=True, choices=("training", "sparse"))
     parser.add_argument("--decode", required=True, choices=("on", "off"))
     parser.add_argument("--experiment-name", default="manual")
@@ -299,8 +299,6 @@ def load_stable_dataset(args: argparse.Namespace):
         dataset_kwargs["download_dir"] = args.download_dir
     if args.processed_cache_dir is not None:
         dataset_kwargs["processed_cache_dir"] = args.processed_cache_dir
-
-    dataset_kwargs["storage_format"] = "lance" if args.backend == "lance" else "arrow"
 
     dataset = sds.images.ImageNet1K(**dataset_kwargs)
     if args.decode == "off":

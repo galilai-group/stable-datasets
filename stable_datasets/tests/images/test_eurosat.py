@@ -4,9 +4,9 @@ import zipfile
 import numpy as np
 from PIL import Image
 
+from stable_datasets.core.schema import ClassLabel
+from stable_datasets.core.schema import Image as ImageFeature
 from stable_datasets.images import EuroSAT
-from stable_datasets.schema import ClassLabel
-from stable_datasets.schema import Image as ImageFeature
 
 
 def _builder():

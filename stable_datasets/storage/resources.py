@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import threading
 
-from .._native import usable_cpus
+from ..core._native import usable_cpus
 
 
 GB = 1e9
@@ -177,10 +177,14 @@ def memory_available():
     return avail
 
 
-def shm_free(path="/dev/shm"):
-    """Free bytes in /dev/shm, where torch's shared tensors and the frame index live on Linux (containers often
-    mount only 64 MB there); None where it is not a separate filesystem (macOS)."""
-    return shutil.disk_usage(path).free if os.path.isdir(path) else None
+def shm_free(path: str = "/dev/shm") -> int | None:
+    """Free bytes in /dev/shm (``statvfs``), where torch's shared tensors and the frame index live on Linux (containers
+    often mount only 64 MB there); ``None`` where it is not a shared-memory mount (macOS, Windows)."""
+    try:
+        st = os.statvfs(path)
+    except (AttributeError, OSError):
+        return None
+    return st.f_bavail * st.f_frsize
 
 
 def gpu_free(device=0):

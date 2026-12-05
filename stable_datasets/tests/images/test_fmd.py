@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from stable_datasets import Mask, StableDataset, StableDatasetDict, utils
+from stable_datasets import Mask, StableDataset, StableDatasetDict
+from stable_datasets.core import utils
 from stable_datasets.images import FMD, fmd
 from stable_datasets.images.fmd import FMD_CLASS_NAMES
 

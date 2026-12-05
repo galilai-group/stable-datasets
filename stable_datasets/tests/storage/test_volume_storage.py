@@ -20,15 +20,16 @@ pytest.importorskip("zstandard")
 pytest.importorskip("lz4")
 
 import stable_datasets.codecs.volume as volume_codec
+import stable_datasets.codecs.volume_gather as volume_gather
 import stable_datasets.loading.engine as engine
 import stable_datasets.transforms as T
 from stable_datasets import PerformanceWarning
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import VolumeChunks, VolumeData, load_volume
 from stable_datasets.codecs.volume import decode_region, encode_volume, foreground_points
-from stable_datasets.dataset import StableDataset
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import DatasetInfo, Features, Value, Volume
 from stable_datasets.loading import Foreground
-from stable_datasets.schema import DatasetInfo, Features, Value, Volume
 from stable_datasets.storage import RowStorage, VolumeStorage, layout_class, storage_of
 
 
@@ -70,6 +71,40 @@ def build(tmp_path, storage=None, *, n=8, features=FEATURES, rows=None, name="st
 @pytest.fixture(scope="module")
 def ds(tmp_path_factory):
     return build(tmp_path_factory.mktemp("volumes"))
+
+
+@pytest.fixture(params=["native", "python"])
+def decoder(request, monkeypatch):
+    """The fused C decode + crop (default), and the Python decoders it falls back to without a C compiler."""
+    if request.param == "python":
+        monkeypatch.setattr(volume_gather, "native", lambda: None)
+    return request.param
+
+
+def spy_chunk_decodes(monkeypatch, decoder: str) -> list[int]:
+    """Collects the compressed size of every chunk decompressed from here on, whichever decoder runs. The fused one
+    reports how many chunks it read, which must be every chunk the plan fetched."""
+    sizes: list[int] = []
+    if decoder == "python":
+        real = volume_codec._decompressor
+
+        def counting(name):
+            inner = real(name)
+            return lambda data: (sizes.append(len(data)), inner(data))[1]
+
+        monkeypatch.setattr(volume_codec, "_decompressor", counting)
+        return sizes
+    real_gather = volume_gather.gather
+
+    def spy(lib, out, blob, off, length, *args, **kw):
+        count = real_gather(lib, out, blob, off, length, *args, **kw)
+        present = np.asarray(length)[np.asarray(off) >= 0]
+        assert count == len(present), "the kernel read exactly the chunks the plan fetched"
+        sizes.extend(int(x) for x in present)
+        return count
+
+    monkeypatch.setattr(volume_gather, "gather", spy)
+    return sizes
 
 
 def origin_of(patch: np.ndarray, record: int) -> tuple[int, ...]:
@@ -119,6 +154,17 @@ def test_storage_settings_are_validated():
 def test_dtype_applies_to_image_volumes_only(tmp_path):
     ds = build(tmp_path, VolumeStorage(chunk=8, dtype="float16"), n=2)
     assert ds[1]["image"].dtype == np.float16 and ds[1]["mask"].dtype == np.uint8
+
+
+def test_dtype_override_leaves_scalar_columns_alone(tmp_path):
+    features = Features({**FEATURES, "label": Value("int64")})
+    storage = VolumeStorage(chunk=8, dtype="float16")
+    applied = storage.apply(features)
+    assert applied["label"] == features["label"] and applied["mask"].dtype == "uint8"
+    assert applied["image"].dtype == "float16"
+    rows = [{"image": volume(i), "mask": mask_of(i), "label": i} for i in range(2)]
+    ds = build(tmp_path, storage, features=features, rows=rows)
+    assert ds[1]["image"].dtype == np.float16 and ds[1]["mask"].dtype == np.uint8 and ds[1]["label"] == 1
 
 
 def test_a_volume_and_its_mask_must_have_the_same_shape(tmp_path):
@@ -268,8 +314,8 @@ def test_nvcomp_missing_falls_back_to_the_cpu_with_one_warning(monkeypatch):
 # -- selective reads --------------------------------------------------------------------------------------------------
 
 
-def test_a_crop_reads_and_decompresses_only_the_chunks_it_touches(ds, monkeypatch):
-    reads, decompressed = [], []
+def test_a_crop_reads_and_decompresses_only_the_chunks_it_touches(ds, monkeypatch, decoder):
+    reads = []
     real = VolumeChunks.unit_ranges
 
     def spy(meta, ragged, ragged_off, record, units):
@@ -278,13 +324,7 @@ def test_a_crop_reads_and_decompresses_only_the_chunks_it_touches(ds, monkeypatc
         return start, length
 
     monkeypatch.setattr(VolumeChunks, "unit_ranges", staticmethod(spy))
-    real_decompressor = volume_codec._decompressor
-
-    def counting(name):
-        inner = real_decompressor(name)
-        return lambda data: (decompressed.append(len(data)), inner(data))[1]
-
-    monkeypatch.setattr(volume_codec, "_decompressor", counting)
+    decompressed = spy_chunk_decodes(monkeypatch, decoder)
 
     crop = (8, 8, 8)
     batch = next(iter(loader(ds, T.Compose(T.RandomCrop(crop, source=["image", "mask"])), batch_size=4, seed=3)))
@@ -325,9 +365,41 @@ def test_center_crop_is_the_middle_of_the_volume(ds):
         np.testing.assert_array_equal(image[0].numpy(), volume(rec)[tuple(slice(a, a + 6) for a in lo)])
 
 
-def test_a_crop_larger_than_the_volume_is_padded_or_refused_like_other_crops(ds):
-    with pytest.raises((ValueError, RuntimeError)):
-        list(loader(ds, T.Compose(T.RandomCrop((64, 64, 64), source=["image", "mask"]))))
+@pytest.mark.parametrize(
+    "tf",
+    [
+        T.Compose(T.CenterCrop((26, 28, 30), source=["image", "mask"])),
+        T.Compose(T.RandomCrop((30, 26, 28), source=["image", "mask"])),
+        T.Compose(
+            T.Flip(p=1, axis=-1, source=["image", "mask"]),
+            T.RandomCrop((44, 26, 22), source=["image", "mask"]),
+            T.Flip(p=1, axis=-3, source=["image", "mask"]),
+            T.Normalize(mean=10.0, std=4.0, source="image"),
+        ),
+    ],
+    ids=["center", "random", "flips+normalize"],
+)
+def test_a_crop_larger_than_the_volume_is_zero_padded_like_the_reference(ds, tf):
+    fast = list(loader(ds, tf, batch_size=4, seed=3))
+    ref = list(loader(ds, tf, batch_size=4, seed=3, reference=True))
+    assert len(fast) == len(ref) == 2
+    for f, r in zip(fast, ref):
+        for key in ("image", "mask"):
+            assert f[key].shape == r[key].shape and f[key].dtype == r[key].dtype
+            assert torch.equal(f[key], r[key]), key
+        assert (f["mask"] == 0).any(), "the padding is zeros"
+
+
+def test_the_fused_crop_kernel_pads_when_the_source_is_smaller_or_empty():
+    from stable_datasets.transforms.kernels.volume import _crop_kernel
+
+    x = torch.arange(2 * 4 * 4 * 4, dtype=torch.float32).reshape(2, 1, 4, 4, 4) + 1
+    r = torch.arange(6)[None].expand(2, 6)
+    valid = (r < 4)[:, :, None, None] & (r < 4)[:, None, :, None] & (r < 4)[:, None, None, :]
+    out = _crop_kernel(x, r, r, r, valid)
+    assert out.shape == (2, 1, 6, 6, 6) and torch.equal(out[..., :4, :4, :4], x) and not out[..., 4:, :, :].any()
+    empty = _crop_kernel(torch.zeros(2, 1, 0, 4, 4), r, r, r, torch.zeros(2, 6, 6, 6, dtype=torch.bool))
+    assert empty.shape == (2, 1, 6, 6, 6) and not empty.any()
 
 
 def test_aligned_volume_and_mask_share_the_crop_and_only_the_image_is_normalized(ds):
@@ -381,10 +453,11 @@ def pipeline():
     )
 
 
-def test_fast_path_is_chosen_and_equals_the_reference(ds, monkeypatch):
+def test_fast_path_is_chosen_and_equals_the_reference(ds, monkeypatch, decoder):
     used = []
-    real = engine.execute_regions
-    monkeypatch.setattr(engine, "execute_regions", lambda *a, **k: (used.append(1), real(*a, **k))[1])
+    name = "fused_batch" if decoder == "native" else "execute_regions"
+    real = getattr(engine, name)
+    monkeypatch.setattr(engine, name, lambda *a, **k: (used.append(1), real(*a, **k))[1])
     fast = list(loader(ds, pipeline(), seed=11, shuffle=True))
     assert used, "the codec plan ran vol3d.chunk_crop_norm"
     ref = list(loader(ds, pipeline(), seed=11, shuffle=True, reference=True))
@@ -551,8 +624,8 @@ def test_kits23_reads_a_case_folder_and_explains_the_manual_download(tmp_path):
 def test_pyarrow_stays_behind_its_boundary():
     files = [
         "stable_datasets/codecs/volume.py",
-        "stable_datasets/features/volume.py",
-        "stable_datasets/fast/volume.py",
+        "stable_datasets/core/features/volume.py",
+        "stable_datasets/transforms/kernels/volume.py",
         "stable_datasets/storage/volume.py",
         "stable_datasets/loading/sampling.py",
         "stable_datasets/images/kits23.py",

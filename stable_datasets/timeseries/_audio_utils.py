@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.io.wavfile import read as wav_read
 
-from stable_datasets.schema import BuilderConfig
+from stable_datasets.core.schema import BuilderConfig
 
 
 @dataclass

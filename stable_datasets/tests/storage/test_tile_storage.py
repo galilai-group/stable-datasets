@@ -23,11 +23,11 @@ pytest.importorskip("imagecodecs")
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import ImagePrep, jpeg_restart
-from stable_datasets.dataset import StableDataset
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Mask
 from stable_datasets.loading import PlanLoader, SamplingIndex, Tissue, coerce_sampler
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Mask
 from stable_datasets.storage import TileStorage, layout_class
 from stable_datasets.storage._slides import ArraySlide, OpenSlideSlide, TiffSlide, open_slide, otsu, saturation
 
@@ -242,6 +242,58 @@ def test_wide_mask_labels_are_preserved(tmp_path):
     assert np.array_equal(rebuilt, mask)
 
 
+def _palette_mask(height=192, width=256):
+    """Class IDs 0..2 as a mode-P image whose palette colours are nowhere near the IDs."""
+    ids = (np.arange(height * width).reshape(height, width) // 7 % 3).astype(np.uint8)
+    im = PILImage.fromarray(ids, mode="P")
+    im.putpalette([200, 10, 30, 20, 220, 40, 60, 70, 250] + [0] * (256 * 3 - 9))
+    return ids, im
+
+
+def _stitched_mask(ds, shape):
+    rebuilt = np.zeros(shape, np.uint8)
+    stored = ds.column("mask")
+    for i in range(len(ds)):
+        y, x = ds[i]["y"], ds[i]["x"]
+        tile = np.asarray(PILImage.open(io.BytesIO(stored[i])))
+        assert tile.ndim == 2, "a class-ID mask tile has one channel, not palette colours"
+        rebuilt[y : y + tile.shape[0], x : x + tile.shape[1]] = tile
+    return rebuilt
+
+
+@pytest.mark.parametrize("as_path", [False, True], ids=["pil_object", "png_path"])
+def test_palette_masks_keep_their_class_ids(tmp_path, as_path):
+    rgb, _ = slide_arrays()
+    ids, im = _palette_mask()
+    if as_path:
+        im.save(tmp_path / "mask.png")
+    mask = str(tmp_path / "mask.png") if as_path else im
+    ds = build(tmp_path, TileStorage(tile=64, levels=(0,)), [("s", {"image": rgb, "mask": mask, "label": 0})])
+    assert np.array_equal(_stitched_mask(ds, ids.shape), ids)
+    assert set(np.unique(_stitched_mask(ds, ids.shape)).tolist()) == {0, 1, 2}
+
+
+def test_bilevel_and_grey_pil_masks_keep_their_values(tmp_path):
+    rgb, _ = slide_arrays()
+    grey = (np.arange(192 * 256).reshape(192, 256) % 5 * 40).astype(np.uint8)
+    ds = build(
+        tmp_path,
+        TileStorage(tile=64, levels=(0,)),
+        [("s", {"image": rgb, "mask": PILImage.fromarray(grey), "label": 0})],
+    )
+    assert np.array_equal(_stitched_mask(ds, grey.shape), grey)
+
+
+def test_a_colour_mask_is_rejected_instead_of_stored_as_rgb(tmp_path):
+    rgb, _ = slide_arrays()
+    colour = PILImage.fromarray(rgb[0])
+    with pytest.raises(ValueError, match="one class ID per pixel"):
+        build(tmp_path, TileStorage(tile=64, levels=(0,)), [("s", {"image": rgb, "mask": colour, "label": 0})])
+    colour.save(tmp_path / "colour.png")
+    with pytest.raises(ValueError, match="one class ID per pixel"):
+        build(tmp_path / "b", TileStorage(tile=64, levels=(0,)), [("s", {"image": rgb, "mask": str(tmp_path / "colour.png"), "label": 0})])  # fmt: skip
+
+
 def test_a_slide_without_a_mask_gets_an_all_zero_one(tmp_path):
     rgb, _ = slide_arrays()
     ds = build(tmp_path, TileStorage(tile=64, levels=(0,)), [("s", {"image": rgb, "mask": None, "label": 0})])
@@ -414,7 +466,7 @@ def test_loader_is_a_plan_loader_in_codec_plan_mode_with_fast_paths(tiff_slide, 
     assert isinstance(loader, PlanLoader)
     text = str(loader.explain())
     assert "mode='codec-plan'" in text and "backend='jpeg-restart'" in text
-    assert "site-1 decode FAST[jpeg_restart.cpu_canvas]" in text and "partial_decode=True" in text
+    assert "decode stage FAST[jpeg_restart.cpu_canvas]" in text and "partial_decode=True" in text
 
 
 @pytest.mark.parametrize("reference", [True, False])
@@ -567,7 +619,7 @@ def test_paired_loader_runs_the_fused_paired_spatial_view(tmp_path):
     ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
     loader = ds.loader(4, transforms=PAIRED, level=0, sampler=Tissue(0.2), batches=2, seed=1)
     text = str(loader.explain())
-    assert "site-2 view: FAST[img2d.paired_spatial.cpu]" in text
+    assert "view stage: FAST[img2d.paired_spatial.cpu]" in text
     for batch in loader:
         assert batch["image"].shape == (4, 3, 24, 24) and batch["image"].dtype == torch.float32
         assert batch["mask"].shape == (4, 24, 24) and batch["mask"].dtype == torch.uint8

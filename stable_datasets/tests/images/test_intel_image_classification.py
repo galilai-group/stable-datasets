@@ -4,10 +4,10 @@ import zipfile
 import pytest
 from PIL import Image
 
+from stable_datasets.core.splits import Split
 from stable_datasets.images.intel_image_classification import (
     IntelImageClassification,
 )
-from stable_datasets.splits import Split
 
 
 def make_image_bytes():
@@ -189,7 +189,7 @@ def test_real_intel_cache_reopens_offline(real_intel_dataset, monkeypatch):
     def unexpected_download(*args, **kwargs):
         pytest.fail("A processed-cache hit should not download the dataset")
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", unexpected_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", unexpected_download)
     reloaded = IntelImageClassification(
         split=Split.TEST,
         processed_cache_dir=real_intel_dataset._stable_datasets_processed_cache_dir,

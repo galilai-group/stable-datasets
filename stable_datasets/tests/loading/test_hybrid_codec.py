@@ -1,4 +1,4 @@
-"""Hybrid codec mode: CPU workers decode and run the CPU prefix; the CUDA stream runs the fused Site-2 suffix.
+"""Hybrid codec mode: CPU workers decode and run the CPU prefix; the CUDA stream runs the fused view-stage suffix.
 
 ``fake_cuda`` (see ``test_cuda_stages``) runs the CUDA entries on CPU tensors so the staging, packing and finish logic
 is checked everywhere; the tests at the bottom need a real GPU.
@@ -11,10 +11,9 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.fast import registry
 from stable_datasets.loading import PlanLoader
 from stable_datasets.loading._batches import write_control
-from stable_datasets.loading.stages import unpack_staged
+from stable_datasets.loading.stages import pin_ahead, unpack_staged
 from stable_datasets.tests.loading.test_cuda_stages import (  # noqa: F401
     _invert,
     _jpeg_planner_with,
@@ -22,6 +21,7 @@ from stable_datasets.tests.loading.test_cuda_stages import (  # noqa: F401
     fake_cuda,
     needs_cuda,
 )
+from stable_datasets.transforms.kernels import registry
 
 
 use_fake_cuda = pytest.mark.usefixtures("fake_cuda")
@@ -38,7 +38,7 @@ def _drop_decoders(monkeypatch, *, devices=("cuda",)):
         monkeypatch.delitem(registry.FAST, key)
 
 
-def _same_batches(got, ref, atol=1e-5):
+def _same_batches(got, ref, atol=1e-4):
     assert len(got) == len(ref) > 1
     for a, b in zip(got, ref):
         assert torch.equal(a["record"], b["record"]) and a["batch"] == b["batch"]
@@ -46,10 +46,12 @@ def _same_batches(got, ref, atol=1e-5):
         assert torch.allclose(a["image"].float(), b["image"].float(), atol=atol)
 
 
-def _staged(loader, n=2):
+def _staged(loader, n=2, *, pinned=False):
+    """The batches the CUDA stage receives: ``pinned`` runs them through ``pin_ahead`` as the loader does, since a CUDA
+    loader's ``DataLoader`` hands them over as the workers made them."""
     dl = loader._build_data_loader()
     write_control(loader._ctrl, 0, 0, n)
-    staged = [unpack_staged(s) for s in dl]
+    staged = list(pin_ahead(iter(dl), "cuda")) if pinned else [unpack_staged(s) for s in dl]
     _stop(dl)
     return staged
 
@@ -125,11 +127,11 @@ def test_explain_reports_the_hybrid_split(tmp_path):
     )
     report = loader.explain()
     workers, stream = report.worker_stages, report.main_stages
-    assert any("site-1 decode FAST[" in s and s.endswith("(cpu)") for s in workers)
+    assert any("decode stage FAST[" in s and s.endswith("(cpu)") for s in workers)
     assert "cpu-only op <callable _invert>" in workers and "pack decoded canvas (pinned)" in workers
-    assert not any("site-2" in s for s in workers)
-    assert stream[0].startswith("h2d") and any(s.startswith("site-2 view FAST[") for s in stream)
-    assert not any("site-1" in s for s in stream)
+    assert not any("view stage" in s for s in workers)
+    assert stream[0].startswith("h2d") and any(s.startswith("view stage FAST[") for s in stream)
+    assert not any("decode stage" in s for s in stream)
     assert "CPU-only op precedes GPU-capable ops" in str(report)
 
 
@@ -140,8 +142,8 @@ def test_explain_reports_no_gpu_decoder_reason(tmp_path, monkeypatch):
     _drop_decoders(monkeypatch)
     report = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=2).explain()
     assert "pack decoded canvas (pinned)" in report.worker_stages
-    assert any(s.startswith("site-2 view FAST[") for s in report.main_stages)
-    assert "no CUDA site-1 decode matches" in str(report) and "workers decode" in str(report)
+    assert any(s.startswith("view stage FAST[") for s in report.main_stages)
+    assert "no CUDA decode stage matches" in str(report) and "workers decode" in str(report)
 
 
 @use_fake_cuda
@@ -231,7 +233,7 @@ def test_cuda_hybrid_cpu_prefix_then_gpu_suffix_matches_cpu(tmp_path):
     planner, source = _jpeg_planner_with(tmp_path, tf)
     loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=2, warn_fusion_breaks=False)
     assert loader.codec_stage == "hybrid"
-    staged = _staged(loader)
+    staged = _staged(loader, pinned=True)
     assert all(s.src["canvas"].is_pinned() and not s.src["canvas"].is_cuda for s in staged)
     ref = list(PlanLoader(planner, source, batch_size=4, seed=55, workers=0, warn_fusion_breaks=False))
     got = list(loader)

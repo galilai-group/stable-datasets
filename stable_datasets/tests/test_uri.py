@@ -6,14 +6,14 @@ from pathlib import Path
 import pyarrow.fs as pafs
 import pytest
 
-from stable_datasets import _uri
-from stable_datasets.backends.lance_rows import LanceBackend
-from stable_datasets.cache import open_cache
-from stable_datasets.schema import DatasetInfo, Features, Value, Version, Video
-from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.core import _uri
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.schema import DatasetInfo, Features, Value, Version, Video
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
+from stable_datasets.storage.backends.lance_rows import LanceBackend
 from stable_datasets.storage.rows import write_lance_cache
 from stable_datasets.storage.video_frames import write_lance_video_frames_cache
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 OPTIONS = {"allow_http": "true"}

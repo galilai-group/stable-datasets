@@ -1,7 +1,7 @@
 """Convert a frame store (JPEG frames in a lance binary column) into the layout partial decoding reads, losslessly
-and in place: every frame re-coded with a restart marker after each MCU (codec.to_restart: pixel-identical,
-checked), the frames stored as a blob column, and each frame's per-MCU segment lengths in a new seg_len column.
-Every other column, and the row order, is kept.
+and in place: every frame re-coded with a restart marker after each MCU (``codecs.jpeg_restart.to_restart``,
+pixel-identical and checked), the frames stored as a blob column, and each frame's per-MCU segment lengths in a new
+seg_len column. Every other column, and the row order, is kept.
 
     python -m stable_datasets.storage._video_convert /data/frames.lance --census-only          # what the store holds; nothing written
     python -m stable_datasets.storage._video_convert /data/frames.lance                        # census, then convert in place
@@ -9,9 +9,9 @@ Every other column, and the row order, is kept.
     convert_store("/data/frames.lance", memory="16GB")          # the same from Python (ConvertError)
 
 Census (first, from the frame headers): frames by chroma layout and coding (progressive frames re-code to
-baseline losslessly), and the frames the loader will have to decode whole -- gray or unusual sampling, and episodes
-whose frames differ in quantization tables, layout or size (a clip's frames share one header when spliced) -- plus
-those that cannot be converted at all (arithmetic-coded, 12-bit, CMYK, unparseable); the conversion refuses those
+baseline losslessly), the frames the loader will have to decode whole (gray or unusual sampling, and episodes whose
+frames differ in quantization tables, layout or size, since a clip's frames share one header when spliced), and those
+that cannot be converted at all (arithmetic-coded, 12-bit, CMYK, unparseable). The conversion refuses the latter
 unless --keep-unsupported, which stores them unchanged with a null seg_len.
 
 Storage: fragments move one at a time into a sibling dataset (<store>.converting): a fragment is converted and
@@ -19,17 +19,11 @@ committed there, then deleted from the source and its files removed, so the stor
 plus ~1.1x its largest fragment. Once all have moved, the sibling replaces the source. An interrupted run resumes
 where it stopped (run the same command again); until it finishes, neither directory holds the whole store.
 
-Speed: every stage runs off the GIL in threads -- re-coding in C (libjpeg), header probes and segment scans in
-numba, verification decodes in libjpeg-turbo / nvJPEG -- and verification (both versions of a
-frame decoded and compared) goes to the GPU; CPU threads join in only when the GPU is what limits the rate.
-
 Resources (resources.py): a node runs one job at a time, so conversion takes --cpu, --memory and --gpu-memory of it
 (default 80% of the CPUs the container may use, of its free memory and of the GPU's free memory; or amounts such as
---memory 16GB), at lower CPU and I/O priority (--nice). Fixed needs are reserved first -- lance's scan (from the
-store's page size), the census arrays, verification decodes, the GPU decoder (measured) -- and the rest bounds the
-bytes of source and re-coded batches in flight (a byte gate, from each batch's real size), so the pipeline's
-memory follows the frames' size instead of a batch count. It refuses before writing anything when the fixed needs
-do not fit.
+--memory 16GB), at lower CPU and I/O priority (--nice). Verification (both versions of a frame decoded and compared)
+runs on the GPU where there is one. It refuses before writing anything when the fixed needs (lance's scan, the census
+arrays, verification decodes) do not fit.
 """
 
 import argparse
@@ -50,7 +44,7 @@ import numpy as np
 
 from ..codecs import jpeg_restart as codec
 from ..codecs.decoders import Decoder
-from ._frame_store import MAX_ROWS_PER_FILE, format_metadata
+from ._frame_store import MAX_ROWS_PER_FILE, committed, format_metadata
 from .resources import Budget, ResourceError, Resources, Stage, gb, limit_malloc_arenas
 
 
@@ -166,12 +160,6 @@ def cuda_available():
         return torch.cuda.is_available()
     except ImportError:
         return False
-
-
-def committed(path):
-    """Whether the lance store at `path` has a committed version (write_dataset makes the directory first)."""
-    v = os.path.join(path, "_versions")
-    return os.path.isdir(v) and any(f.endswith(".manifest") for f in os.listdir(v))
 
 
 def dir_bytes(p):

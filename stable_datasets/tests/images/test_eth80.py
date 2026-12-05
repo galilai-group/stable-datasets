@@ -41,7 +41,7 @@ def test_eth80_end_to_end(eth80_archive, tmp_path, monkeypatch):
         calls.append(specs)
         return [eth80_archive]
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", download)
     kwargs = {"processed_cache_dir": tmp_path / "cache", "download_dir": tmp_path / "raw"}
     datasets = ETH80(**kwargs)
     assert len(calls) == 1 and len(calls[0]) == 1
@@ -72,7 +72,7 @@ def test_eth80_end_to_end(eth80_archive, tmp_path, monkeypatch):
     def no_download(*args, **kwargs):
         pytest.fail("Reopening a processed cache must not access the network")
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", no_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
     reopened = ETH80(**kwargs)
     for split in datasets:
         assert list(reopened[split].with_format("raw")) == list(datasets[split].with_format("raw"))

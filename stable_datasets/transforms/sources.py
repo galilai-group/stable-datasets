@@ -46,7 +46,7 @@ _NUMERIC = {
 def feature_modality(feature: Any) -> str | None:
     """The modality of a dataset feature (``image``, ``video``, ``volume``, ``audio``, ``series``, ``text``,
     ``tokens``), or ``None`` for labels and scalars that no transform consumes as data."""
-    from ..features import (
+    from ..core.features import (
         Array3D,
         Array4D,
         Audio,
@@ -60,9 +60,7 @@ def feature_modality(feature: Any) -> str | None:
         Video,
         Volume,
     )
-    from ..features import (
-        Sequence as SequenceFeature,
-    )
+    from ..core.features import Sequence as SequenceFeature
 
     if isinstance(feature, (Image, Mask)):
         return "image"

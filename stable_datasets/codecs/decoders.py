@@ -5,14 +5,12 @@
     Decoder("nvjpeg" | "triton" | "cpu")(frames) (uint8 tensors, numpy arrays or bytes) -> (3, h, w) uint8 tensors
     Decoder("cpu", exact=True)                 libjpeg-turbo with per-MCU chroma upsampling, as nvJPEG and splicing need
     decoders("nvjpeg:2,cpu:4")                 -> {"nvjpeg": 2, "cpu": 4}: a loader's decode resources and their counts
+    decoders("nvdec:1,cpu:4")                  MP4 stores: torchcodec on the GPU's video decoders, ffmpeg on the CPU
     decode_resized(jpeg, h, w)                 one frame -> (h, w, 3) uint8, CPU decode + antialiased bilinear resize
 
 The loaders decode on the GPU with "nvjpeg" and on the CPU cores with libjpeg-turbo. Where "nvjpeg" runs depends on
-the GPU: torchvision's batched nvJPEG decodes on the NVJPG engines where there are any (H100, measured: engines
-79-100% busy, SMs 20-66%; A100 / B200 / B300 have engines too and should do the same, not yet measured), else on the
-CUDA cores with its Huffman decoding on the calling CPU (A40, L40S, Ada). nvImageCodec on the same engines ("hw",
-removed) was slower than nvJPEG on them (H100: 2,256 vs 2,929 clips/s per token loader server; 1,612 vs 3,964 frame
-pairs/s verifying a conversion).
+the GPU: torchvision's batched nvJPEG decodes on the NVJPG engines where the GPU has them (datacenter GPUs such as the
+H100 do), else on the CUDA cores with its Huffman decoding on the calling CPU (A40, L40S, Ada).
 """
 
 from contextlib import nullcontext
@@ -30,7 +28,7 @@ class Decoder:
         the CUDA cores with Huffman decoding on this process's CPU (per-MCU chroma upsampling, which the splice
         needs); alias "tv"
     ``"triton"``
-        stable_datasets.fast.gpu_jpeg: the whole decode in Triton kernels on the CUDA cores, entropy decoding included
+        stable_datasets.codecs.gpu_jpeg: the whole decode in Triton kernels on the CUDA cores, entropy decoding included
         (one lane per MCU), for restart-coded frames (converted stores); libjpeg-turbo's pixels with plain upsampling,
         as nvJPEG
     """
@@ -54,7 +52,7 @@ class Decoder:
                 for f in frames
             ]
         if self.kind == "triton":
-            from ..fast.gpu_jpeg import decode_buffer
+            from .gpu_jpeg import decode_buffer
 
             frames = [_np(f) for f in frames]
             off = np.concatenate(([0], np.cumsum([len(f) for f in frames])))
@@ -69,7 +67,7 @@ class Decoder:
 def decoders(spec):
     """A loader's decoder spec -> {kind: count}: "nvjpeg:2,cpu:4" (a count of "auto" or none: None, the loader's
     choice). Kinds: nvjpeg (torchvision's nvJPEG: the NVJPG engines where the GPU has them, else the CUDA cores), triton
-    (stable_datasets.fast.gpu_jpeg: all of it on the CUDA cores; restart-coded frames), cpu (libjpeg-turbo; MP4 stores: ffmpeg),
+    (stable_datasets.codecs.gpu_jpeg: all of it on the CUDA cores; restart-coded frames), cpu (libjpeg-turbo; MP4 stores: ffmpeg),
     nvdec (MP4 stores: torchcodec on the GPU's video decoders)."""
     out = {}
     for part in [p.strip() for p in spec.split(",") if p.strip()]:

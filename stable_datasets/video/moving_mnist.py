@@ -4,9 +4,9 @@ from pathlib import Path
 
 import numpy as np
 
-from stable_datasets.schema import Array4D, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import Array4D, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 
 class MovingMNIST(BaseDatasetBuilder):

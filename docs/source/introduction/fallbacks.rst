@@ -40,7 +40,7 @@ so the paths the reads and decodes use are included:
         - [native:pread_many] batched reads run on a Python os.pread thread pool (the GIL is held between reads) because ...
         - [fast:jpeg_restart.gpu_canvas] FAST path 'jpeg_restart.gpu_canvas' is unavailable (Triton is not installed): ...
 
-The same list is ``stable_datasets.fallbacks.active_fallbacks()`` (``{key: message}``); ``reset_fallbacks()`` forgets it
+The same list is ``stable_datasets.core.fallbacks.active_fallbacks()`` (``{key: message}``); ``reset_fallbacks()`` forgets it
 (tests). Library code reports a fallback with ``warn_once(key, message, fix=...)``.
 
 What falls back, and what to install
@@ -78,6 +78,16 @@ What falls back, and what to install
    * - the Triton H.264 decoder cannot take a batch
      - CPU decode of that batch
      - re-encode to one coded size and the supported subset
+   * - ``obstore`` for ``http(s)://`` remote reads
+     - One request per read on a ``requests`` thread pool: no coalescing across reads, no async fan-out, no
+       prefetch overlap. ``s3://``, ``gs://`` and ``az://`` have no fallback and raise ``ImportError``
+     - ``pip install 'stable-datasets[remote]'``
+   * - ``shuffle=True`` over a remote dataset bigger than the ``CachedSource`` ``cache_limit`` (or a shared-file-system
+       dataset bigger than each node's memory, read by several nodes)
+     - A strictly uniform epoch order: every node touches every block each epoch, so the cache evicts what the next
+       epoch needs and the dataset is re-read. One warning per process (key ``shuffle:uniform-exceeds-cache``)
+     - ``shuffle="windowed"`` (or ``"auto"``) for the locality-aware order, or ``shuffle="uniform"`` to keep this order
+       and silence the warning: see :doc:`cache`
    * - ``nvcomp`` for ``VolumeChunks(gpu=True)``
      - CPU zstd / lz4 decompression
      - ``pip install nvidia-nvcomp-cu12``

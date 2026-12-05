@@ -11,7 +11,7 @@ tv = pytest.importorskip("torchvision.transforms")
 tv2 = pytest.importorskip("torchvision.transforms.v2")
 
 import stable_datasets.transforms as T  # noqa: E402
-from stable_datasets.fast import select_view_fast  # noqa: E402
+from stable_datasets.transforms.kernels import select_view_fast  # noqa: E402
 from stable_datasets.transforms.node import walk  # noqa: E402
 from stable_datasets.transforms.random import fold_random_apply  # noqa: E402
 

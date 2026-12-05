@@ -19,9 +19,19 @@ import torch
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import Audio, ClassLabel, DatasetInfo, Features, Image, Sequence, Series, Tokens, Value
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import (
+    Audio,
+    ClassLabel,
+    DatasetInfo,
+    Features,
+    Image,
+    Sequence,
+    Series,
+    Tokens,
+    Value,
+)
 from stable_datasets.storage import RowStorage
 from stable_datasets.storage.rows import write_lance_cache
 

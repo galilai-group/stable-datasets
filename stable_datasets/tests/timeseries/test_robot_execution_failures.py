@@ -86,14 +86,16 @@ def test_cache_keeps_configurations_separate(tmp_path, monkeypatch):
         calls.append(specs)
         return [path]
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", download)
     kwargs = {"processed_cache_dir": tmp_path / "cache", "download_dir": tmp_path / "raw", "split": "train"}
     first = RobotExecutionFailures(config_name="lp1", **kwargs)
     third = RobotExecutionFailures(config_name="lp3", **kwargs)
     assert first[0]["label"] == 0 and third[0]["label"] == 3
     assert third.with_format("torch")[0]["sample_id"].item() == 0
     assert np.asarray(first.with_format("numpy")[0]["series"]).shape == (15, 6)
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", lambda *a, **k: pytest.fail("Downloaded cached data"))
+    monkeypatch.setattr(
+        "stable_datasets.core.utils.bulk_download", lambda *a, **k: pytest.fail("Downloaded cached data")
+    )
     reloaded = RobotExecutionFailures(config_name="lp3", **kwargs)
     assert reloaded[0]["label"] == 3 and len(calls) == 2
 

@@ -6,8 +6,8 @@ from pathlib import PurePosixPath
 import pytest
 from PIL import Image
 
+from stable_datasets.core.splits import Split
 from stable_datasets.images import PlantVillage
-from stable_datasets.splits import Split
 
 
 def make_image_bytes():
@@ -234,7 +234,7 @@ def test_real_plant_village_cache_reopens_offline(real_plant_village_dataset, mo
     def unexpected_download(*args, **kwargs):
         pytest.fail("A processed-cache hit should not download the dataset")
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", unexpected_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", unexpected_download)
     monkeypatch.setattr("stable_datasets.images.plant_village.bulk_download", unexpected_download)
     reloaded = PlantVillage(
         split=Split.TEST,

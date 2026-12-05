@@ -1,6 +1,6 @@
 """Trailing ops take their parameters from one staged buffer instead of uploading each array on its own.
 
-After a Site-2 view, ``ColorJitter`` / ``Grayscale`` / ``Solarize`` / ``GaussianBlur`` / ``Flip`` / ``Normalize`` ... ran
+After a view, ``ColorJitter`` / ``Grayscale`` / ``Solarize`` / ``GaussianBlur`` / ``Flip`` / ``Normalize`` ... ran
 with a ``torch.as_tensor(<numpy>, device=cuda)`` per drawn array: ~16 pageable host-to-device copies per branch, 9 ms per
 batch in the main process. The arrays now travel in the worker-built ``PackedViews`` buffer (one copy per batch), and ops
 read device slices of it through ``device_param``.
@@ -13,9 +13,6 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.fast import run_trailing_ops
-from stable_datasets.fast.trailing import stage_trailing, trailing_arrays
-from stable_datasets.fast.views import runners
 from stable_datasets.loading.engine import prepare_site2
 from stable_datasets.tests.loading.test_site2_host import (  # noqa: F401
     CHAINS,
@@ -23,6 +20,9 @@ from stable_datasets.tests.loading.test_site2_host import (  # noqa: F401
     _run,
     fake_triton,
 )
+from stable_datasets.transforms.kernels import run_trailing_ops
+from stable_datasets.transforms.kernels.trailing import stage_trailing, trailing_arrays
+from stable_datasets.transforms.kernels.views import runners
 
 
 B = 6
@@ -153,7 +153,7 @@ def test_worker_packed_launches_carry_every_branch_trailing_arrays(tmp_path, fak
     ids=lambda op: type(op).__name__ + str(getattr(op, "per_channel", "")),
 )
 def test_whole_batch_ops_read_staged_parameters_and_match_plain_uploads(op, count_host_tensors):
-    from stable_datasets.fast.trailing import apply_staged
+    from stable_datasets.transforms.kernels.trailing import apply_staged
     from stable_datasets.transforms.ops import staged_params
 
     rng = np.random.default_rng(1)

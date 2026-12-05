@@ -7,7 +7,7 @@
 
 A prep is a frozen dataclass of the options (validated when it is built, so a bad option fails before any download or
 write) with ``__call__(raw)`` for one value, ``output_feature(feature)`` for the feature that stores the result, and
-``describe()`` for the JSON that ``materialize.json`` records. :mod:`stable_datasets.materialize` maps preps over
+``describe()`` for the JSON that ``materialize.json`` records. :mod:`stable_datasets.core.materialize` maps preps over
 the columns of a dataset; nothing here knows about datasets, storage layouts or Arrow.
 """
 
@@ -22,7 +22,8 @@ class Prep:
     """Base of the per-codec preps. A subclass names the feature it prepares and implements ``__call__``."""
 
     feature: ClassVar[str]
-    # How materialize turns a stored value into the ``raw`` a prep reads ("raw": as stored; "numpy": decoded).
+    # How materialize turns a stored value into the ``raw`` a prep reads ("raw": as stored; "numpy": decoded; "volume":
+    # a volume with its spacing and affine).
     stored_format: ClassVar[str] = "numpy"
 
     @classmethod
@@ -64,8 +65,9 @@ def prep_classes() -> dict[str, type[Prep]]:
     from .series import SeriesPrep
     from .text import TextPrep
     from .video import VideoPrep
+    from .volume import VolumePrep
 
-    return {c.feature: c for c in (ImagePrep, AudioPrep, SeriesPrep, TextPrep, VideoPrep)}
+    return {c.feature: c for c in (ImagePrep, AudioPrep, SeriesPrep, TextPrep, VideoPrep, VolumePrep)}
 
 
 def prep_class(feature) -> type[Prep] | None:

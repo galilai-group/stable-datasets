@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-BACKENDS = ("hf", "pyarrow", "lance")
+BACKENDS = ("hf", "lance")
 REGIMES = ("training", "sparse")
 DECODE_MODES = ("on", "off")
 DEFAULT_SCALING_LEVELS = (1, 4, 8, 16, 32, 64)
@@ -281,9 +281,9 @@ def slurm_script_for_run(
             "source .env 2>/dev/null || true",
             "set +a",
             "",
-            "export STABLE_DATASETS_CACHE_DIR=/users/sboughan/scratch/.stable-datasets",
-            "export HF_HOME=/users/sboughan/scratch/.stable-datasets/huggingface",
-            "export HF_DATASETS_CACHE=/users/sboughan/scratch/.stable-datasets/huggingface/datasets",
+            'export STABLE_DATASETS_CACHE_DIR="${STABLE_DATASETS_CACHE_DIR:-$HOME/.stable-datasets}"',
+            'export HF_HOME="${HF_HOME:-$STABLE_DATASETS_CACHE_DIR/huggingface}"',
+            'export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-$HF_HOME/datasets}"',
             "",
             command,
             "",

@@ -1,6 +1,5 @@
-"""A bit-exact reference decoder for the subset of H.264 that MP4 stores are written in (storage._mp4_store with
-gpu=True): the reference the GPU decoder (fast.gpu_h264) is checked against, and its tests' oracle against
-ffmpeg. Pure Python and numpy: slow (~1 s per 384 x 682 frame); for tests and for working out the GPU stages.
+"""A bit-exact reference decoder for the subset of H.264 that MP4 stores are written in (storage._mp4_store.encode): the reference the GPU decoder (codecs.gpu_h264) is
+checked against, and its tests' oracle against ffmpeg. Pure Python and numpy: slow (~1 s per 384 x 682 frame); for tests and for working out the GPU stages.
 
 The subset, which the builder's encoder settings guarantee (and this decoder checks, raising on anything else):
 Baseline-style streams (CAVLC, frame pictures, 4:2:0, 8-bit, no B slices, no 8x8 transform, flat scaling lists),
@@ -123,12 +122,6 @@ class Bits:
         for _ in range(k):
             v = (v << 1) | ((self.data[self.pos >> 3] >> (7 - (self.pos & 7))) & 1)
             self.pos += 1
-        return v
-
-    def peek(self, k):
-        p, v = self.pos, self.u(min(k, self.n - self.pos))
-        v <<= max(0, k - (self.n - p))
-        self.pos = p
         return v
 
     def ue(self):

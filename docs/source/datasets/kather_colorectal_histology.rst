@@ -153,7 +153,8 @@ images can share the same numeric prefix.
    additional validated provenance that this builder does not provide.
 
 For example, hold out 20% of the filename groups using
-`GroupShuffleSplit <https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html>`_:
+`GroupShuffleSplit <https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html>`_
+(``pip install scikit-learn``):
 
 .. code-block:: python
 

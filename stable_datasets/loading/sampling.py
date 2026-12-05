@@ -9,8 +9,22 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
+
+from .locality import (
+    DEFAULT_WINDOW,
+    ShardLayout,
+    ShardsArg,
+    default_num_streams,
+    detect_ranks_per_node,
+    order_key,
+    rank_slot,
+    resolve_layout,
+    resolve_shuffle,
+    windowed_epoch_order,
+)
 
 
 @dataclass(frozen=True)
@@ -284,41 +298,100 @@ def _resolve_distributed(rank: int | None, world_size: int | None) -> tuple[int,
     return r, w
 
 
+def _order_mode(shuffle) -> str:
+    """``"sequential"``, ``"uniform"`` or ``"windowed"`` for an ``EpochSampler``'s ``shuffle`` argument."""
+    if shuffle is False or shuffle is None:
+        return "sequential"
+    if shuffle is True:
+        return "uniform"
+    if shuffle == "auto":
+        raise ValueError(
+            'shuffle="auto" needs the dataset size and where it is read from: pass it to ds.loader(...) or resolve it '
+            "with stable_datasets.loading.locality.resolve_shuffle; an EpochSampler takes True, False, 'uniform' or "
+            "'windowed'"
+        )
+    if shuffle in ("uniform", "windowed"):
+        return str(shuffle)
+    raise ValueError(f"shuffle must be a bool, 'uniform' or 'windowed', got {shuffle!r}")
+
+
 class EpochSampler(Sampler):
     """Finite without-replacement sampler keyed by ``(seed, epoch)`` with exact DDP sharding.
 
     Across all ``world_size`` ranks:
 
-    - With ``drop_last=False`` (default), rank ``r`` receives ``perm[r::world_size]`` so the disjoint union across
+    - With ``drop_last=False`` (default), rank ``r`` receives ``order[r::world_size]`` so the disjoint union across
       all ranks covers every index ``0 .. N - 1`` **exactly once per epoch** (no duplicates, no omissions).
-    - With ``drop_last=True``, ``perm`` is truncated to ``(N // world_size) * world_size`` before sharding so every
+    - With ``drop_last=True``, ``order`` is truncated to ``(N // world_size) * world_size`` before sharding so every
       rank has identical shard length ``N // world_size``.
+
+    ``shuffle`` picks ``order``: ``False`` is ``0 .. N - 1``; ``True`` or ``"uniform"`` a uniform permutation of
+    ``(seed, epoch)``; ``"windowed"`` the locality-aware order of :func:`~stable_datasets.loading.locality.windowed_epoch_order`
+    over ``shards`` (a :class:`~stable_datasets.loading.locality.ShardLayout`: which rows sit together in a Lance fragment,
+    a file or a byte range), which keeps each node to about ``1 / nodes`` of the shards and a few shards in flight.
+    ``num_streams`` and ``window`` tune it; ``ranks_per_node`` (default ``LOCAL_WORLD_SIZE`` or ``SLURM_NTASKS_PER_NODE``,
+    else 1) says how ranks are grouped into nodes. Every order is one array fixed by its arguments, and ``cursor`` (here and
+    in ``PlanLoader.state_dict()``) is a global position in it: elastic resume across world sizes is the same for all of them.
     """
 
     def __init__(
         self,
         num_samples: int | None = None,
         *,
-        shuffle: bool = True,
+        shuffle: bool | str = True,
         seed: int = 0,
         epoch: int = 0,
         rank: int | None = None,
         world_size: int | None = None,
         drop_last: bool = False,
+        shards: ShardLayout | None = None,
+        num_streams: int | None = None,
+        window: int = DEFAULT_WINDOW,
+        ranks_per_node: int | None = None,
     ):
         if num_samples is not None and num_samples < 0:
             raise ValueError(f"num_samples must be >= 0, got {num_samples}")
         self._num_samples = None if num_samples is None else int(num_samples)
-        self.shuffle = bool(shuffle)
+        self.order = _order_mode(shuffle)
+        self.shuffle = self.order != "sequential"
         self.seed = int(seed)
         self.epoch = int(epoch)
         self._rank_arg = rank
         self._world_size_arg = world_size
         self.rank, self.world_size = _resolve_distributed(rank, world_size)
         self.drop_last = bool(drop_last)
+        self._init_locality(shards, num_streams, window, ranks_per_node)
         # Single-slot cache: (n, epoch) -> np.ndarray of this rank's row indices (keeps memory flat across epochs).
         self._cache_key: tuple[int, int] | None = None
         self._cache_rows: np.ndarray | None = None
+
+    def _init_locality(self, shards, num_streams, window, ranks_per_node) -> None:
+        self.layout = resolve_layout(shards)
+        self.num_streams = None if num_streams is None else int(num_streams)
+        self.window = int(window)
+        if ranks_per_node is not None and (int(ranks_per_node) < 1 or self.world_size % int(ranks_per_node)):
+            raise ValueError(f"ranks_per_node={ranks_per_node} must divide world_size={self.world_size}")
+        self.ranks_per_node = int(ranks_per_node or detect_ranks_per_node(self.world_size) or 1)
+        if self.order == "windowed":
+            if self.layout is None:
+                raise ValueError(
+                    'shuffle="windowed" needs the shards (which rows sit together): pass shards=ShardLayout.from_sizes(...)'
+                )
+            if self._num_samples is not None and self.layout.num_rows != self._num_samples:
+                raise ValueError(f"the shards hold {self.layout.num_rows} rows, num_samples is {self._num_samples}")
+            if self.window < 1 or (self.num_streams is not None and self.num_streams < 1):
+                raise ValueError(f"window and num_streams must be at least 1, got {self.window}, {self.num_streams}")
+        self.slot = (
+            rank_slot(self.rank, self.world_size, self.ranks_per_node) if self.order == "windowed" else self.rank
+        )
+
+    @property
+    def order_key(self) -> str:
+        """What a saved ``samples_consumed`` is a position in, besides ``(seed, epoch)``: the order, and for a windowed
+        order its shards, streams and window (``PlanLoader.state_dict()`` records it and ``load_state_dict`` checks it)."""
+        if self.order != "windowed":
+            return self.order
+        return f"windowed:{order_key(self.layout, self.num_streams, self.window)}"
 
     def set_epoch(self, epoch: int) -> None:
         """Advance or set the epoch, deterministically changing the shuffle order without retaining past epochs."""
@@ -336,7 +409,7 @@ class EpochSampler(Sampler):
             return 0
         if self.drop_last:
             return remaining // self.world_size
-        return (remaining - self.rank + self.world_size - 1) // self.world_size if self.rank < remaining else 0
+        return (remaining - self.slot + self.world_size - 1) // self.world_size if self.slot < remaining else 0
 
     def num_batches(self, n: int, batch_size: int, *, drop_last: bool | None = None, cursor: int = 0) -> int:
         """Number of batches this rank yields for an index of length ``n`` after ``cursor`` consumed samples."""
@@ -357,14 +430,32 @@ class EpochSampler(Sampler):
             raise ValueError(f"cursor must be >= 0, got {cursor}")
         return cursor
 
+    def epoch_order(self, n: int) -> np.ndarray:
+        """The whole epoch's order for the current ``(seed, epoch)``: ``order[p]`` is the row at global position ``p``
+        (what ``samples_consumed`` counts), the same on every rank."""
+        if n <= 0:
+            return np.empty(0, dtype=np.int64)
+        if self.order == "sequential":
+            return np.arange(n, dtype=np.int64)
+        if self.order == "uniform":
+            rng = np.random.default_rng(np.random.SeedSequence([self.seed, self.epoch]))
+            return rng.permutation(n).astype(np.int64, copy=False)
+        if self.layout is None or self.layout.num_rows != n:
+            have = None if self.layout is None else self.layout.num_rows
+            raise ValueError(f"a windowed order over {have} rows cannot order {n}")
+        ids = windowed_epoch_order(
+            self.layout.sizes, self.seed, self.epoch, num_streams=self.num_streams, window=self.window
+        )
+        return ids if self.layout.row_of_id is None else self.layout.row_of_id[ids]
+
     def epoch_rows(self, n: int, cursor: int = 0) -> np.ndarray:
         """This rank's exact row order for the current ``(seed, epoch)``, skipping the first ``cursor`` samples.
 
-        ``cursor`` is a **global** count of consumed positions in the epoch permutation (across every rank), so it
-        stays valid when ``world_size`` or ``batch_size`` change between runs: the remaining permutation
-        ``perm[cursor:]`` is dealt round-robin to the current ranks, so the ranks together cover exactly the samples
+        ``cursor`` is a **global** count of consumed positions in the epoch order (across every rank), so it
+        stays valid when ``world_size`` or ``batch_size`` change between runs: the remaining order
+        ``order[cursor:]`` is dealt round-robin to the current ranks, so the ranks together cover exactly the samples
         that were not consumed (with ``drop_last=True``, minus the tail that does not fill every rank). Skipped
-        samples are never read, iterated or decoded; the permutation itself is one vectorized draw per ``(n, epoch)``.
+        samples are never read, iterated or decoded; the order itself is one vectorized draw per ``(n, epoch)``.
         """
         cursor = self._check_cursor(cursor)
         key = (int(n), self.epoch, cursor)
@@ -374,25 +465,21 @@ class EpochSampler(Sampler):
         if n <= 0 or remaining <= 0:
             rows = np.empty(0, dtype=np.int64)
         else:
-            if self.shuffle:
-                rng = np.random.default_rng(np.random.SeedSequence([self.seed, self.epoch]))
-                perm = rng.permutation(n).astype(np.int64, copy=False)
-            else:
-                perm = np.arange(n, dtype=np.int64)
+            order = self.epoch_order(n)
             stop = n
             if self.drop_last:
                 stop = cursor + (remaining // self.world_size) * self.world_size
-            rows = np.ascontiguousarray(perm[cursor + self.rank : stop : self.world_size], dtype=np.int64)
+            rows = np.ascontiguousarray(order[cursor + self.slot : stop : self.world_size], dtype=np.int64)
         self._cache_key = key
         self._cache_rows = rows
         return rows
 
     def epoch_positions(self, n: int, cursor: int = 0) -> np.ndarray:
-        """Epoch-permutation positions of :meth:`epoch_rows` (the sample position keying transform randomness)."""
+        """Epoch-order positions of :meth:`epoch_rows` (the sample position keying transform randomness)."""
         return self._positions(cursor, 0, self.shard_size(n, cursor))
 
     def _positions(self, cursor: int, lo: int, hi: int) -> np.ndarray:
-        return int(cursor) + self.rank + self.world_size * np.arange(lo, hi, dtype=np.int64)
+        return int(cursor) + self.slot + self.world_size * np.arange(lo, hi, dtype=np.int64)
 
     def batch_rows(
         self, n: int, batch_size: int, batch_index: int, *, drop_last: bool | None = None, cursor: int = 0
@@ -409,7 +496,7 @@ class EpochSampler(Sampler):
     def batch_positions(
         self, n: int, batch_size: int, batch_index: int, *, drop_last: bool | None = None, cursor: int = 0
     ) -> np.ndarray:
-        """Epoch-permutation positions of :meth:`batch_rows`, in O(batch) without touching the permutation."""
+        """Epoch-order positions of :meth:`batch_rows`, in O(batch) without touching the order."""
         shard = self.shard_size(n, cursor)
         start = batch_index * batch_size
         stop = min(start + batch_size, shard)
@@ -442,17 +529,22 @@ class EpochSampler(Sampler):
         # Freeze resolved (rank, world_size) for spawned workers and omit the cached permutation array.
         return {
             "_num_samples": self._num_samples,
-            "shuffle": self.shuffle,
+            "order": self.order,
             "seed": self.seed,
             "epoch": self.epoch,
             "rank": self.rank,
             "world_size": self.world_size,
             "drop_last": self.drop_last,
+            "layout": self.layout,
+            "num_streams": self.num_streams,
+            "window": self.window,
+            "ranks_per_node": self.ranks_per_node,
         }
 
     def __setstate__(self, state: dict) -> None:
         self._num_samples = state["_num_samples"]
-        self.shuffle = state["shuffle"]
+        self.order = state["order"]
+        self.shuffle = self.order != "sequential"
         self.seed = state["seed"]
         self.epoch = state["epoch"]
         self._rank_arg = state["rank"]
@@ -460,62 +552,108 @@ class EpochSampler(Sampler):
         self.rank = state["rank"]
         self.world_size = state["world_size"]
         self.drop_last = state["drop_last"]
+        self._init_locality(state["layout"], state["num_streams"], state["window"], state["ranks_per_node"])
         self._cache_key = None
         self._cache_rows = None
 
     def __repr__(self) -> str:
+        shuffle = {"sequential": False, "uniform": True}.get(self.order, self.order)
+        extra = ""
+        if self.order == "windowed":
+            streams = default_num_streams(self.layout.num_shards) if self.num_streams is None else self.num_streams
+            extra = (
+                f", shards={self.layout.num_shards}, num_streams={streams}, window={self.window}, "
+                f"ranks_per_node={self.ranks_per_node}"
+            )
         return (
-            f"EpochSampler(num_samples={self._num_samples}, shuffle={self.shuffle}, seed={self.seed}, "
-            f"epoch={self.epoch}, rank={self.rank}, world_size={self.world_size}, drop_last={self.drop_last})"
+            f"EpochSampler(num_samples={self._num_samples}, shuffle={shuffle!r}, seed={self.seed}, "
+            f"epoch={self.epoch}, rank={self.rank}, world_size={self.world_size}, drop_last={self.drop_last}{extra})"
         )
+
+
+def _epoch_sampler(
+    num_samples: int | None,
+    shuffle: bool | str,
+    *,
+    seed: int,
+    epoch: int,
+    rank: int | None,
+    world_size: int | None,
+    drop_last: bool,
+    shards: ShardsArg = None,
+    source: Any = None,
+    dataset_bytes: Any = None,
+    num_streams: int | None = None,
+    window: int = DEFAULT_WINDOW,
+    ranks_per_node: int | None = None,
+) -> EpochSampler:
+    """An ``EpochSampler`` for a ``shuffle`` argument, resolving ``True`` / ``"auto"`` against the source and the size."""
+    r, w = _resolve_distributed(rank, world_size)
+    g = ranks_per_node if ranks_per_node is not None else detect_ranks_per_node(w)
+    layout = None
+    if shuffle == "windowed" or shuffle == "auto":
+        layout = resolve_layout(shards)
+    mode = resolve_shuffle(shuffle, source=source, dataset_bytes=dataset_bytes, world_size=w, ranks_per_node=g)
+    if mode == "windowed" and layout is None and shuffle == "auto":
+        mode = "uniform"
+    return EpochSampler(
+        num_samples,
+        shuffle={"sequential": False, "uniform": True, "windowed": "windowed"}[mode],
+        seed=seed,
+        epoch=epoch,
+        rank=r,
+        world_size=w,
+        drop_last=drop_last,
+        shards=layout,
+        num_streams=num_streams,
+        window=window,
+        ranks_per_node=g,
+    )
 
 
 def coerce_sampler(
     sampler: Sampler | str | None,
     *,
     num_samples: int | None = None,
-    shuffle: bool = False,
+    shuffle: bool | str = False,
     seed: int = 0,
     epoch: int = 0,
     rank: int | None = None,
     world_size: int | None = None,
     drop_last: bool = False,
+    shards: ShardsArg = None,
+    source: Any = None,
+    dataset_bytes: Any = None,
+    num_streams: int | None = None,
+    window: int = DEFAULT_WINDOW,
+    ranks_per_node: int | None = None,
 ) -> Sampler:
-    """Resolve a sampler spec (``Sampler`` instance, string name, or ``None``) into a ``Sampler``."""
+    """Resolve a sampler spec (``Sampler`` instance, string name, or ``None``) into a ``Sampler``.
+
+    ``shuffle`` is ``False`` (sequential), ``True`` (uniform; warns once when that would thrash the node cache),
+    ``"uniform"``, ``"windowed"`` (locality-aware, needs ``shards``) or ``"auto"`` (windowed when ``dataset_bytes``
+    exceeds what ``source`` can cache, else uniform); see :mod:`stable_datasets.loading.locality`. ``shards`` is a
+    :class:`~stable_datasets.loading.locality.ShardLayout` or a function returning one (called only for a windowed order).
+    """
     if isinstance(sampler, Sampler):
         return sampler
+    locality = {
+        "shards": shards,
+        "source": source,
+        "dataset_bytes": dataset_bytes,
+        "num_streams": num_streams,
+        "window": window,
+        "ranks_per_node": ranks_per_node,
+    }
+    common = {"seed": seed, "epoch": epoch, "rank": rank, "world_size": world_size, "drop_last": drop_last}
     if sampler is None:
-        return EpochSampler(
-            num_samples,
-            shuffle=shuffle,
-            seed=seed,
-            epoch=epoch,
-            rank=rank,
-            world_size=world_size,
-            drop_last=drop_last,
-        )
+        return _epoch_sampler(num_samples, shuffle, **common, **locality)
     if isinstance(sampler, str):
         key = sampler.lower().replace("-", "_")
         if key == "epoch":
-            return EpochSampler(
-                num_samples,
-                shuffle=True,
-                seed=seed,
-                epoch=epoch,
-                rank=rank,
-                world_size=world_size,
-                drop_last=drop_last,
-            )
+            return _epoch_sampler(num_samples, True if shuffle in (False, None) else shuffle, **common, **locality)
         if key == "sequential":
-            return EpochSampler(
-                num_samples,
-                shuffle=False,
-                seed=seed,
-                epoch=epoch,
-                rank=rank,
-                world_size=world_size,
-                drop_last=drop_last,
-            )
+            return _epoch_sampler(num_samples, False, **common, **locality)
         if key == "uniform":
             return Uniform()
         if key == "weighted":

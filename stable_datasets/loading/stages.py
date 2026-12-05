@@ -6,7 +6,7 @@ A CUDA loader splits every batch across two kinds of process so no worker ever c
   GPU (a plain Python / PIL / numpy callable, ``Tokenize``, ...). It hands a :class:`StagedBatch` of CPU tensors to the
   main process through PyTorch's shared-memory IPC (pinned by its ``pin_memory`` thread).
 * **CUDA stage** (the main process, one dedicated ``torch.cuda.Stream`` per loader, reused by every epoch):
-  non-blocking host-to-device copy, Site-1 GPU decode and Site-2 fused views. :func:`prefetch_cuda` runs it one batch
+  non-blocking host-to-device copy, GPU decode and view-stage fused views. :func:`prefetch_cuda` runs it one batch
   ahead of the consumer, so GPU decode and views overlap the consumer's compute on the default stream.
 """
 
@@ -138,17 +138,17 @@ class StagedBatch:
 
     ``kind``:
       * ``"ready"``: ``batch`` is a finished CPU batch; the CUDA stage only copies it to the device.
-      * ``"view"``: dataset-backed; ``src`` holds the stacked source tensors, ``params`` the drawn Site-2 parameters and
+      * ``"view"``: dataset-backed; ``src`` holds the stacked source tensors, ``params`` the drawn view-stage parameters and
         ``extras`` the collated passthrough columns. The CUDA stage runs the fused views.
       * ``"codec"``: codec-planned; ``plan`` plus the fetched compressed ``buf`` / ``piece_start`` (contiguous uint8 /
-        int64 tensors). The CUDA stage runs Site-1 GPU decode and Site-2. When the Site-1 entry has a CPU ``prepare``
+        int64 tensors). The CUDA stage runs GPU decode and the views. When the decode-stage entry has a CPU ``prepare``
         half, the worker ran it: ``canvas`` holds its result (offsets as tensors), ``plan`` is ``Plan.slim()`` and
         ``piece_start`` is empty, so the main process unpickles a few KB instead of every unit's arrays. ``views`` is the
-        Site-2 half of the same idea: every view's launch arrays packed into one buffer
-        (:func:`stable_datasets.fast.views.prepare_view_launches`), so the main process makes one host-to-device copy
+        view-stage half of the same idea: every view's launch arrays packed into one buffer
+        (:func:`stable_datasets.transforms.kernels.views.prepare_view_launches`), so the main process makes one host-to-device copy
         and no per-view parameter extraction.
       * ``"hybrid"``: codec-planned and decoded on the CPU; ``src["canvas"]`` is the padded pixel canvas after the CPU
-        prefix, ``params`` its geometry and the drawn Site-2 parameters. The CUDA stage runs the fused Site-2 view.
+        prefix, ``params`` its geometry and the drawn view-stage parameters. The CUDA stage runs the fused view.
     """
 
     kind: Literal["ready", "view", "codec", "hybrid"]
@@ -271,6 +271,19 @@ def pack_staged(staged: StagedBatch, *, threshold: int = COALESCE_BYTES) -> Stag
     return PackedStaged(skeleton, buf)
 
 
+def empty_bytes(n: int, *, pinned: bool) -> Any:
+    """An uninitialised ``uint8`` tensor of ``n`` bytes for a fetch to read into, so the bytes need no further copy: shared
+    memory when not ``pinned`` (a worker's batch then crosses to the main process by file descriptor), else pinned host
+    memory when CUDA is there (the host-to-device copy then needs no staging copy; torch's pinned allocator keeps the
+    block for the next batch once the copies out of it are done, so after warm-up this allocates nothing)."""
+    import torch
+
+    if pinned:
+        return torch.empty(n, dtype=torch.uint8, pin_memory=torch.cuda.is_available())
+    storage = torch.UntypedStorage._new_shared(n)
+    return torch.empty(0, dtype=torch.uint8).set_(storage, 0, (n,))
+
+
 def unpack_staged(batch: Any) -> Any:
     """``batch`` as a :class:`StagedBatch` (a no-op unless it is still a :class:`PackedStaged`)."""
     return batch.unpack() if isinstance(batch, PackedStaged) else batch
@@ -280,13 +293,13 @@ class _TorchCuda:
     """The ``torch.cuda`` surface :func:`prefetch_cuda` uses (injectable so stream ordering is testable without a GPU)."""
 
     @staticmethod
-    def Stream(device: Any):  # noqa: N802
+    def Stream(device: Any):
         import torch
 
         return torch.cuda.Stream(device=device)
 
     @staticmethod
-    def Event():  # noqa: N802
+    def Event():
         import torch
 
         return torch.cuda.Event()
@@ -302,6 +315,44 @@ class _TorchCuda:
         import torch
 
         return torch.cuda.current_stream(device)
+
+
+PIN_AHEAD_MIN_BYTES = 16 * 1024 * 1024
+"""Shipped bytes per batch from which :func:`pin_ahead` beats ``DataLoader(pin_memory=True)`` (A6000, 3-way A/B: 1.26x at
+32 MB; below 16 MB the DataLoader's own pin thread wins or ties: 1.00x-1.22x for 3-9 MB batches)."""
+
+
+def pin_ahead(source: Iterator[Any], device: Any, *, threads: int = 3) -> Iterator[Any]:
+    """``source``'s batches page-locked by ``threads`` threads in parallel, in order, ``threads`` batches ahead.
+
+    ``DataLoader(pin_memory=True)`` has one thread that receives every worker's batch and copies it into page-locked
+    memory, one batch at a time: receiving maps the worker's fresh shared memory (a page fault per 4 KB) and the copy
+    reads it, so for a 32 MB batch that thread alone takes about 14 ms and caps the loader near 70 batches per second
+    no matter how many workers run. Receiving stays in the caller's thread; the copies release the GIL and overlap.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    import torch
+
+    dev = torch.device(device)
+    if dev.type == "cuda" and dev.index is None:  # set_device needs an index
+        dev = torch.device("cuda", torch.cuda.current_device())
+    pool = ThreadPoolExecutor(
+        threads,
+        thread_name_prefix="sds-pin",
+        initializer=torch.cuda.set_device if dev.type == "cuda" else None,
+        initargs=(dev,) if dev.type == "cuda" else (),
+    )
+    pending: deque[Any] = deque()
+    try:
+        for staged in source:
+            pending.append(pool.submit(staged.pin_memory))
+            if len(pending) >= threads:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def _record_stream(obj: Any, stream: Any) -> None:
@@ -323,6 +374,7 @@ def prefetch_cuda(
     *,
     runtime: Any = None,
     streams: dict[str, Any] | None = None,
+    on_done: Callable[[], None] | None = None,
 ) -> Iterator[Any]:
     """Run ``finish`` (H2D + GPU decode + views) on a dedicated CUDA stream, one batch ahead of the consumer.
 
@@ -335,6 +387,9 @@ def prefetch_cuda(
     computes on the default stream. Before yielding, the consumer's current stream waits on the loader stream and every
     CUDA tensor is ``record_stream``-ed on it, so the caching allocator never reuses their memory early. Host buffers
     stay referenced until the stream's event for them completes (a non-blocking copy may still be reading them).
+
+    ``on_done`` runs once the last batch has been yielded and the consumer asked for more: a check a decoder deferred
+    past its final batch. It does not run when the iterator is closed early or an exception is propagating.
     """
     rt = _TorchCuda if runtime is None else runtime
     key = str(device)
@@ -367,6 +422,8 @@ def prefetch_cuda(
                 in_flight.popleft()
             yield pending
             pending = upcoming
+        if on_done is not None:
+            on_done()
     finally:
         stream.synchronize()
         in_flight.clear()

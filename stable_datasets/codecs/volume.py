@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from ..fallbacks import warn_once
+from ..core.fallbacks import warn_once
 from .base import Units, cover_grid_or_regions, grid_cover, ragged_unit_ranges
 from .chunks import COMPRESSIONS, _compressor, _decompressor, chunk_boxes
 from .prepare import Prep
@@ -180,13 +180,18 @@ def resample(array: np.ndarray, spacing, target, *, order: int = 1) -> np.ndarra
 class VolumePrep(Prep):
     """spacing: target voxel spacing in mm along (D, H, W) (a number for all three); a volume with a different spacing
     is resampled, and one with no spacing is an error. dtype: the stored dtype. order: spline order of the resampling
-    (0 for label maps, the default 1 for images)."""
+    (0 for label maps, the default 1 for images). chunk, compression, level: how the volume is chunked and compressed
+    when ``materialize`` writes it (None: the column's own)."""
 
     feature = "Volume"
+    stored_format = "volume"
 
     spacing: tuple[float, float, float] | float | None = None
     dtype: str | None = None
     order: int = 1
+    chunk: int | tuple[int, int, int] | None = None
+    compression: str | None = None
+    level: int | None = None
 
     def __post_init__(self):
         if self.spacing is not None:
@@ -199,6 +204,10 @@ class VolumePrep(Prep):
             np.dtype(self.dtype)
         if self.order not in range(6):
             raise ValueError(f"order must be a spline order 0..5, got {self.order!r}")
+        if self.chunk is not None:
+            object.__setattr__(self, "chunk", chunk_shape(self.chunk))
+        if self.compression is not None and self.compression not in COMPRESSIONS:
+            raise ValueError(f"compression must be one of {COMPRESSIONS}, got {self.compression!r}")
 
     def __call__(self, raw) -> VolumeData:
         vol = load_volume(raw)
@@ -213,7 +222,12 @@ class VolumePrep(Prep):
         return VolumeData(np.ascontiguousarray(array), spacing, vol.affine)
 
     def output_feature(self, feature):
-        return feature
+        """``feature`` with this prep's chunking, compression, spacing and (image volumes) dtype."""
+        settings = {"chunk": self.chunk, "compression": self.compression, "level": self.level, "spacing": self.spacing}
+        if feature.kind != "label":
+            settings["dtype"] = self.dtype
+        settings = {k: v for k, v in settings.items() if v is not None}
+        return feature.replace(**settings) if settings else feature
 
 
 def _cast(array: np.ndarray, dtype: np.dtype) -> np.ndarray:
@@ -300,7 +314,9 @@ def decode_region(chunks: Mapping[int, bytes], meta: Mapping, box, *, allow_miss
 # -- the codec ----------------------------------------------------------------------------------------------------
 
 
-_NVCOMP_ALGORITHMS = {"zstd": "Zstd", "lz4": "LZ4"}
+# nvcomp's RAW LZ4 reads the LZ4 block format; the store's lz4 chunks are lz4 frames, so only zstd frames are decoded
+# on the GPU.
+_NVCOMP_ALGORITHMS = {"zstd": "Zstd"}
 
 
 def nvcomp_available() -> bool:
@@ -313,26 +329,85 @@ def nvcomp_available() -> bool:
     return bool(torch.cuda.is_available())
 
 
+_codecs: dict = {}
+
+
+def nvcomp_codec(algorithm: str, stream: int | None = None):
+    """``(nvcomp module, Codec)`` for plain ``algorithm`` frames on ``stream`` (a ``cudaStream_t`` integer; default: nvcomp's
+    own). The chunks are bare frames, not nvcomp's native container, so the codec reads the RAW bitstream kind (nvcomp
+    5.x and 6.x both default to ``NVCOMP_NATIVE`` and refuse them)."""
+    from nvidia import nvcomp
+
+    key = (id(nvcomp), algorithm, stream)
+    hit = _codecs.get(key)
+    if hit is None:
+        kw: dict = {}
+        raw = getattr(getattr(nvcomp, "BitstreamKind", None), "RAW", None)
+        if raw is not None:
+            kw["bitstream_kind"] = raw
+        if stream is not None:
+            kw["cuda_stream"] = int(stream)
+        if len(_codecs) >= 8:
+            _codecs.pop(next(iter(_codecs)))
+        hit = _codecs[key] = (nvcomp, nvcomp.Codec(algorithm=algorithm, **kw))
+    return hit
+
+
+def nvcomp_alignment(algorithm: str, stream: int | None = None) -> int:
+    """The byte alignment nvcomp needs of every compressed chunk and every output buffer (1 when it does not say)."""
+    _, codec = nvcomp_codec(algorithm, stream)
+    getter = getattr(codec, "get_required_decompression_alignment", None)
+    return max(1, int(getter())) if getter is not None else 1
+
+
+def nvcomp_decode_into(
+    algorithm: str, src, src_off, src_len, dst, dst_off, dst_len, stream: int | None = None
+) -> None:
+    """Decompress the chunks ``src[src_off[i] : src_off[i] + src_len[i]]`` of one device ``uint8`` tensor into the slots
+    ``dst[dst_off[i] : dst_off[i] + dst_len[i]]`` of another, in one nvcomp call. nvcomp 6.x takes and gives a
+    ``BatchArray`` (here ``as_arrays`` carves both tensors); 5.x takes lists of ``Array``."""
+    nvcomp, codec = nvcomp_codec(algorithm, stream)
+    src_off, src_len = [int(v) for v in src_off], [int(v) for v in src_len]
+    dst_off, dst_len = [int(v) for v in dst_off], [int(v) for v in dst_len]
+    kw = {} if stream is None else {"cuda_stream": int(stream)}
+    if hasattr(nvcomp, "BatchArray"):
+        codec.decode(nvcomp.as_arrays(src, src_off, src_len, **kw), out=nvcomp.as_arrays(dst, dst_off, dst_len, **kw))
+    else:
+        codec.decode(
+            [nvcomp.as_array(src[o : o + n], **kw) for o, n in zip(src_off, src_len)],
+            out=[nvcomp.as_array(dst[o : o + n], **kw) for o, n in zip(dst_off, dst_len)],
+        )
+
+
+def nvcomp_decode(algorithm: str, tensors) -> list:
+    """Each device ``uint8`` tensor of ``tensors`` decompressed, as device ``uint8`` tensors (nvcomp 5.x lists or 6.x
+    ``BatchArray``)."""
+    import torch
+
+    nvcomp, codec = nvcomp_codec(algorithm)
+    if hasattr(nvcomp, "BatchArray"):
+        decoded = codec.decode(nvcomp.as_arrays(list(tensors)))
+    else:
+        decoded = codec.decode([nvcomp.as_array(t) for t in tensors])
+    return [torch.as_tensor(decoded[i]).reshape(-1).view(torch.uint8) for i in range(len(tensors))]
+
+
 def _gpu_decompress(blobs: Sequence[bytes], compression: str) -> list[bytes] | None:
     """The chunks decompressed together on the GPU by nvcomp, or None (use the CPU) when nvcomp cannot."""
     algorithm = _NVCOMP_ALGORITHMS.get(compression)
     if algorithm is None or not nvcomp_available():
         warn_once(
             "nvcomp:unavailable",
-            "VolumeChunks(gpu=True) needs the nvcomp package, CUDA and zstd or lz4 chunks: decompressing on the CPU",
+            "VolumeChunks(gpu=True) needs the nvcomp package, CUDA and zstd chunks: decompressing on the CPU",
             fix="pip install nvidia-nvcomp-cu12 on a CUDA node (or pass gpu=False to silence this)",
             stacklevel=3,
         )
         return None
     try:
         import torch
-        from nvidia import nvcomp
 
-        codec = nvcomp.Codec(algorithm=algorithm)
-        decoded = codec.decode(
-            [nvcomp.as_array(torch.frombuffer(bytearray(b), dtype=torch.uint8).cuda()) for b in blobs]
-        )
-        return [torch.as_tensor(d, device="cuda").cpu().numpy().tobytes() for d in decoded]
+        decoded = nvcomp_decode(algorithm, [torch.frombuffer(bytearray(b), dtype=torch.uint8).cuda() for b in blobs])
+        return [d.cpu().numpy().tobytes() for d in decoded]
     except Exception as e:  # a failed GPU decode is never a failed batch: the CPU decodes it
         warn_once(
             "nvcomp:failed",

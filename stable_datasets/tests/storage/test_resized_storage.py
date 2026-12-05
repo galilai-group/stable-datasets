@@ -17,11 +17,11 @@ torch = pytest.importorskip("torch")
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import jpeg_restart
-from stable_datasets.dataset import StableDataset
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value
 from stable_datasets.loading import PlanLoader
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Value
 from stable_datasets.storage import ResizedImageStorage, RowStorage, layout_class
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401  (a pytest fixture)
 
@@ -137,8 +137,8 @@ def test_loader_is_a_plan_loader_in_codec_plan_mode_with_fast_paths(tmp_path):
     assert isinstance(loader, PlanLoader)
     text = str(loader.explain())
     assert "mode='codec-plan'" in text and "backend='jpeg-restart'" in text
-    assert "site-1 decode FAST[jpeg_restart.cpu_canvas]" in text and "partial_decode=True" in text
-    assert "site-2 view FAST[img2d.dense_ssl.cpu]" in text
+    assert "decode stage FAST[jpeg_restart.cpu_canvas]" in text and "partial_decode=True" in text
+    assert "view stage FAST[img2d.dense_ssl.cpu]" in text
 
 
 def test_loader_decodes_the_stored_pixels(tmp_path):
@@ -242,7 +242,7 @@ def test_materialized_dataset_end_to_end_through_the_fast_loader(tmp_path):
     assert isinstance(ds.storage, ResizedImageStorage)
     tf = T.Compose(T.RandomResizedCrop(16, scale=(0.3, 0.9)), T.Flip(p=0.5), T.Normalize())
     loader = ds.loader(5, transforms=tf, shuffle=True, seed=1, drop_last=True)
-    assert "site-1 decode FAST[jpeg_restart.cpu_canvas]" in str(loader.explain())
+    assert "decode stage FAST[jpeg_restart.cpu_canvas]" in str(loader.explain())
     batches = list(loader)
     assert len(batches) == 2 and all(b["image"].shape == (5, 3, 16, 16) for b in batches)
     assert all(b["label"].tolist() == [r % 2 for r in b["record"].tolist()] for b in batches)

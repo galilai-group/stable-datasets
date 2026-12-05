@@ -1,4 +1,4 @@
-"""``PerformanceWarning`` (H.2): every fallback warns once per reason with a fix, shows up in ``explain()``, and the
+"""``PerformanceWarning``: every fallback warns once per reason with a fix, shows up in ``explain()``, and the
 zero-compile CPU paths (``os.pread`` thread pool, Pillow JPEG encoding, numba re-coding) work on a node with no
 compiler, no libjpeg headers and no ``jpegtran``."""
 
@@ -17,15 +17,16 @@ import torch
 from PIL import Image
 
 import stable_datasets
-from stable_datasets import PerformanceWarning, _native
-from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_restart, reset_image_prep_stats
+from stable_datasets import PerformanceWarning
+from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_restart, reset_image_prep_stats, video_decode
 from stable_datasets.codecs import volume as volume_codec
-from stable_datasets.fallbacks import active_fallbacks, reset_fallbacks, warn_once
-from stable_datasets.fast import registry, trailing, video_decode
-from stable_datasets.fast.views import runners
+from stable_datasets.core import _native
+from stable_datasets.core.fallbacks import active_fallbacks, reset_fallbacks, warn_once
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner
-from stable_datasets.sources import LocalSource, preads
+from stable_datasets.storage.sources import LocalSource, preads
 from stable_datasets.transforms import Compose, Normalize, RandomCrop
+from stable_datasets.transforms.kernels import registry, trailing
+from stable_datasets.transforms.kernels.views import runners
 
 
 def messages(rec):
@@ -168,6 +169,17 @@ def test_pread_fallback_matches_the_c_helper_byte_for_byte(blobs, no_compiler):
     assert len(messages(rec)) == 1
     assert "install a C compiler" in messages(rec)[0] and "build-essential" in messages(rec)[0]
     src.close()
+
+
+def test_cpu_canvas_decode_falls_back_to_numpy_with_a_warning(no_compiler):
+    no_compiler()
+    canvas = np.zeros((8, 8, 3), np.uint8)
+    one = np.zeros(1, np.int64)
+    with pytest.warns(PerformanceWarning, match="about 20x slower") as rec:
+        assert not jpeg_restart.decode_mcus(np.zeros(4, np.uint8), np.zeros(4, np.uint8), one, one, one, canvas, 24, 3)
+    assert "install a C compiler" in messages(rec)[0]
+    assert "native:jpeg_restart:decode" in active_fallbacks()
+    assert not canvas.any()
 
 
 def test_pread_fallback_warns_once_per_process_not_per_source(blobs, no_compiler):
@@ -457,13 +469,10 @@ def test_missing_pyav_warns_once_and_uses_the_reference_decoder(monkeypatch):
 
 
 def test_gpu_h264_batch_the_triton_decoder_cannot_take_warns_once_per_reason(monkeypatch):
-    from stable_datasets.fast import gpu_h264
-
-    def refuse(clips):
+    def refuse(*a):
         raise ValueError("videos of several coded sizes")
 
-    monkeypatch.setattr(gpu_h264, "prepare_samples", refuse)
-    monkeypatch.setattr(video_decode, "_clips", lambda *a: [])
+    monkeypatch.setattr(video_decode, "prepare_h264_batch", refuse)
     monkeypatch.setattr(video_decode, "_canvas_shape", lambda *a: (0, 1, 1, 1))
     monkeypatch.setattr(video_decode, "fast_decode_h264_cpu", lambda *a, **k: "cpu canvas")
     with warnings.catch_warnings(record=True) as rec:
@@ -515,7 +524,7 @@ def make_loader(records):
 @pytest.fixture
 def records(tmp_path):
     pytest.importorskip("numba")
-    from stable_datasets.tests.fast.test_fast_equivalence import build_heterogeneous_jpeg_store
+    from stable_datasets.tests.kernels.test_fast_equivalence import build_heterogeneous_jpeg_store
 
     return build_heterogeneous_jpeg_store(tmp_path)[0]
 
@@ -532,11 +541,16 @@ def test_explain_lists_the_fallbacks_active_in_one_place(records, no_compiler):
             fix="pip install triton",
         )
         report = loader.explain(analyze=True)
-    assert [k for k, _ in report.fallbacks] == ["fast:demo.gpu_view", "native:pread_many"]
+    assert [k for k, _ in report.fallbacks] == [
+        "fast:demo.gpu_view",
+        "native:pread_many",
+        "native:jpeg_restart:decode",
+    ]
     text = str(report)
-    assert "fallbacks (2): slower paths active in this process (PerformanceWarning)" in text
+    assert "fallbacks (3): slower paths active in this process (PerformanceWarning)" in text
     assert "- [fast:demo.gpu_view] FAST path 'demo.gpu_view' is unavailable" in text
     assert "- [native:pread_many] batched reads run on a Python os.pread thread pool" in text
+    assert "- [native:jpeg_restart:decode] decoding restart-coded JPEGs on the CPU runs in numpy" in text
     assert "install a C compiler" in text
     assert "stable_datasets: " not in text
     assert report.analyze is not None and report.analyze.pread_calls > 0

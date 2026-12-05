@@ -3,7 +3,7 @@
 import tarfile
 from pathlib import PurePosixPath
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -13,7 +13,7 @@ from stable_datasets.schema import (
     Image,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 from ._imagenet_rgb import to_rgb_bytes
 from ._imagenet_wnids import IN1K_CLASSES

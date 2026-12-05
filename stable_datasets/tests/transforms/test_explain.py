@@ -43,7 +43,7 @@ def test_explain_clean_pipelines_emit_no_warnings():
     assert rep_c.partial_decode is True
     assert "Flip -> RandomResizedCrop" in rep_c.branches[0].decode_site
 
-    # 3. Sparse PatchMask LeVJEPA MultiView (C2 view-level contrast pivot enables sparse-only decode)
+    # 3. Sparse PatchMask LeVJEPA MultiView (the view-level contrast pivot enables sparse-only decode)
     levjepa = T.MultiView(
         {
             "global": T.Compose(

@@ -5,16 +5,15 @@ Times, per batch, the three pieces of CPU work that sit between the sampler and 
 
 * ``Planner.plan()``: rows, drawn params, regions, unit cover and coalesced reads (runs in a CPU DataLoader worker);
 * canvas prepare (``prepare_canvas``): per-sample header lookup, canvas geometry and per-MCU offsets that the GPU
-  decode kernels consume (``_prepare_canvas_plan`` before the worker stage owned it; it ran in the main process);
-* ``draw_batch`` / ``draw_counter`` / ``draw_per_gen``: the chain's parameter draw with one batch ``Generator`` (before
-  per-sample keyed randomness), with the vectorized counter-based per-sample RNG that makes resume exact
-  (``SampleRngs``), and with the slow per-sample ``Generator`` fallback; ``plan_per_sample`` is ``plan()`` driven by
-  ``SampleRngs``;
+  decode kernels consume (run in a CPU worker);
+* ``draw_batch`` / ``draw_counter`` / ``draw_per_gen``: the chain's parameter draw with one batch ``Generator``, with
+  the vectorized counter-based per-sample RNG that makes resume exact (``SampleRngs``), and with the slow per-sample
+  ``Generator`` fallback; ``plan_per_sample`` is ``plan()`` driven by ``SampleRngs``;
 * ``fetch``: the compressed-byte reads of the plan;
 * ``main_unpickle_full`` / ``main_unpickle_slim``: what the main process pays to receive the plan from a worker. The
   full ``Plan`` carries every unit's arrays; ``Plan.slim()`` plus the prepared canvas (offsets as shared-memory
-  tensors) is what a CUDA ``bytes`` stage ships now. ``main_before`` = unpickle full + prepare; ``main_after`` =
-  unpickle slim.
+  tensors) is what a CUDA ``bytes`` stage ships. ``main_before`` = unpickle full + prepare (the full-plan route);
+  ``main_after`` = unpickle slim (the slim route).
 
     python profiling/planner_microbench.py [--batch 128] [--reps 20] [--images 500] [--json out.json]
 
@@ -38,7 +37,7 @@ import numpy as np
 from stable_datasets.codecs import RestartJpeg
 from stable_datasets.loading import Planner, Records, fetch
 from stable_datasets.loading._rng import SampleRngs
-from stable_datasets.sources import LocalSource
+from stable_datasets.storage.sources import LocalSource
 from stable_datasets.transforms import (
     ColorJitter,
     Compose,
@@ -54,8 +53,8 @@ from stable_datasets.transforms import (
 
 def build_store(tmp: Path, *, images: int, distinct: int, size: int) -> tuple[Records, LocalSource]:
     from stable_datasets.codecs import jpeg_restart as fcodec
-    from stable_datasets.tests.fast.test_fast_equivalence import _natural_img
-    from stable_datasets.tests.fast.test_gpu_jpeg import restart_coded
+    from stable_datasets.tests.codecs.test_gpu_jpeg import restart_coded
+    from stable_datasets.tests.kernels.test_fast_equivalence import _natural_img
 
     rng = np.random.default_rng(0)
     coded = []
@@ -126,16 +125,16 @@ class _CountingKernel:
 
 @contextlib.contextmanager
 def fake_cuda_site2(counts: dict[str, int]):
-    """Run the CUDA Site-2 launch path (``_launch_canvas_triton``) on CPU tensors with no-op kernels.
+    """Run the CUDA view-stage launch path (``_launch_canvas_triton``) on CPU tensors with no-op kernels.
 
-    Measures the main-process host work of Site-2 (parameter extraction, packing, tensor creation, launches) without
+    Measures the main-process host work of view-stage (parameter extraction, packing, tensor creation, launches) without
     a GPU. ``counts`` receives ``kernel_launches``, ``host_tensors`` (each ``as_tensor`` / ``tensor`` / ``from_numpy``
     of host data, one H2D copy each on a real device) and ``device_allocs``. Trailing ops (blur) are device work and are
     skipped.
     """
     import torch
 
-    from stable_datasets.fast.views import execute, kernels, runners
+    from stable_datasets.transforms.kernels.views import execute, kernels, runners
 
     for k in ("kernel_launches", "host_tensors", "device_allocs"):
         counts.setdefault(k, 0)
@@ -176,7 +175,7 @@ def fake_cuda_site2(counts: dict[str, int]):
 
 
 def site2_host(planner, plan, buf, piece_start, reps: int) -> dict[str, dict[str, float]]:
-    """Main-process host time and launch / tensor counts of the CUDA Site-2 stage, via :func:`fake_cuda_site2`.
+    """Main-process host time and launch / tensor counts of the CUDA view stage, via :func:`fake_cuda_site2`.
 
     ``site2_host`` extracts and packs every view's launch arrays in the main process (the stage as a loader without
     worker-side packing runs it). ``site2_prepare`` is that extraction and packing done in a CPU worker instead, and
@@ -187,9 +186,9 @@ def site2_host(planner, plan, buf, piece_start, reps: int) -> dict[str, dict[str
 
     import torch
 
-    from stable_datasets.fast import views
     from stable_datasets.loading.engine import _select_site1_decode, _select_site2_view
     from stable_datasets.loading.plan import decode_plan_canvas
+    from stable_datasets.transforms.kernels import views
 
     sel = _select_site1_decode(planner, "cpu", False)
     canvas, _, eff_params, _, _ = decode_plan_canvas(plan, planner, buf, piece_start, decode_fast=sel, device="cpu")
@@ -214,7 +213,7 @@ def site2_host(planner, plan, buf, piece_start, reps: int) -> dict[str, dict[str
         res.update({k: float(v) for k, v in per_batch.items()})
         return res
 
-    from stable_datasets.fast.trailing import run_trailing_ops, stage_trailing, trailing_arrays
+    from stable_datasets.transforms.kernels.trailing import run_trailing_ops, stage_trailing, trailing_arrays
 
     x = torch.rand(len(plan), 3, 32, 32)
     branch_params = [eff_params] if view_plan.kind == "single" else eff_params["branches"]
@@ -277,7 +276,7 @@ def main() -> None:
     ap.add_argument("--json", type=str, default=None)
     args = ap.parse_args()
 
-    from stable_datasets.fast import gpu_jpeg
+    from stable_datasets.codecs import gpu_jpeg
 
     prepare = gpu_jpeg.prepare_canvas
     out: dict[str, dict[str, dict[str, float]]] = {}

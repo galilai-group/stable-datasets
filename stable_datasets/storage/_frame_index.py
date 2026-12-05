@@ -91,7 +91,7 @@ class FrameIndex(RecordIndex):
             args = ([path] * len(frags), range(len(frags)), [data_fid] * len(frags), [side_fid] * len(frags),
                     [parts_dir] * len(frags))  # fmt: skip
             if workers is None:
-                from .._native import usable_cpus
+                from ..core._native import usable_cpus
 
                 workers = usable_cpus()
             if workers <= 1 or multiprocessing.current_process().daemon:  # daemonic processes cannot have children

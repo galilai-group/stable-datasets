@@ -7,7 +7,7 @@
 It is the row layout (one Lance row per example, so ``ds[i]`` and every other reader work) with each image column run
 through :class:`~stable_datasets.codecs.ImagePrep`, the one transcode ``materialize`` uses: images are only made
 smaller, and with a restart marker after every MCU each MCU decodes alone. ``loader`` reads that store through the
-planner (``Planner`` + ``RestartJpeg``), so the ``FAST`` decode and view paths apply, partial-MCU decoding included.
+planner (``Planner`` + ``RestartJpeg``), so the fused decode and view fast paths apply, partial-MCU decoding included.
 The planner addresses images by byte offset, so the first ``loader`` call packs each image column once next to the
 Lance dataset and indexes it (see :mod:`stable_datasets.storage.packed`).
 """
@@ -66,7 +66,7 @@ class ResizedImageStorage(RowStorage):
         return {name: dict(options) for name in self._columns(features)}
 
     def _columns(self, features) -> tuple[str, ...]:
-        from ..features.image import Image
+        from ..core.features.image import Image
 
         images = tuple(name for name, f in features.items() if isinstance(f, Image))
         columns = images if self.columns is None else self.columns
@@ -75,13 +75,17 @@ class ResizedImageStorage(RowStorage):
             raise ValueError(f"ResizedImageStorage needs Image columns; {bad or 'the dataset has none'} are not")
         return columns
 
+    def layout_meta(self, features) -> dict:
+        """The settings ``_metadata.json`` keeps for this layout."""
+        settings = {k: v for k, v in self.__dict__.items() if v is not None}
+        return {**settings, "columns": list(self._columns(features))}
+
     def write(self, generator, features, cache_dir, *, lineage=None, storage_options=None, errors=None, append=False):
-        """``errors``: an :class:`~stable_datasets.quarantine.ErrorPolicy` for the images that cannot be converted.
+        """``errors``: an :class:`~stable_datasets.core.quarantine.ErrorPolicy` for the images that cannot be converted.
         ``append``: add the rows to the store at ``cache_dir`` instead of replacing it."""
-        from ..materialize import convert
+        from ..core.materialize import convert
 
         prep = self.prep
-        settings = {k: v for k, v in self.__dict__.items() if v is not None}
         columns = self._columns(features)
         converted = convert(generator, features, dict.fromkeys(columns, prep), policy=errors)
         return write_lance_cache(
@@ -92,7 +96,7 @@ class ResizedImageStorage(RowStorage):
             lineage=lineage,
             storage_options=storage_options,
             layout=self.layout,
-            layout_meta={**settings, "columns": list(columns)},
+            layout_meta=self.layout_meta(features),
             append=append,
         )
 
@@ -113,7 +117,7 @@ class ResizedImageStorage(RowStorage):
         transforms=None,
         **kwargs,
     ):
-        """A :class:`~stable_datasets.loading.PlanLoader` over one image column through the planner, so ``FAST`` decode
+        """A :class:`~stable_datasets.loading.PlanLoader` over one image column through the planner, so fused decode
         and view paths (and partial-MCU decoding) apply. Batches hold the image (key ``column``), ``label`` (the
         ``label`` column of the dataset, if it has one) and the row ``record``. ``transforms`` is a pipeline of
         :mod:`stable_datasets.transforms`; the rest are :class:`PlanLoader` arguments."""

@@ -12,16 +12,18 @@ import sys
 import torch
 
 from .engine import (
+    _plan_for_batch,
     build_batch,
     build_dataset_batch,
     build_dataset_batch_staged,
     fetch_batch_bytes,
+    prefetch_plan,
     prepare_site2,
     stage_codec_hybrid,
     torch_default_convert,
 )
 from .plan import prepare_decode
-from .stages import StagedBatch, check_worker_stage_cpu, pack_staged
+from .stages import StagedBatch, check_worker_stage_cpu, empty_bytes, pack_staged
 
 
 def make_control(epoch: int, start: int, stop: int | None, *, shared: bool, cursor: int = 0) -> torch.Tensor:
@@ -71,9 +73,51 @@ def _for_worker_ipc(batch, backend):
     """Spawned workers hand jax batches to the parent as NumPy so no ``jax.Array`` is ever pickled over IPC."""
     if backend != "jax" or torch.utils.data.get_worker_info() is None:
         return batch
-    from ..fast.jax import to_numpy_batch
+    from ..transforms.kernels.jax import to_numpy_batch
 
     return to_numpy_batch(batch)
+
+
+class _Lookahead:
+    """Seeded prefetch for one worker: while it works on batch ``b``, the byte source (if it can ``prefetch``) is already
+    reading the next ``source.prefetch_batches`` batches the worker will build.
+
+    A batch is a function of ``(seed, epoch, b, cursor)``, so its plan is the same whenever it is made: the worker plans
+    ahead, hands the plan's reads to the source and keeps the plan for when its turn comes (no second planning). The reads
+    are exactly those the batch will issue, so each prefetched request is read once and none is wasted (the first batch of
+    an epoch is prefetched too, so it queues ahead of the rest and a read two batches share is counted for both). Sources without
+    ``prefetch`` (``LocalSource``) cost nothing.
+    """
+
+    def __init__(self, data, epoch: int, cursor: int, step: int, stop: int | None):
+        self.data, self.epoch, self.cursor, self.step, self.stop = data, epoch, cursor, step, stop
+        self.depth = int(getattr(data.source, "prefetch_batches", 0)) if hasattr(data.source, "prefetch") else 0
+        self.plans: dict = {}
+        if self.depth:
+            data.source.clear_prefetch()  # reads left over from an earlier epoch or iteration
+
+    def _make(self, b: int):
+        d = self.data
+        args = {"epoch": self.epoch, "reference": d.reference, "drop_last": d.drop_last, "cursor": self.cursor}
+        return _plan_for_batch(d.planner, d.batch_size, d.seed, b, **args)[0]
+
+    def plan(self, b: int):
+        """Batch ``b``'s plan, after starting the prefetch of the batches that follow it (``None``: not planned ahead)."""
+        if not self.depth:
+            return None
+        plan = self.plans.pop(b, None)
+        if plan is None:
+            plan = self._make(b)
+            prefetch_plan(
+                self.data.source, plan
+            )  # first in line; also keeps the reads of later batches from being stolen
+        for k in range(1, self.depth + 1):
+            ahead = b + k * self.step
+            if (self.stop is not None and ahead >= self.stop) or ahead in self.plans:
+                continue
+            self.plans[ahead] = ahead_plan = self._make(ahead)
+            prefetch_plan(self.data.source, ahead_plan)
+        return plan
 
 
 class PlanBatches(torch.utils.data.IterableDataset):
@@ -81,8 +125,8 @@ class PlanBatches(torch.utils.data.IterableDataset):
 
     ``stage`` selects what a worker does for a CUDA loader: ``"all"`` yields finished batches (CPU / JAX loaders),
     ``"ready"`` yields finished CPU batches for the CUDA stage to copy, ``"bytes"`` yields only the fetched compressed
-    bytes (Site-1 decode and views then run on the main-process CUDA stream), ``"hybrid"`` yields CPU-decoded canvases
-    (after the CPU-only prefix) whose fused Site-2 view runs on the main-process CUDA stream.
+    bytes (decode and views then run on the main-process CUDA stream), ``"hybrid"`` yields CPU-decoded canvases
+    (after the CPU-only prefix) whose fused view runs on the main-process CUDA stream.
     """
 
     def __init__(
@@ -130,7 +174,9 @@ class PlanBatches(torch.utils.data.IterableDataset):
         if self.stage == "bytes" and self.fused_views and not self.reference:
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
             bytes_views = _select_site2_view(self.planner.chain, "cpu", False, modality=mod)[2]
+        lookahead = _Lookahead(self, epoch, cursor, nw, stop)
         while stop is None or b < stop:
+            plan = lookahead.plan(b)
             if self.stage == "hybrid":
                 yield _handoff(
                     stage_codec_hybrid(
@@ -146,9 +192,16 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         drop_last=self.drop_last,
                         pad_value=self.pad_value,
                         decode_fast=hybrid_decode,
+                        plan=plan,
                     )
                 )
             elif self.stage == "bytes":
+                volume = getattr(self.planner.codec, "name", None) == "volume-chunks"
+                held = None
+                if volume:
+                    if plan is None:
+                        plan = lookahead._make(b)
+                    held = empty_bytes(int(plan.reads.size.sum()), pinned=info is None)
                 plan, buf, piece_start = fetch_batch_bytes(
                     self.planner,
                     self.source,
@@ -159,6 +212,8 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     cursor=cursor,
                     reference=self.reference,
                     drop_last=self.drop_last,
+                    plan=plan,
+                    out=None if held is None else held.numpy(),
                 )
                 prepared = prepare_decode(plan, self.planner, buf, piece_start, bytes_decode)
                 if prepared is None:
@@ -166,7 +221,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         "codec",
                         index=b,
                         plan=plan,
-                        buf=torch.from_numpy(buf),
+                        buf=held if held is not None else torch.from_numpy(buf),
                         piece_start=torch.from_numpy(piece_start),
                     )
                 else:
@@ -174,7 +229,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         "codec",
                         index=b,
                         plan=plan.slim(),
-                        buf=torch.from_numpy(buf),
+                        buf=held if held is not None else torch.from_numpy(buf),
                         piece_start=torch.zeros(0, dtype=torch.int64),
                         canvas=prepared.to_tensors() if hasattr(prepared, "to_tensors") else prepared,
                         views=prepare_site2(plan, self.planner, prepared, bytes_views),
@@ -201,6 +256,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     backend=self.backend,
                     layout=self.layout,
                     fused_views=self.fused_views,
+                    plan=plan,
                 )
                 if self.stage == "ready":
                     staged = StagedBatch("ready", index=b, batch=torch_default_convert(batch))

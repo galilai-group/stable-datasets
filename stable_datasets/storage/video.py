@@ -12,8 +12,8 @@ from .base import Storage, register_layout
 
 
 if TYPE_CHECKING:
-    from ..cache import CacheOpenResult, LanceCacheMeta
-    from ..schema import Features
+    from ..core.cache import CacheOpenResult, LanceCacheMeta
+    from ..core.schema import Features
 
 
 @register_layout
@@ -27,13 +27,13 @@ class VideoStorage(Storage):
     ``codec="h264"`` (alias ``"mp4"``, the default) keeps one H.264 MP4 per video, re-encoded so that every
     ``keyint``-th frame is a keyframe a clip can start on with no earlier frame decoded, every video coded at one
     size (``canvas``; portrait videos transposed, readers return each video as it was) and decodable on the GPU
-    (``fast.gpu_h264``) as well as by ffmpeg or NVDEC. ``codec="jpeg"`` (alias ``"restart-jpeg"``) keeps every frame
+    (``codecs.gpu_h264``) as well as by ffmpeg or NVDEC. ``codec="jpeg"`` (alias ``"restart-jpeg"``) keeps every frame
     as a JPEG with a restart marker after each MCU, so any part of a frame decodes alone: a sparse spatial and
     temporal region (a tubelet ``PatchMask``) decodes only the frames and blocks it touches.
 
     ``loader`` reads the store through the planner (``Planner`` + ``H264`` / ``JpegFrames``): a batch is clips, ``frames``
     frames ``stride`` apart placed by a :class:`~stable_datasets.loading.ClipWindows` (random by default), planned
-    as byte ranges (an MP4 clip reads the GOPs it touches; a JPEG clip the MCUs), then decoded by the ``FAST``
+    as byte ranges (an MP4 clip reads the GOPs it touches; a JPEG clip the MCUs), then decoded by the fused
     decode and view paths or the reference decoders. The first ``loader`` call indexes the store once into
     ``_clips.*`` files next to it (a JPEG store's frames are also packed into one file: the same bytes again).
 
@@ -80,15 +80,33 @@ class VideoStorage(Storage):
 
     @classmethod
     def from_features(cls, features: Features) -> VideoStorage | None:
-        from ..features.video import Video
+        from ..core.features.video import Video
 
         return next(
             (f.settings for f in features.values() if isinstance(f, Video) and f.storage in Video.STORES), None
         )
 
+    def spec(self, features: Features) -> dict:
+        """The ``materialize`` options that mean this layout: ``{video column: VideoPrep options}``."""
+        from ..core.features.video import Video
+
+        options = {
+            "codec": self.codec,
+            "fps": self.fps,
+            "short_edge": self.short_edge,
+            "crf": self.crf,
+            "keyint": self.keyint,
+            "canvas": self.canvas,
+            "quality": self.quality,
+        }
+        columns = [name for name, f in features.items() if isinstance(f, Video)]
+        if not columns:
+            raise ValueError("VideoStorage needs a Video column")
+        return {name: dict(options) for name in columns}
+
     def apply(self, features: Features) -> Features:
-        from ..features.video import Video
-        from ..schema import Features
+        from ..core.features.video import Video
+        from ..core.schema import Features
 
         return Features(
             (name, Video(storage=self.format, allowed_extensions=f.allowed_extensions, settings=self))
@@ -105,8 +123,8 @@ class VideoStorage(Storage):
 
     @classmethod
     def open(cls, cache_dir, features, metadata, *, backend_kwargs, storage_options=None) -> CacheOpenResult:
-        from ..backends.video_store import VideoStoreBackend
-        from ..cache import CacheOpenResult, _check_format_version, _check_schema_fingerprint
+        from ..core.cache import CacheOpenResult, _check_format_version, _check_schema_fingerprint
+        from .backends.video_store import VideoStoreBackend
 
         backend = VideoStoreBackend(uri=cache_dir, **{"storage_options": storage_options, **backend_kwargs})
         _check_format_version(backend.metadata)
@@ -124,13 +142,14 @@ class VideoStorage(Storage):
         stride: int = 1,
         windows=None,
         transforms=None,
-        shuffle: bool = False,
+        shuffle: bool | str = False,
         seed: int = 0,
         epoch: int = 0,
         sampler=None,
         rank: int | None = None,
         world_size: int | None = None,
         drop_last: bool = False,
+        shuffle_options: dict | None = None,
         label: str | None = "label",
         **kwargs,
     ):
@@ -145,8 +164,9 @@ class VideoStorage(Storage):
 
         from ..codecs import get
         from ..loading import ClipWindows, PlanLoader, Planner, SamplingIndex, coerce_sampler
-        from ..sources import LocalSource
+        from ..loading.locality import layout_from_records, source_bytes
         from ._video_records import clip_records
+        from .sources import open_source
 
         backend = dataset._backend
         if dataset._cache_dir is None:
@@ -162,6 +182,9 @@ class VideoStorage(Storage):
         windows = windows or ClipWindows(frames, stride)
         drawn = windows.index(records.meta["T"][videos], label=None if labels is None else labels[videos])
         index = SamplingIndex(videos[drawn.record], box=drawn.box, label=drawn.label, weight=drawn.weight)
+        options = dict(shuffle_options or {})
+        shard_bytes = options.pop("shard_bytes", 64 << 20)
+        source = open_source(records.files)
         resolved = coerce_sampler(
             sampler,
             num_samples=len(index),
@@ -171,6 +194,10 @@ class VideoStorage(Storage):
             rank=rank,
             world_size=world_size,
             drop_last=drop_last,
+            shards=lambda: layout_from_records(records, index.record, shard_bytes),
+            source=source,
+            dataset_bytes=lambda: source_bytes(source),
+            **options,
         )
         chain = dataset._transform if transforms is None else transforms
         planner = Planner(
@@ -183,7 +210,7 @@ class VideoStorage(Storage):
         )
         return PlanLoader(
             planner,
-            LocalSource(records.files),
+            source,
             batch_size,
             seed=seed,
             epoch=epoch,
