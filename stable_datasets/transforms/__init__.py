@@ -56,9 +56,9 @@ from .ops import (
 )
 from .ops.photometric import MEAN, STD
 from .random import RandomApply, RandomChoice
-from .regions import Regions, cover_regions, token_footprints
+from .regions import Regions, token_footprints
 from .sources import feature_modality, resolve_sources
-from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, TruncatePad1D, causal_doc_mask
+from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, causal_doc_mask
 from .timeseries import (
     ChannelMask,
     GaussianNoise,
@@ -121,11 +121,9 @@ __all__ = [
     "TokenMask",
     "TokenWindow",
     "Tokenize",
-    "TruncatePad1D",
     "ZScoreScaler",
     "causal_doc_mask",
     "compile_pipeline",
-    "cover_regions",
     "decline",
     "explain",
     "feature_modality",

@@ -41,7 +41,7 @@ from .ops import (
 )
 from .random import RandomApply, RandomChoice
 from .signatures import match_ops_signature
-from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, TruncatePad1D
+from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow
 from .timeseries import (
     ChannelMask,
     GaussianNoise,
@@ -196,11 +196,11 @@ def _unrecognized_reason(op: Any) -> str:
 
 def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
     """Return ``(role, preserves_or_crops_decode, view_fusable, break_reason, break_silenced)``."""
-    if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D, TokenWindow, TruncatePad1D)):
+    if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D, TokenWindow)):
         return (
             "decode_crop",
             True,
-            isinstance(op, (RandomResizedCrop, RandomCrop1D, TokenWindow, TruncatePad1D)),
+            isinstance(op, (RandomResizedCrop, RandomCrop1D, TokenWindow)),
             None,
             False,
         )
@@ -290,7 +290,7 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
             has_tubelet = has_tubelet or op.is_tubelet
 
         if not has_crop:
-            if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D, TokenWindow, TruncatePad1D)):
+            if isinstance(op, (RandomResizedCrop, RandomCrop, CenterCrop, RandomCrop1D, TokenWindow)):
                 if blocked_before_crop is None:
                     has_crop = True
                     crop_idx = idx

@@ -283,7 +283,7 @@ def test_site1_cpu_fast_registry_equivalence(large_store, entry, chain_name, cha
         _assert_batch_equivalent(fast_batch, ref_batch, approximate=False)
     elif dct_scale == "auto":
         # Auto selects safe DCT scale vs full-res 1/1 reference
-        min_psnr = float((entry.tolerance or {}).get("min_psnr_db", 22.0))
+        min_psnr = 22.0
         _assert_batch_equivalent(fast_batch, ref_batch, approximate=True, min_psnr_db=min_psnr)
     else:
         # 1) Exact match against the codec's own CPU reference at the same fixed dct_scale
@@ -291,7 +291,7 @@ def test_site1_cpu_fast_registry_equivalence(large_store, entry, chain_name, cha
         # 2) Numerical accuracy (PSNR) against full-resolution 1/1 reference with identical drawn params
         full_planner = Planner(RestartJpeg(dct_scale="1/1"), records, chain, sampler=EpochSampler(n, shuffle=False))
         full_ref_batch = next(iter(PlanLoader(full_planner, source, batch_size=n, seed=19, reference=True)))
-        min_psnr = float((entry.tolerance or {}).get("min_psnr_db", 20.0))
+        min_psnr = 20.0
         _assert_batch_equivalent(fast_batch, full_ref_batch, approximate=True, min_psnr_db=min_psnr)
 
 
@@ -327,14 +327,14 @@ def test_explain_analyze_reports_site1_fast_dct_scale_preads_mcus_and_timings(la
     assert rep_exact.analyze.fast_decode_name == "jpeg_restart.cpu_canvas"
     assert rep_exact.analyze.effective_dct_scale == "1/1"
     assert rep_exact.analyze.bytes_read < rep_exact.analyze.full_record_bytes
-    assert rep_exact.analyze.pread_calls == rep_exact.analyze.read_calls and rep_exact.analyze.pread_calls > 0
-    assert rep_exact.analyze.decoded_mcus < rep_exact.analyze.total_mcus
+    assert rep_exact.analyze.read_calls > 0
+    assert rep_exact.analyze.decoded_units < rep_exact.analyze.total_units
     assert rep_exact.analyze.plan_ms >= 0.0 and rep_exact.analyze.io_ms >= 0.0
     assert rep_exact.analyze.decode_ms > 0.0 and rep_exact.analyze.total_ms > 0.0
     text_exact = str(rep_exact)
     assert "FAST[jpeg_restart.cpu_canvas]" in text_exact
     assert "dct_scale=1/1" in text_exact
-    assert "pread_calls=" in text_exact
+    assert "read_calls=" in text_exact
     assert "mcus=" in text_exact
     assert "timings (ms):" in text_exact
 
@@ -359,7 +359,7 @@ def test_explain_analyze_reports_site1_fast_dct_scale_preads_mcus_and_timings(la
     assert rep_ref.analyze is not None
     assert rep_ref.analyze.fast_decode_name is None
     assert rep_ref.analyze.effective_dct_scale == "1/1"
-    assert rep_ref.analyze.decoded_mcus == rep_ref.analyze.total_mcus
+    assert rep_ref.analyze.decoded_units == rep_ref.analyze.total_units
     assert "fallback: reference=True" in str(rep_ref)
 
 
@@ -476,13 +476,13 @@ def test_site1_gpu_fast_registry_equivalence(large_store, entry, chain_name, cha
     if dct_scale == "1/1":
         _assert_batch_equivalent(fast_batch, ref_batch, approximate=False)
     elif dct_scale == "auto":
-        min_psnr = float((entry.tolerance or {}).get("min_psnr_db", 22.0))
+        min_psnr = 22.0
         _assert_batch_equivalent(fast_batch, ref_batch, approximate=True, min_psnr_db=min_psnr)
     else:
         _assert_batch_equivalent(fast_batch, ref_batch, approximate=False)
         full_planner = Planner(RestartJpeg(dct_scale="1/1"), records, chain, sampler=EpochSampler(n, shuffle=False))
         full_ref_batch = next(iter(PlanLoader(full_planner, source, batch_size=n, seed=23, reference=True)))
-        min_psnr = float((entry.tolerance or {}).get("min_psnr_db", 20.0))
+        min_psnr = 20.0
         _assert_batch_equivalent(fast_batch, full_ref_batch, approximate=True, min_psnr_db=min_psnr)
 
 

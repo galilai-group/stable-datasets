@@ -97,7 +97,6 @@ class Score:
     decode_s: float
     bytes_per_batch: float
     reads_per_batch: float
-    work_per_batch: float
     epoch_s: float
     ttfb_s: float
     network_bytes_per_epoch: float
@@ -296,7 +295,6 @@ def simulate(wl: Workload, candidates: list[Storage], profile: StorageProfile) -
                 decode_s=work * profile.decode_cost,
                 bytes_per_batch=nbytes,
                 reads_per_batch=reads,
-                work_per_batch=work,
                 epoch_s=seconds * epoch_batches,
                 ttfb_s=2 * profile.latency + first,
                 network_bytes_per_epoch=nbytes * epoch_batches if profile.network else 0.0,

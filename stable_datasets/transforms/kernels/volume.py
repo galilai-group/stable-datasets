@@ -884,14 +884,10 @@ def register_volume_fast_paths() -> None:
         ("vol3d.chunk_crop_norm",),
         "vol3d.chunk_crop_norm",
         chunk_crop_norm,
-        tolerance={"max_abs_diff": 1e-5},
-        description="batched 3D crop + flip + normalize on whole volumes or the regions decoded from touched chunks",
     )
     register_view_torch(
         "vol3d",
         ("vol3d.sparse_patches",),
         "vol3d.sparse_patches",
         sparse_patches,
-        tolerance={"max_abs_diff": 1e-5},
-        description="fused 3D crop + flip + normalize + cubelet patchify: gathers only the kept patches' voxels",
     )

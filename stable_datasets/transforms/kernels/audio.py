@@ -262,14 +262,10 @@ def register_audio_fast_paths() -> None:
         ("audio.waveform_to_mel",),
         "audio.waveform_to_mel",
         waveform_to_mel,
-        tolerance={"max_abs_diff": 1e-5},
-        description="batched waveform windowing/augmentation -> cuFFT log-mel -> SpecAugment",
     )
     register_view_torch(
         "audio",
         ("audio.raw_waveform",),
         "audio.raw_waveform",
         raw_waveform,
-        tolerance={"max_abs_diff": 1e-5},
-        description="batched waveform windowing + fused gain/polarity/noise augmentations",
     )

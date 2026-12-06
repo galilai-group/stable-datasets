@@ -63,29 +63,6 @@ class SamplingIndex:
             return np.concatenate([np.zeros_like(shapes), shapes], 1)
         return np.asarray(self.box, np.int64)[np.asarray(rows)]
 
-    def write_lance(self, path: str) -> None:
-        from ..storage.lance_arrays import write_arrays
-
-        cols = {"record": np.asarray(self.record, np.int64)}
-        if self.box is not None:
-            cols["box"] = np.asarray(self.box, np.int64)
-        if self.label is not None:
-            cols["label"] = np.asarray(self.label)
-        if self.weight is not None:
-            cols["weight"] = np.asarray(self.weight, np.float64)
-        if self.tissue is not None:
-            cols["tissue"] = np.asarray(self.tissue, np.float32)
-        write_arrays(path, cols)
-
-    @staticmethod
-    def read_lance(path: str) -> SamplingIndex:
-        from ..storage.lance_arrays import read_arrays
-
-        c = read_arrays(path)
-        return SamplingIndex(
-            c["record"], box=c.get("box"), label=c.get("label"), weight=c.get("weight"), tissue=c.get("tissue")
-        )
-
 
 class Sampler:
     """Draws rows of a sampling index. Seeded: the same seed gives the same rows, so a loader can plan reads ahead."""
@@ -356,8 +333,6 @@ class EpochSampler(Sampler):
         self.shuffle = self.order != "sequential"
         self.seed = int(seed)
         self.epoch = int(epoch)
-        self._rank_arg = rank
-        self._world_size_arg = world_size
         self.rank, self.world_size = _resolve_distributed(rank, world_size)
         self.drop_last = bool(drop_last)
         self._init_locality(shards, num_streams, window, ranks_per_node)
@@ -547,8 +522,6 @@ class EpochSampler(Sampler):
         self.shuffle = self.order != "sequential"
         self.seed = state["seed"]
         self.epoch = state["epoch"]
-        self._rank_arg = state["rank"]
-        self._world_size_arg = state["world_size"]
         self.rank = state["rank"]
         self.world_size = state["world_size"]
         self.drop_last = state["drop_last"]

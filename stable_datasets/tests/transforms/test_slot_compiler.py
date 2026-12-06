@@ -87,7 +87,7 @@ def test_compiled_hot_loop_does_zero_dict_lookups():
     params = compiled.draw(np.random.default_rng(77), shapes)
 
     # Hot loop: operates purely on flat integer-indexed lists. Zero dict lookups on samples or interpolation.
-    out_batch_slots = compiled.execute_slots_batch(batch_slots, params)
+    out_batch_slots = [compiled.run_slots(batch_slots[i], params, i) for i in range(batch_size)]
     for s in wrapped:
         assert s.getitem_count == 3  # zero additional sample lookups during hot loop
     assert interp_proxy.getitem_count == interp_lookups_after_compile  # zero interpolation dict lookups

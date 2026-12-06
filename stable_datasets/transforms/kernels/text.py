@@ -1,6 +1,6 @@
 """Compiled / vectorized CPU & GPU fast path for 1D token pipelines (``text.tokens_window_mask``).
 
-Fuses batched 1D token windowing / truncate-pad (with aligned shared keys and optional ``attention_mask``)
+Fuses batched 1D token windowing (with aligned shared keys and optional ``attention_mask``)
 and BERT MLM (``TokenMask``) or T5/UL2 contiguous span masking (``SpanMask``) into single-pass vectorized
 PyTorch kernels on CPU or CUDA with optional ``torch.compile`` fusion and bitwise-exact reference equivalence.
 
@@ -21,45 +21,14 @@ from ..text import (
     SpanMask,
     TokenMask,
     TokenWindow,
-    TruncatePad1D,
     _make_attention_mask_batch,
     _span_mask_core,
     _token_mask_core,
 )
-from ..timeseries import _pad_1d_tensor, _resolve_time_axis
+from ..timeseries import _resolve_time_axis
 from ._compile import maybe_compile
+from .timeseries import fast_window
 from .trailing import apply_staged
-
-
-def _batch_token_window_kernel(xs, starts_t, length: int, batch_t_ax: int, pad_side: str, pad_value: int | float):
-    import torch
-
-    t_len = xs.shape[batch_t_ax]
-    if t_len < length:
-        pad_amt = length - t_len
-        pl, pr = (pad_amt, 0) if pad_side == "left" else (0, pad_amt)
-        return _pad_1d_tensor(xs, pl, pr, batch_t_ax, "constant", pad_value)
-    b = xs.shape[0]
-    offs = torch.arange(length, dtype=torch.long, device=xs.device)
-    idx = starts_t.unsqueeze(1) + offs.unsqueeze(0)
-    view_shape = [1] * xs.ndim
-    view_shape[0] = b
-    view_shape[batch_t_ax] = length
-    expand_shape = list(xs.shape)
-    expand_shape[batch_t_ax] = length
-    return torch.gather(xs, dim=batch_t_ax, index=idx.view(*view_shape).expand(*expand_shape))
-
-
-def _batch_truncate_pad_kernel(
-    xs, length: int, batch_t_ax: int, truncate_side: str, pad_side: str, pad_value: int | float
-):
-    t_len = xs.shape[batch_t_ax]
-    if t_len >= length:
-        start = 0 if truncate_side == "right" else (t_len - length)
-        return xs.narrow(batch_t_ax, start, length)
-    pad_amt = length - t_len
-    pl, pr = (pad_amt, 0) if pad_side == "left" else (0, pad_amt)
-    return _pad_1d_tensor(xs, pl, pr, batch_t_ax, "constant", pad_value)
 
 
 def _batch_token_mask_kernel(
@@ -129,42 +98,11 @@ def _run_op_fast(
     dev_tag = device.type
 
     if isinstance(op, TokenWindow):
-        batch_t_ax = _resolve_time_axis(xs.ndim, op._time_axis_for(key), batched=True)
-        t_len = xs.shape[batch_t_ax]
-        starts = p["start"]
-        if (t_len < op.length and not np.all(starts == 0)) or (
-            t_len >= op.length and (np.any(starts < 0) or np.any(starts + op.length > t_len))
-        ):
-            out = op.apply_batch_tensor(xs, p, key=key)
-        else:
-            starts_t = torch.as_tensor(starts, dtype=torch.long, device=device)
-            fn = maybe_compile(
-                _batch_token_window_kernel,
-                ("token_window", dev_tag, xs.ndim, batch_t_ax, op.length, op.pad_side),
-                use_compile=use_compile,
-            )
-            out = fn(xs, starts_t, op.length, batch_t_ax, op.pad_side, op._pad_value_for(key))
+        out = fast_window(op, xs, p, key=key, use_compile=use_compile)
         extras: tuple[Any, ...] = ()
         if op.attention_mask_target is not None and (key is None or key == op.sources[0]):
-            valid_lens = np.full(xs.shape[0], min(int(t_len), op.length), dtype=np.int64)
-            lead_mid = tuple(xs.shape[1:batch_t_ax])
-            extras = (
-                _make_attention_mask_batch(valid_lens, op.length, op.pad_side, lead_mid=lead_mid, device=device),
-            )
-        return out, extras
-
-    if isinstance(op, TruncatePad1D):
-        batch_t_ax = _resolve_time_axis(xs.ndim, op._time_axis_for(key), batched=True)
-        t_len = xs.shape[batch_t_ax]
-        fn = maybe_compile(
-            _batch_truncate_pad_kernel,
-            ("truncate_pad1d", dev_tag, xs.ndim, batch_t_ax, op.length, op.truncate_side, op.pad_side),
-            use_compile=use_compile,
-        )
-        out = fn(xs, op.length, batch_t_ax, op.truncate_side, op.pad_side, op._pad_value_for(key))
-        extras = ()
-        if op.attention_mask_target is not None and (key is None or key == op.sources[0]):
-            valid_lens = np.full(xs.shape[0], min(int(t_len), op.length), dtype=np.int64)
+            batch_t_ax = _resolve_time_axis(xs.ndim, op._time_axis_for(key), batched=True)
+            valid_lens = np.full(xs.shape[0], min(int(xs.shape[batch_t_ax]), op.length), dtype=np.int64)
             lead_mid = tuple(xs.shape[1:batch_t_ax])
             extras = (
                 _make_attention_mask_batch(valid_lens, op.length, op.pad_side, lead_mid=lead_mid, device=device),
@@ -238,7 +176,7 @@ def tokens_window_mask(
 ) -> dict[str, Any]:
     """``text.tokens_window_mask`` on a batched tensor dict (CPU or CUDA).
 
-    Handles 1D token windowing / truncate-pad (with aligned shared keys and optional ``attention_mask``)
+    Handles 1D token windowing (with aligned shared keys and optional ``attention_mask``)
     fused with single-pass ``TokenMask`` / ``SpanMask`` masking, matching reference ``Compose.apply``
     bitwise-identically for identical drawn ``params``.
     """
@@ -265,6 +203,4 @@ def register_text_fast_paths() -> None:
         ("text.tokens_window_mask",),
         "text.tokens_window_mask",
         tokens_window_mask,
-        tolerance={"exact": True},
-        description="batched token window / truncate-pad + attention mask + MLM / span masking",
     )

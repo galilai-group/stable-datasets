@@ -11,7 +11,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("torchvision")
 
-from stable_datasets.codecs.base import grid_cover  # noqa: E402
+from stable_datasets.codecs.base import grid_cover, grid_cover_regions  # noqa: E402
 from stable_datasets.transforms import (  # noqa: E402
     ColorJitter,
     Compose,
@@ -23,7 +23,6 @@ from stable_datasets.transforms import (  # noqa: E402
     RandomCrop,
     RandomResizedCrop,
     Regions,
-    cover_regions,
     token_footprints,
 )
 
@@ -52,7 +51,7 @@ def test_regions_csr_primitives_and_validation():
     )
     assert ragged.counts().tolist() == [2, 0, 1]
     assert np.array_equal(ragged.bounding_boxes(), np.array([[10, 15, 50, 60], [0, 0, 0, 0], [5, 5, 20, 25]]))
-    units = ragged.cover_grid(shapes, np.array([[16, 16]]))
+    units = grid_cover_regions(shapes, np.array([[16, 16]]), ragged.boxes, ragged.offsets)
     assert len(units.of(1)) == 0
     assert len(units.of(0)) > 0 and len(units.of(2)) > 0
 
@@ -159,7 +158,7 @@ def test_multiview_2_plus_6_union_decode_deduplicates_mcus():
     assert len(union_regs) == n
     assert (union_regs.counts() == 8).all()
 
-    dedup_units = union_regs.cover_grid(shapes, mcu_sizes)
+    dedup_units = grid_cover_regions(shapes, mcu_sizes, union_regs.boxes, union_regs.offsets)
     assert len(dedup_units) == n
 
     # Compare against naive per-branch MCU decoding (no deduplication).
@@ -239,8 +238,8 @@ def test_patch_mask_backward_regions_match_levjepa_token_footprints():
     mcu_sizes = np.tile(np.array([[16, 16]], dtype=np.int64), (len(shapes), 1))
     dense_rrc = Compose(RandomResizedCrop(224, scale=(0.4, 1.0)), Flip(p=0.5))
     dense_regs = dense_rrc.regions(params[:2])
-    sparse_mcus = cover_regions(shapes, mcu_sizes, sparse_regs)
-    dense_mcus = cover_regions(shapes, mcu_sizes, dense_regs)
+    sparse_mcus = grid_cover_regions(shapes, mcu_sizes, sparse_regs.boxes, sparse_regs.offsets)
+    dense_mcus = grid_cover_regions(shapes, mcu_sizes, dense_regs.boxes, dense_regs.offsets)
     assert len(sparse_mcus.ids) < 0.7 * len(dense_mcus.ids)
     # Every sparse MCU must be a subset of the dense crop's MCUs.
     for i in range(len(shapes)):

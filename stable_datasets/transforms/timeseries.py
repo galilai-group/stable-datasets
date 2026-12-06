@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from .ops import Op, PatchMask1D, _broadcast_batch_param, _is_torch_tensor, device_param
+from .ops import Op, _broadcast_batch_param, _is_torch_tensor, device_param
 from .regions import Regions
 
 
@@ -383,8 +383,113 @@ def _apply_band_mask(x, starts_np: np.ndarray, widths_np: np.ndarray, active_np:
     return torch.where(mask.view(*shape), fill, x)
 
 
+def window_in_range(starts: np.ndarray, t_len: int, length: int) -> bool:
+    """Whether one gather serves every window: all starts are 0 for a signal shorter than ``length`` (the whole batch
+    is padded), else every window lies inside the signal."""
+    if t_len < length:
+        return bool(np.all(starts == 0))
+    return not (np.any(starts < 0) or np.any(starts + length > t_len))
+
+
+def window_batch(xs, starts_t, length: int, t_ax: int, pad_side: str, pad_mode: str, pad_value: float | int):
+    """``length``-step windows of a batch along ``t_ax``, one start per sample (a signal shorter than ``length`` is
+    padded on ``pad_side`` instead). The kernel of :class:`RandomCrop1D` and ``TokenWindow``; the caller checked
+    :func:`window_in_range`."""
+    import torch
+
+    t_len = xs.shape[t_ax]
+    if t_len < length:
+        pad_amt = length - t_len
+        pl, pr = (pad_amt, 0) if pad_side == "left" else (0, pad_amt)
+        return _pad_1d_tensor(xs, pl, pr, t_ax, pad_mode, pad_value)
+    offs = torch.arange(length, dtype=torch.long, device=xs.device)
+    idx = starts_t.unsqueeze(1) + offs.unsqueeze(0)  # (B, length)
+    view_shape = [1] * xs.ndim
+    view_shape[0] = xs.shape[0]
+    view_shape[t_ax] = length
+    expand_shape = list(xs.shape)
+    expand_shape[t_ax] = length
+    return torch.gather(xs, dim=t_ax, index=idx.view(*view_shape).expand(*expand_shape))
+
+
+class _Window1D:
+    """What :class:`RandomCrop1D` and ``TokenWindow`` share: per-key time axis and pad value, the window's output
+    shape, the backward ``Regions`` shift, and the single-sample and batched window. A subclass supplies ``length``,
+    ``_time_axes``, ``_pad_values`` and ``draw``; ``pad_side`` / ``pad_mode`` default to a right-side constant pad."""
+
+    pad_side = "right"
+    pad_mode = "constant"
+
+    def _time_axis_for(self, key: str | None = None) -> int:
+        return _lookup_per_key(self.sources, self._time_axes, key)
+
+    def _pad_value_for(self, key: str | None = None) -> float | int:
+        return _lookup_per_key(self.sources, self._pad_values, key)
+
+    def _sample_shape(self, x: Any, *, key: str | None = None) -> np.ndarray:
+        return _extract_1d_sample_shape(x, self._time_axis_for(key))
+
+    def _batch_shapes(self, xs: Any, *, key: str | None = None) -> np.ndarray:
+        return _extract_1d_batch_shapes(xs, self._time_axis_for(key))
+
+    def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
+        out = np.atleast_2d(np.asarray(shapes, dtype=np.int64)).copy()
+        t_col = self._time_axes[0] % out.shape[1]
+        out[:, t_col] = self.length
+        return out
+
+    def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
+        shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
+        nd = shapes.shape[1]
+        t_col = self._time_axes[0] % nd
+        shift = params["start"].copy()
+        if self.pad_side == "left":
+            shift = shift - np.maximum(self.length - shapes[:, t_col], 0)
+        origins = np.zeros((len(shapes), nd), dtype=np.int64)
+        origins[:, t_col] = shift
+        if downstream.ndim != nd:  # downstream changed rank (e.g. a spectrogram): cover the whole window
+            downstream = Regions.full(self.out_shape(params, shapes))
+        return downstream.translate(origins).clip(shapes)
+
+    def _apply_window(self, x, params, i, origin, key):
+        t, was_np = _as_torch(x)
+        t_axis_cfg = self._time_axis_for(key)
+        if origin is not None:
+            orig_arr = np.asarray(origin, dtype=np.int64)
+            nd = len(orig_arr)
+            t_col = t_axis_cfg % nd
+            t_ax = t.ndim - nd + t_col
+            start = max(0, int(params["start"][i]) - int(orig_arr[t_col]))
+        else:
+            t_ax = _resolve_time_axis(t.ndim, t_axis_cfg, batched=False)
+            start = min(int(params["start"][i]), max(0, int(t.shape[t_ax]) - self.length))
+        out = t.narrow(t_ax, start, max(min(start + self.length, t.shape[t_ax]) - start, 0))
+        pad_amt = self.length - out.shape[t_ax]
+        if pad_amt > 0:
+            pl, pr = (pad_amt, 0) if self.pad_side == "left" else (0, pad_amt)
+            out = _pad_1d_tensor(out, pl, pr, t_ax, self.pad_mode, self._pad_value_for(key))
+        return _restore_type(out, was_np)
+
+    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
+        fallback = super().apply_batch_tensor
+        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
+            return fallback(xs, params, origins=origins, key=key, interpolation=interpolation)
+        import torch
+
+        t_axis_cfg = self._time_axis_for(key)
+        t_ax = _resolve_time_axis(xs.ndim, t_axis_cfg, batched=True)
+        starts = params["start"].astype(np.int64, copy=True)
+        if origins is not None:
+            orig_arr = np.atleast_2d(np.asarray(origins, dtype=np.int64))
+            starts = starts - orig_arr[:, t_axis_cfg % orig_arr.shape[1]]
+        if not window_in_range(starts, xs.shape[t_ax], self.length):
+            return fallback(xs, params, origins=origins, key=key, interpolation=interpolation)
+        starts_t = torch.as_tensor(starts, dtype=torch.long, device=xs.device)
+        return window_batch(xs, starts_t, self.length, t_ax, self.pad_side, self.pad_mode, self._pad_value_for(key))
+
+
 @dataclass(frozen=True)
-class RandomCrop1D(Op):
+class RandomCrop1D(_Window1D, Op):
     """Random 1D temporal crop of ``length`` samples with padding for short signals and backward 1D ``Regions``.
 
     Supports:
@@ -419,102 +524,16 @@ class RandomCrop1D(Op):
             self, "_pad_values", _normalize_per_key_scalar(self.pad_value, self.sources, default=0.0, name="pad_value")
         )
 
-    def _time_axis_for(self, key: str | None = None) -> int:
-        return _lookup_per_key(self.sources, self._time_axes, key)
-
-    def _pad_value_for(self, key: str | None = None) -> float | int:
-        return _lookup_per_key(self.sources, self._pad_values, key)
-
-    def _sample_shape(self, x: Any, *, key: str | None = None) -> np.ndarray:
-        return _extract_1d_sample_shape(x, self._time_axis_for(key))
-
-    def _batch_shapes(self, xs: Any, *, key: str | None = None) -> np.ndarray:
-        return _extract_1d_batch_shapes(xs, self._time_axis_for(key))
-
     def draw(self, rng: np.random.Generator, shapes: np.ndarray) -> dict[str, np.ndarray]:
         shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
         t_col = self._time_axes[0] % shapes.shape[1]
-        t_len = shapes[:, t_col]
-        room = np.maximum(t_len - self.length, 0)
+        room = np.maximum(shapes[:, t_col] - self.length, 0)
         start = np.floor(rng.random(len(shapes)) * (room + 1)).astype(np.int64)
         return {"start": start}
 
-    def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
-        out = np.atleast_2d(np.asarray(shapes, dtype=np.int64)).copy()
-        t_col = self._time_axes[0] % out.shape[1]
-        out[:, t_col] = self.length
-        return out
-
-    def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
-        shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
-        nd = shapes.shape[1]
-        t_col = self._time_axes[0] % nd
-        origins = np.zeros((len(shapes), nd), dtype=np.int64)
-        origins[:, t_col] = params["start"]
-        if downstream.ndim != nd:
-            # Downstream changed rank (e.g. LogMelSpectrogram outputs 2D); cover the full cropped 1D window.
-            out_s = self.out_shape(params, shapes)
-            downstream = Regions.full(out_s)
-        return downstream.translate(origins).clip(shapes)
-
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
         arr, _ = _unwrap_audio(x)
-        t, was_np = _as_torch(arr)
-        t_axis_cfg = self._time_axis_for(key)
-        if origin is not None:
-            orig_arr = np.asarray(origin, dtype=np.int64)
-            nd = len(orig_arr)
-            t_col = t_axis_cfg % nd
-            t_ax = t.ndim - nd + t_col
-            orig_t = int(orig_arr[t_col])
-        else:
-            t_ax = _resolve_time_axis(t.ndim, t_axis_cfg, batched=False)
-            orig_t = 0
-
-        start = int(params["start"][i]) - orig_t
-        t_len = t.shape[t_ax]
-        stop = min(start + self.length, t_len)
-        take = max(stop - start, 0)
-        out = t.narrow(t_ax, start, take)
-        pad_right = self.length - take
-        if pad_right > 0:
-            out = _pad_1d_tensor(out, 0, pad_right, t_ax, self.pad_mode, self._pad_value_for(key))
-        return _rewrap_audio(_restore_type(out, was_np), x)
-
-    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
-        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
-            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
-        import torch
-
-        b = xs.shape[0]
-        t_axis_cfg = self._time_axis_for(key)
-        batch_t_ax = _resolve_time_axis(xs.ndim, t_axis_cfg, batched=True)
-        t_len = xs.shape[batch_t_ax]
-        starts = params["start"].astype(np.int64, copy=True)
-        if origins is not None:
-            orig_arr = np.atleast_2d(np.asarray(origins, dtype=np.int64))
-            t_col = t_axis_cfg % orig_arr.shape[1]
-            starts = starts - orig_arr[:, t_col]
-
-        if t_len < self.length:
-            # Every sample is shorter than length so start==0; pad the full batch once.
-            if np.all(starts == 0):
-                return _pad_1d_tensor(xs, 0, self.length - t_len, batch_t_ax, self.pad_mode, self._pad_value_for(key))
-            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
-
-        if np.any(starts < 0) or np.any(starts + self.length > t_len):
-            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
-
-        st_t = torch.as_tensor(starts, dtype=torch.long, device=xs.device)
-        offs = torch.arange(self.length, dtype=torch.long, device=xs.device)
-        idx = st_t.unsqueeze(1) + offs.unsqueeze(0)  # (B, length)
-        view_shape = [1] * xs.ndim
-        view_shape[0] = b
-        view_shape[batch_t_ax] = self.length
-        expand_shape = list(xs.shape)
-        expand_shape[batch_t_ax] = self.length
-        idx = idx.view(*view_shape).expand(*expand_shape)
-        return torch.gather(xs, dim=batch_t_ax, index=idx)
+        return _rewrap_audio(self._apply_window(arr, params, i, origin, key), x)
 
     def signature(self) -> tuple:
         base: tuple[Any, ...] = ("RandomCrop1D", self.length, self.pad_mode)
@@ -1066,7 +1085,6 @@ __all__ = [
     "InstanceNorm1D",
     "NanFill",
     "Pad1D",
-    "PatchMask1D",
     "RandomCrop1D",
     "RandomScale",
 ]

@@ -553,7 +553,7 @@ def test_explain_lists_the_fallbacks_active_in_one_place(records, no_compiler):
     assert "- [native:jpeg_restart:decode] decoding restart-coded JPEGs on the CPU runs in numpy" in text
     assert "install a C compiler" in text
     assert "stable_datasets: " not in text
-    assert report.analyze is not None and report.analyze.pread_calls > 0
+    assert report.analyze is not None and report.analyze.read_calls > 0
 
 
 def test_loader_batches_are_identical_with_the_pread_fallback(records, no_compiler):

@@ -23,7 +23,9 @@ sparse patches, ``optimize="off"`` (alias ``reference=True``) forces full-record
 from __future__ import annotations
 
 import time
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -35,7 +37,13 @@ from ..storage.sources.stats import CacheStats, SourceStats
 from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
 from ..transforms._paths import get_path
-from ..transforms.compiler import CompiledPipeline, compile_pipeline, unflat_patch_target_keys
+from ..transforms.compiler import (
+    CompiledPipeline,
+    apply_torch_layout,
+    compile_pipeline,
+    draw_root,
+    unflat_patch_target_keys,
+)
 from ..transforms.explain import ExplainReport, emit_fusion_break_warnings
 from ..transforms.explain import explain as explain_transform
 from ..transforms.kernels.jax._core import resolve_backend_layout
@@ -199,18 +207,6 @@ class AnalyzeStats:
         return self.decoded_units / self.total_units if self.total_units > 0 else 1.0
 
     @property
-    def pread_calls(self) -> int:
-        return self.read_calls
-
-    @property
-    def decoded_mcus(self) -> int:
-        return self.decoded_units
-
-    @property
-    def total_mcus(self) -> int:
-        return self.total_units
-
-    @property
     def samples_per_sec(self) -> float:
         return self.samples / (self.total_ms / 1000.0) if self.total_ms > 0 else 0.0
 
@@ -304,7 +300,7 @@ class LoaderExplainReport:
             lines.append(
                 f"  analyze ({a.batches} batch(es), {a.samples} samples{dct_part}): "
                 f"bytes_read={a.bytes_read:,}/{a.full_record_bytes:,} ({a.byte_ratio * 100:.1f}%), "
-                f"pread_calls={a.pread_calls}, "
+                f"read_calls={a.read_calls}, "
                 f"{unit_label}={a.decoded_units}/{a.total_units} ({a.unit_ratio * 100:.1f}%)"
             )
             if isinstance(a.remote, CacheStats):
@@ -392,32 +388,7 @@ def _finalize_batch_backend(
         from ..transforms.kernels.jax import convert_batch_to_jax_layout
 
         return convert_batch_to_jax_layout(batch, layout, modality=modality, unflat_patch_keys=unflat)
-    if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
-        return batch
-    import torch
-
-    def _tx(node: Any, key_name: str | None = None) -> Any:
-        if isinstance(node, Mapping):
-            return {k: (v if k == "_params" else _tx(v, k)) for k, v in node.items()}
-        if isinstance(node, list):
-            return [_tx(item, key_name) for item in node]
-        if isinstance(node, torch.Tensor):
-            if key_name in unflat:
-                if node.ndim == 5:
-                    return node.permute(0, 1, 3, 4, 2)
-                if node.ndim == 6:
-                    if modality == "vol3d":
-                        return node.permute(0, 1, 3, 4, 5, 2)
-                    return node.permute(0, 1, 2, 4, 5, 3)
-            elif modality == "vol3d" and node.ndim == 5:
-                return node.permute(0, 2, 3, 4, 1)
-            elif modality == "video" and node.ndim == 5:
-                return node.permute(0, 1, 3, 4, 2)
-            elif node.ndim == 4:
-                return node.permute(0, 2, 3, 1)
-        return node
-
-    return _tx(batch)
+    return apply_torch_layout(batch, layout, modality, unflat)
 
 
 def _block_jax(obj: Any) -> None:
@@ -432,6 +403,59 @@ def _block_jax(obj: Any) -> None:
     elif isinstance(obj, (list, tuple)):
         for v in obj:
             _block_jax(v)
+
+
+class _Probe:
+    """Per-phase wall time of the batches ``explain(analyze=True)`` runs through the real pipeline.
+
+    A phase is ``plan``, ``io``, ``decode``, ``transform`` or ``collate``; ``sync`` (a CUDA synchronize) closes each span
+    so asynchronous work is charged to the phase that launched it. A loader passes :data:`_NO_PROBE` instead, whose
+    spans are free."""
+
+    def __init__(self, sync=None):
+        self.seconds = dict.fromkeys(("plan", "io", "decode", "transform", "collate"), 0.0)
+        self.dct_scales: set[int] = set()
+        self.column_bytes = 0
+        self._sync = sync
+
+    @contextmanager
+    def span(self, phase: str):
+        t0 = time.perf_counter()
+        try:
+            yield
+        finally:
+            if self._sync is not None:
+                self._sync()
+            self.seconds[phase] += time.perf_counter() - t0
+
+    def block(self, obj: Any) -> None:
+        _block_jax(obj)
+
+    def observe_dct_scales(self, scales: np.ndarray) -> None:
+        self.dct_scales.update(int(d) for d in np.unique(scales))
+
+    def observe_columns(self, columns: Mapping[str, Sequence[Any]]) -> None:
+        self.column_bytes += _estimate_columns_bytes(columns)
+
+    def ms(self, phase: str) -> float:
+        return self.seconds[phase] * 1000.0
+
+
+class _NoProbe:
+    def span(self, phase: str):
+        return nullcontext()
+
+    def block(self, obj: Any) -> None:
+        pass
+
+    def observe_dct_scales(self, scales: np.ndarray) -> None:
+        pass
+
+    def observe_columns(self, columns: Mapping[str, Sequence[Any]]) -> None:
+        pass
+
+
+_NO_PROBE = _NoProbe()
 
 
 def _wrap_codec_fast_output(
@@ -483,20 +507,22 @@ def fetch_batch_bytes(
     reuse: bool = False,
     mapped: bool = False,
     out: np.ndarray | None = None,
+    probe: _Probe | _NoProbe = _NO_PROBE,
 ) -> tuple[Plan, np.ndarray | MappedBytes, np.ndarray]:
     """CPU stage of codec-plan mode: plan batch ``b`` (unless ``plan`` already is it) and read its compressed bytes
     (no decode). ``reuse`` reads into the thread's scratch buffer (see ``fetch``); ``mapped`` leaves the bytes in the
     source's memory maps when it can (see :func:`_map_volume_bytes`), and then ``buf`` is a ``MappedBytes``; ``out`` is
     the buffer to read into (see ``fetch``)."""
     if plan is None:
-        plan, _ = _plan_for_batch(
-            planner, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
-        )
-    if mapped:
-        got = _map_volume_bytes(plan, planner, source)
+        with probe.span("plan"):
+            plan, _ = _plan_for_batch(
+                planner, batch_size, seed, b, epoch=epoch, reference=reference, drop_last=drop_last, cursor=cursor
+            )
+    with probe.span("io"):
+        got = _map_volume_bytes(plan, planner, source) if mapped else None
         if got is not None:
             return plan, got[0], got[1]
-    buf, piece_start = fetch(plan, source, reuse=reuse, out=out)
+        buf, piece_start = fetch(plan, source, reuse=reuse, out=out)
     return plan, buf, piece_start
 
 
@@ -558,13 +584,13 @@ def decode_batch_bytes(
     pad_value: float | int = 0,
     device: str = "cpu",
     decode_fast: FastSelection | None = None,
-    view_fast: FastSelection | None = None,
     view_plan: Any = None,
     backend: Literal["torch", "jax"] = "torch",
     layout: Literal["NCHW", "NHWC"] | None = None,
     prepared: Any = None,
     views: Any = None,
     fused_views: bool = True,
+    probe: _Probe | _NoProbe = _NO_PROBE,
 ) -> dict:
     """Decode a fetched batch (decode-stage), run its views / chain (view-stage), and collate it.
 
@@ -581,15 +607,23 @@ def decode_batch_bytes(
     view_dev = "jax" if eff_backend == "jax" else device
     use_views = fused_views and not reference
     if view_plan is None and use_views and planner.chain is not None:
-        view_fast, _, view_plan = _select_site2_view(planner.chain, view_dev, reference, modality=mod)
+        view_plan = _select_site2_view(planner.chain, view_dev, reference, modality=mod)[2]
+
+    def finish(fast_res: Any, *, wrap_backend: str = "torch", finalize_backend: str | None) -> dict:
+        with probe.span("collate"):
+            out = _wrap_codec_fast_output(fast_res, plan, b, key, backend=wrap_backend)
+            if finalize_backend is not None:
+                out = _finalize_batch_backend(
+                    out, backend=finalize_backend, layout=eff_layout, modality=mod, transform=planner.chain
+                )
+            probe.block(out)
+        return out
 
     if mod == "vol3d" and use_views and eff_backend == "torch" and device != "cpu" and _in_main_process():
-        fast_res = fused_batch_gpu(plan, planner, buf, piece_start, view_plan, plan.params, device)
+        with probe.span("decode"):
+            fast_res = fused_batch_gpu(plan, planner, buf, piece_start, view_plan, plan.params, device)
         if fast_res is not None:
-            wrapped = _wrap_codec_fast_output(fast_res, plan, b, key)
-            return _finalize_batch_backend(
-                wrapped, backend="torch", layout=eff_layout, modality=mod, transform=planner.chain
-            )
+            return finish(fast_res, finalize_backend="torch")
         # What the GPU gather does not take (a dtype, compression or pipeline it lacks) is built on the CPU; the caller
         # copies the result over.
         return decode_batch_bytes(
@@ -604,56 +638,58 @@ def decode_batch_bytes(
             backend=backend,
             layout=layout,
             fused_views=fused_views,
+            probe=probe,
         )
     if mod == "vol3d" and use_views and device == "cpu" and eff_backend == "torch":
-        fast_res = fused_batch(plan, planner, buf, piece_start, view_plan, plan.params)
+        with probe.span("decode"):
+            fast_res = fused_batch(plan, planner, buf, piece_start, view_plan, plan.params)
         if fast_res is not None:
-            wrapped = _wrap_codec_fast_output(fast_res, plan, b, key)
-            return _finalize_batch_backend(
-                wrapped, backend="torch", layout=eff_layout, modality=mod, transform=planner.chain
-            )
+            return finish(fast_res, finalize_backend="torch")
     if isinstance(buf, MappedBytes):  # the fused pass did not take the batch: the other decoders need a buffer
         buf, piece_start = buf.materialize()
 
-    canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
-        plan, planner, buf, piece_start, decode_fast=sel, device=device, prepared=prepared
-    )
+    with probe.span("decode"):
+        canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
+            plan, planner, buf, piece_start, decode_fast=sel, device=device, prepared=prepared
+        )
+    if hasattr(planner.codec, "dct_scale") and len(dct_scales) > 0:
+        probe.observe_dct_scales(dct_scales)
 
     if canvas is not None and use_views and view_plan is not None and view_plan.matched_all:
-        fast_res = execute_view_fast_canvas(
-            canvas,
-            view_plan,
-            eff_params,
-            base_boxes=plan.spatial_base,
-            device=view_dev,
-            layout=eff_layout,
-            reference=reference,
-            launches=views,
-        )
+        with probe.span("transform"):
+            fast_res = execute_view_fast_canvas(
+                canvas,
+                view_plan,
+                eff_params,
+                base_boxes=plan.spatial_base,
+                device=view_dev,
+                layout=eff_layout,
+                reference=reference,
+                launches=views,
+            )
+            probe.block(fast_res)
         if fast_res is not None:
-            wrapped = _wrap_codec_fast_output(fast_res, plan, b, key, backend=eff_backend)
-            if eff_backend == "jax":
-                return wrapped
-            return _finalize_batch_backend(
-                wrapped, backend="torch", layout=eff_layout, modality=mod, transform=planner.chain
+            return finish(
+                fast_res, wrap_backend=eff_backend, finalize_backend=None if eff_backend == "jax" else "torch"
             )
 
     if decoded is None:
         assert canvas is not None
         decoded = [canvas.slice_sample(i) for i in range(len(plan))]
     if mod == "vol3d" and not reference and view_plan is not None:
-        fast_res = execute_regions(decoded, view_plan, eff_params, eff_origin)
+        with probe.span("transform"):
+            fast_res = execute_regions(decoded, view_plan, eff_params, eff_origin)
         if fast_res is not None:
-            wrapped = _wrap_codec_fast_output(fast_res, plan, b, key)
-            return _finalize_batch_backend(
-                wrapped, backend=eff_backend, layout=eff_layout, modality=mod, transform=planner.chain
-            )
-    with custom_ops_reference(reference):
+            return finish(fast_res, finalize_backend=eff_backend)
+    with probe.span("transform"), custom_ops_reference(reference):
         xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
-    collated = _collate_codec_outputs(xs, plan, b, key, pad_value=pad_value)
-    return _finalize_batch_backend(
-        collated, backend=eff_backend, layout=eff_layout, modality=mod, transform=planner.chain
-    )
+    with probe.span("collate"):
+        collated = _collate_codec_outputs(xs, plan, b, key, pad_value=pad_value)
+        out = _finalize_batch_backend(
+            collated, backend=eff_backend, layout=eff_layout, modality=mod, transform=planner.chain
+        )
+        probe.block(out)
+    return out
 
 
 def build_batch(
@@ -670,7 +706,6 @@ def build_batch(
     pad_value: float | int = 0,
     device: str = "cpu",
     decode_fast: FastSelection | None = None,
-    view_fast: FastSelection | None = None,
     view_plan: Any = None,
     backend: Literal["torch", "jax"] = "torch",
     layout: Literal["NCHW", "NHWC"] | None = None,
@@ -704,7 +739,6 @@ def build_batch(
         pad_value=pad_value,
         device=device,
         decode_fast=decode_fast,
-        view_fast=view_fast,
         view_plan=view_plan,
         backend=backend,
         layout=layout,
@@ -728,16 +762,10 @@ def _shapes_for_samples(transform: Any, samples: Sequence[Mapping[str, Any]]) ->
     }
 
 
-def _draw_v2_params(transform: Any, rng: np.random.Generator, shapes: dict[str, np.ndarray]) -> Any:
-    if isinstance(transform, CompiledPipeline):
-        return draw_params(rng, transform.draw, shapes)
-    if isinstance(transform, Op):
-        arr = shapes[transform.sources[0]] if transform.sources[0] in shapes else next(iter(shapes.values()))
-        p = draw_params(rng, transform.draw, arr)
-        if isinstance(p, dict) and "_in" not in p:
-            p["_in"] = arr
-        return p
-    return draw_params(rng, transform.draw, shapes)
+def _draw_batch_params(rng: Any, shapes: dict[str, np.ndarray], raw: Any, compiled: CompiledPipeline | None) -> Any:
+    """The batch's transform parameters, drawn by the compiled pipeline when there is one, else by ``raw``."""
+    draw = compiled.draw if compiled is not None else lambda r, sh: draw_root(raw, r, sh)
+    return draw_params(rng, draw, shapes)
 
 
 def _apply_dataset_transform(
@@ -751,16 +779,9 @@ def _apply_dataset_transform(
     if transform is None or not samples:
         return samples
     if isinstance(transform, _V2_TRANSFORM_TYPES):
-        shapes = _shapes_for_samples(transform, samples)
-        if not reference and compiled is not None:
-            params = draw_params(rng, compiled.draw, shapes)
-            return [compiled.execute_sample(samples[i], params, i) for i in range(len(samples))]
         raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
-        params = _draw_v2_params(raw, rng, shapes)
-        with custom_ops_reference(reference):
-            if isinstance(raw, Op):
-                return [raw.apply_sample(samples[i], params, i) for i in range(len(samples))]
-            return [raw.apply(samples[i], params, i) for i in range(len(samples))]
+        params = _draw_batch_params(rng, _shapes_for_samples(transform, samples), raw, None if reference else compiled)
+        return _apply_dataset_transform_with_params(samples, transform, compiled, params, reference=reference)
     return [transform(s) for s in samples]
 
 
@@ -797,21 +818,31 @@ def _estimate_columns_bytes(columns: Mapping[str, Sequence[Any]]) -> int:
 
 
 @dataclass(frozen=True)
-class _CudaStage:
-    """How a dataset-backed pipeline splits between CPU workers and the main-process CUDA stream.
+class _HybridStage:
+    """Hybrid codec split: CPU workers decode and run ``prefix``; the CUDA stream runs the fused ``suffix`` view.
 
-    ``prefix`` (per-sample ops that cannot run on a GPU) executes in the workers; ``suffix`` is executed as fused
-    views on the CUDA stream with the parameters the worker drew. ``view_fast`` / ``branch_view_fast`` are the
-    ``cuda`` selections of ``suffix``.
+    Used when the codec has no GPU decoder, or a CPU-only op precedes GPU-capable ops. ``prefix`` is ``None`` when
+    every op can run on the GPU; ``suffix`` is the chain the main-process stream executes as a view on a
+    canvas the workers packed (``view_fast`` / ``branch_view_fast`` are its ``cuda`` selections).
     """
 
     prefix: Any
-    prefix_compiled: CompiledPipeline | None
     suffix: Any
-    suffix_compiled: CompiledPipeline | None
     view_plan: Any
     view_fast: FastSelection | None
     branch_view_fast: tuple[tuple[str, FastSelection], ...]
+
+
+@dataclass(frozen=True)
+class _CudaStage(_HybridStage):
+    """How a dataset-backed pipeline splits between CPU workers and the main-process CUDA stream.
+
+    ``prefix`` (per-sample ops that cannot run on a GPU) executes in the workers; ``suffix`` is executed as fused
+    views on the CUDA stream with the parameters the worker drew. The compiled pipelines run the two halves.
+    """
+
+    prefix_compiled: CompiledPipeline | None = None
+    suffix_compiled: CompiledPipeline | None = None
 
 
 @dataclass(frozen=True)
@@ -941,7 +972,7 @@ def _prepare_site2(
         stacked_src[src] = torch.stack(vals, dim=0)
 
     shapes = _shapes_for_samples(transform, samples)
-    params = draw_params(rng, compiled.draw, shapes) if compiled is not None else _draw_v2_params(raw, rng, shapes)
+    params = _draw_batch_params(rng, shapes, raw, compiled)
 
     from ..transforms._paths import set_path
 
@@ -1076,17 +1107,22 @@ def _dataset_rows_and_rngs(spec: _DatasetBatchSpec, b: int) -> tuple[np.ndarray,
     return rows, SampleRngs(spec.seed, spec.epoch, positions)
 
 
-def _read_dataset_samples(spec: _DatasetBatchSpec, b: int) -> tuple[list[dict[str, Any]], SampleRngs]:
+def _read_dataset_samples(
+    spec: _DatasetBatchSpec, b: int, probe: _Probe | _NoProbe = _NO_PROBE
+) -> tuple[list[dict[str, Any]], SampleRngs]:
     """Draw batch ``b``'s rows, read them through ``Storage`` and format them into per-sample dicts."""
     ds = spec.dataset
-    rows, rng = _dataset_rows_and_rngs(spec, b)
-
-    records = np.asarray(spec.index.record, dtype=np.int64)[rows]
-    logical_indices = records.tolist()
-    physical = ds._indices[records] if ds._indices is not None else records
-
-    raw_cols = ds.storage.read_rows(ds, physical, spec.columns)
-    return ds.storage.format_columns(ds, raw_cols, logical_indices, columns=spec.columns), rng
+    with probe.span("plan"):
+        rows, rng = _dataset_rows_and_rngs(spec, b)
+        records = np.asarray(spec.index.record, dtype=np.int64)[rows]
+        logical_indices = records.tolist()
+        physical = ds._indices[records] if ds._indices is not None else records
+    with probe.span("io"):
+        raw_cols = ds.storage.read_rows(ds, physical, spec.columns)
+    probe.observe_columns(raw_cols)
+    with probe.span("decode"):
+        samples = ds.storage.format_columns(ds, raw_cols, logical_indices, columns=spec.columns)
+    return samples, rng
 
 
 def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
@@ -1100,23 +1136,34 @@ def build_dataset_batch(spec: _DatasetBatchSpec, b: int) -> dict[str, Any]:
 
 
 def build_samples_batch(
-    samples: list[dict[str, Any]], spec: _DatasetBatchSpec, rng: np.random.Generator
+    samples: list[dict[str, Any]],
+    spec: _DatasetBatchSpec,
+    rng: np.random.Generator,
+    probe: _Probe | _NoProbe = _NO_PROBE,
 ) -> dict[str, Any]:
     """Transform and collate formatted ``samples`` into one batch: the slot compiler, fused view (on
     ``spec.device``) and collator of a dataset loader. ``rng`` draws the transform parameters (a ``SampleRngs``)."""
-    fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
+    with probe.span("transform"):
+        fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
+        probe.block(fast_batch)
+        if fast_batch is None:
+            if pre_params is not None:
+                samples = _apply_dataset_transform_with_params(
+                    samples, spec.transform, spec.compiled, pre_params, reference=spec.reference
+                )
+            else:
+                samples = _apply_dataset_transform(
+                    samples, spec.transform, spec.compiled, rng, reference=spec.reference
+                )
     if fast_batch is not None:
         return fast_batch
-    if pre_params is not None:
-        samples = _apply_dataset_transform_with_params(
-            samples, spec.transform, spec.compiled, pre_params, reference=spec.reference
+    with probe.span("collate"):
+        collated = collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
+        out = _finalize_batch_backend(
+            collated, backend=spec.backend, layout=spec.layout, modality=spec.modality, transform=spec.transform
         )
-    else:
-        samples = _apply_dataset_transform(samples, spec.transform, spec.compiled, rng, reference=spec.reference)
-    collated = collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
-    return _finalize_batch_backend(
-        collated, backend=spec.backend, layout=spec.layout, modality=spec.modality, transform=spec.transform
-    )
+        probe.block(out)
+    return out
 
 
 def _stage_dataset_samples(samples: list[dict[str, Any]], spec: _DatasetBatchSpec, rng: np.random.Generator):
@@ -1254,6 +1301,22 @@ def _selections_matched(top: FastSelection | None, branches: tuple[tuple[str, Fa
     return top is not None and top.matched
 
 
+def _split_for_cuda(
+    raw: Any, prefix_ops: tuple[Any, ...], suffix_ops: tuple[Any, ...], *, device: str, modality: str | None
+) -> tuple[Any, Any, Any, FastSelection | None, tuple[tuple[str, FastSelection], ...]] | None:
+    """``(prefix, suffix, view_plan, view_fast, branch_view_fast)`` of ``raw`` cut into its CPU prefix and the suffix that
+    runs as fused views on ``device``, or ``None`` when no ``cuda`` view entry matches the whole suffix."""
+    if isinstance(raw, Compose):
+        suffix = Compose(*suffix_ops, warn_fusion_breaks=False)
+        prefix = Compose(*prefix_ops, warn_fusion_breaks=False) if prefix_ops else None
+    else:
+        suffix, prefix = raw, None
+    view_fast, branch_view_fast, view_plan = _select_site2_view(suffix, device, False, modality=modality)
+    if view_plan is None or not view_plan.matched_all or not _selections_matched(view_fast, branch_view_fast):
+        return None
+    return prefix, suffix, view_plan, view_fast, branch_view_fast
+
+
 def _plan_cuda_stage(
     transform: Any,
     *,
@@ -1296,14 +1359,10 @@ def _cuda_stage_for(
     input_keys: Sequence[str],
     modality: str | None,
 ) -> _CudaStage | None:
-    if isinstance(raw, Compose):
-        suffix = Compose(*suffix_ops, warn_fusion_breaks=False)
-        prefix = Compose(*prefix_ops, warn_fusion_breaks=False) if prefix_ops else None
-    else:
-        suffix, prefix = raw, None
-    view_fast, branch_view_fast, view_plan = _select_site2_view(suffix, device, False, modality=modality)
-    if view_plan is None or not view_plan.matched_all or not _selections_matched(view_fast, branch_view_fast):
+    split = _split_for_cuda(raw, prefix_ops, suffix_ops, device=device, modality=modality)
+    if split is None:
         return None
+    prefix, suffix, view_plan, view_fast, branch_view_fast = split
     prefix_compiled = (
         compile_pipeline(prefix, input_keys=list(input_keys), warn_fusion_breaks=False) if prefix is not None else None
     )
@@ -1324,22 +1383,6 @@ def _op_name(op: Any) -> str:
     return repr(op) if isinstance(op, Op) else type(op).__name__
 
 
-@dataclass(frozen=True)
-class _HybridStage:
-    """Hybrid codec split: CPU workers decode and run ``prefix``; the CUDA stream runs the fused ``suffix`` view.
-
-    Used when the codec has no GPU decoder, or a CPU-only op precedes GPU-capable ops. ``prefix`` is ``None`` when
-    every op can run on the GPU; ``suffix`` is the chain the main-process stream executes as a view on a
-    canvas the workers packed (``view_fast`` / ``branch_view_fast`` are its ``cuda`` selections).
-    """
-
-    prefix: Any
-    suffix: Any
-    view_plan: Any
-    view_fast: FastSelection | None
-    branch_view_fast: tuple[tuple[str, FastSelection], ...]
-
-
 def _plan_hybrid(planner: Planner, device: str, modality: str | None, workers: int) -> _HybridStage | None:
     """Split a codec-plan chain for hybrid execution, or ``None`` when the whole chain must run in the workers."""
     chain = planner.chain
@@ -1355,15 +1398,14 @@ def _plan_hybrid(planner: Planner, device: str, modality: str | None, workers: i
         check_prefix_cuda_free(prefix_ops, workers)
         if not suffix_ops:
             return None
-        suffix: Any = Compose(*suffix_ops, warn_fusion_breaks=False)
-        prefix = Compose(*prefix_ops, warn_fusion_breaks=False) if prefix_ops else None
-    else:
-        if any(n.cpu_only for n in walk(raw)):
-            return None
-        suffix, prefix = raw, None
-    view_fast, branch_view_fast, view_plan = _select_site2_view(suffix, device, False, modality=modality)
-    if view_plan is None or not view_plan.matched_all or not _selections_matched(view_fast, branch_view_fast):
+        split = _split_for_cuda(raw, prefix_ops, suffix_ops, device=device, modality=modality)
+    elif any(n.cpu_only for n in walk(raw)):
         return None
+    else:
+        split = _split_for_cuda(raw, (), (), device=device, modality=modality)
+    if split is None:
+        return None
+    prefix, suffix, view_plan, view_fast, branch_view_fast = split
     if any(bp.whole_batch or bp.codec not in ("img2d", "video") for bp in view_plan.branches if bp):
         return None
     return _HybridStage(
@@ -2232,7 +2274,6 @@ class PlanLoader:
                 pad_value=self.pad_value,
                 device=str(device),
                 decode_fast=self.decode_fast,
-                view_fast=self.view_fast,
                 view_plan=self._view_plan,
                 backend=self.array_backend,
                 layout=self.layout,
@@ -2355,6 +2396,16 @@ class PlanLoader:
             names = sorted({sel.name for sel in sels if sel.matched and sel.name})
             return "FAST[" + ", ".join(names) + "]" if names else "reference"
 
+        def _view_stage(view_plan: Any, view: str) -> str:
+            trailing = [
+                bp.ops[j].name
+                for bp in view_plan.branches
+                if bp is not None
+                for j in bp.trailing_indices
+                if hasattr(bp.ops[j], "fn")
+            ]
+            return f"view stage {view}" + (" + trailing " + ", ".join(trailing) if trailing else "")
+
         h2d = "h2d (non-blocking, pinned)" if self.pin_memory else "h2d (non-blocking)"
         note: str | None = None
         main: list[str] = []
@@ -2373,17 +2424,7 @@ class PlanLoader:
                 if cs.prefix is not None and spec.series is None:
                     worker += [f"cpu-only op {_op_name(op)}" for op in cs.prefix.ops]
                 worker += ["stack view stage inputs", "collate extras"]
-                label = f"view stage {_view_label(cs.view_fast, cs.branch_view_fast)}"
-                trailing = [
-                    bp.ops[j].name
-                    for bp in cs.view_plan.branches
-                    if bp is not None
-                    for j in bp.trailing_indices
-                    if hasattr(bp.ops[j], "fn")
-                ]
-                if trailing:
-                    label += " + trailing " + ", ".join(trailing)
-                main = [h2d, label]
+                main = [h2d, _view_stage(cs.view_plan, _view_label(cs.view_fast, cs.branch_view_fast))]
             else:
                 if spec.transform is not None:
                     view = _view_label(self.view_fast, self.branch_view_fast)
@@ -2440,17 +2481,7 @@ class PlanLoader:
                 if hy.prefix is not None:
                     worker += [f"cpu-only op {_op_name(op)}" for op in hy.prefix.ops]
                 worker.append("pack decoded canvas (pinned)")
-                label = f"view stage {view}"
-                trailing = [
-                    bp.ops[j].name
-                    for bp in hy.view_plan.branches
-                    if bp is not None
-                    for j in bp.trailing_indices
-                    if hasattr(bp.ops[j], "fn")
-                ]
-                if trailing:
-                    label += " + trailing " + ", ".join(trailing)
-                main = [h2d, label]
+                main = [h2d, _view_stage(hy.view_plan, view)]
                 if hy.prefix is not None:
                     note = "a CPU-only op precedes GPU-capable ops, so workers decode and run it; the stream runs the rest"
                 else:
@@ -2533,297 +2564,139 @@ class PlanLoader:
         )
 
     def _run_analyze(self, num_batches: int) -> AnalyzeStats:
+        """Run ``num_batches`` batches through the real pipeline, timing each phase with a :class:`_Probe`."""
         eff = self._effective_batches()
         if eff is not None:
             num_batches = min(num_batches, eff)
-
-        remote_before = None
-        total_samples = 0
-        bytes_read = 0
-        full_record_bytes = 0
-        read_calls = 0
-        decoded_units = 0
-        total_units = 0
-        plan_s = io_s = decode_s = tf_s = collate_s = 0.0
-        observed_dct_scales: set[int] = set()
-        use_cuda_sync = normalize_device(self.device) == "cuda"
-        if use_cuda_sync:
+        sync = None
+        if normalize_device(self.device) == "cuda":
             import torch
 
-            use_cuda_sync = bool(torch.cuda.is_available())
-
-        def _sync() -> None:
-            if use_cuda_sync:
-                import torch
-
-                torch.cuda.synchronize()
+            sync = torch.cuda.synchronize if torch.cuda.is_available() else None
+        probe = _Probe(sync)
+        tally = Counter()
+        source_stats = getattr(self.source, "stats", None)
+        remote_before = source_stats() if self._dataset_spec is None and callable(source_stats) else None
 
         t_all0 = time.perf_counter()
-        if self._dataset_spec is not None:
-            spec = replace(self._dataset_spec, cursor=self._cursor)
-            ds = spec.dataset
-            for step in range(num_batches):
-                b = self._start_batch + step
-                if spec.series is not None:
-                    from .series import finish_series_cpu, read_series_batch, stage_series
+        for step in range(num_batches):
+            b = self._start_batch + step
+            if self._dataset_spec is not None:
+                self._analyze_dataset_batch(replace(self._dataset_spec, cursor=self._cursor), b, probe, tally)
+            else:
+                self._analyze_codec_batch(b, probe, tally)
+        total_s = time.perf_counter() - t_all0
 
-                    sb = read_series_batch(spec, b)
-                    t3 = time.perf_counter()
-                    if spec.cuda is not None:
-                        import torch
+        if self._dataset_spec is not None and self._dataset_spec.series is None:
+            tally.update(
+                bytes_read=probe.column_bytes,
+                full_record_bytes=probe.column_bytes,
+                read_calls=num_batches,
+                decoded_units=tally["samples"],
+                total_units=tally["samples"],
+            )
+        return AnalyzeStats(
+            batches=num_batches,
+            samples=tally["samples"],
+            bytes_read=tally["bytes_read"],
+            full_record_bytes=tally["full_record_bytes"],
+            read_calls=tally["read_calls"],
+            decoded_units=tally["decoded_units"],
+            total_units=tally["total_units"],
+            plan_ms=probe.ms("plan"),
+            io_ms=probe.ms("io"),
+            decode_ms=probe.ms("decode"),
+            transform_ms=probe.ms("transform"),
+            collate_ms=probe.ms("collate"),
+            total_ms=total_s * 1000.0,
+            effective_dct_scale=_format_dct_scales(probe.dct_scales),
+            fast_decode_name=None if self.decode_fast is None else self.decode_fast.name,
+            fast_view_name=None if self.view_fast is None else self.view_fast.name,
+            remote=None if remote_before is None else self.source.stats() - remote_before,
+        )
 
-                        staged = stage_series(spec, sb, b)
-                        finish_dataset_staged(staged, spec, torch.device(self.device))
-                        _sync()
-                    else:
-                        finish_series_cpu(spec, sb)
-                    t4 = time.perf_counter()
-                    n = len(sb.rows)
-                    bytes_read += sb.stats.bytes_read + sb.other_bytes
-                    full_record_bytes += sb.stats.row_bytes + sb.other_bytes
-                    read_calls += sb.stats.reads + bool(spec.series.others)
-                    decoded_units += n
-                    total_units += n
-                    total_samples += n
-                    plan_s += sb.plan_s
-                    io_s += sb.io_s
-                    decode_s += sb.format_s
-                    tf_s += t4 - t3
-                    continue
-                t0 = time.perf_counter()
-                rows, rng = _dataset_rows_and_rngs(spec, b)
-                records = np.asarray(spec.index.record, dtype=np.int64)[rows]
-                logical_indices = records.tolist()
-                physical = ds._indices[records] if ds._indices is not None else records
-                t1 = time.perf_counter()
+    def _analyze_dataset_batch(self, spec: _DatasetBatchSpec, b: int, probe: _Probe, tally: Counter) -> None:
+        if spec.series is not None:
+            from .series import finish_series_cpu, read_series_batch, stage_series
 
-                raw_cols = ds.storage.read_rows(ds, physical, spec.columns)
-                t2 = time.perf_counter()
-
-                col_bytes = _estimate_columns_bytes(raw_cols)
-                bytes_read += col_bytes
-                full_record_bytes += col_bytes
-                read_calls += 1
-                decoded_units += len(logical_indices)
-                total_units += len(logical_indices)
-
-                samples = ds.storage.format_columns(ds, raw_cols, logical_indices, columns=spec.columns)
-                t3 = time.perf_counter()
-
+            sb = read_series_batch(spec, b)
+            with probe.span("transform"):
                 if spec.cuda is not None:
                     import torch
 
-                    staged = _stage_dataset_samples(samples, spec, rng)
-                    t4 = time.perf_counter()
-                    finish_dataset_staged(staged, spec, torch.device(self.device))
-                    _sync()
-                    t5 = time.perf_counter()
+                    finish_dataset_staged(stage_series(spec, sb, b), spec, torch.device(self.device))
                 else:
-                    fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
-                    if fast_batch is not None:
-                        _block_jax(fast_batch)
-                        t4 = time.perf_counter()
-                        t5 = t4
-                    else:
-                        if pre_params is not None:
-                            samples = _apply_dataset_transform_with_params(
-                                samples, spec.transform, spec.compiled, pre_params, reference=spec.reference
-                            )
-                        else:
-                            samples = _apply_dataset_transform(
-                                samples, spec.transform, spec.compiled, rng, reference=spec.reference
-                            )
-                        t4 = time.perf_counter()
+                    finish_series_cpu(spec, sb)
+            n = len(sb.rows)
+            tally.update(
+                samples=n,
+                decoded_units=n,
+                total_units=n,
+                bytes_read=sb.stats.bytes_read + sb.other_bytes,
+                full_record_bytes=sb.stats.row_bytes + sb.other_bytes,
+                read_calls=sb.stats.reads + bool(spec.series.others),
+            )
+            for phase, seconds in (("plan", sb.plan_s), ("io", sb.io_s), ("decode", sb.format_s)):
+                probe.seconds[phase] += seconds
+            return
+        samples, rng = _read_dataset_samples(spec, b, probe)
+        tally["samples"] += len(samples)
+        if spec.cuda is None:
+            build_samples_batch(samples, spec, rng, probe)
+            return
+        import torch
 
-                        collated = collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
-                        _block_jax(
-                            _finalize_batch_backend(
-                                collated,
-                                backend=spec.backend,
-                                layout=spec.layout,
-                                modality=spec.modality,
-                                transform=spec.transform,
-                            )
-                        )
-                        t5 = time.perf_counter()
+        with probe.span("transform"):
+            staged = _stage_dataset_samples(samples, spec, rng)
+        with probe.span("collate"):
+            finish_dataset_staged(staged, spec, torch.device(self.device))
 
-                total_samples += len(samples)
-                plan_s += t1 - t0
-                io_s += t2 - t1
-                decode_s += t3 - t2
-                tf_s += t4 - t3
-                collate_s += t5 - t4
-        else:
-            assert self.planner is not None
-            planner = self.planner
-            rec = planner.records
-            codec = planner.codec
-            has_dct = hasattr(codec, "dct_scale")
-            source_stats = getattr(self.source, "stats", None)
-            remote_before = source_stats() if callable(source_stats) else None
-            for step in range(num_batches):
-                b = self._start_batch + step
-                t0 = time.perf_counter()
-                plan, _ = _plan_for_batch(
-                    planner,
-                    self.batch_size,
-                    self.seed,
-                    b,
-                    epoch=self.epoch,
-                    reference=self.reference,
-                    drop_last=self.drop_last,
-                    cursor=self._cursor,
-                )
-                t1 = time.perf_counter()
-
-                got = None
-                if not self.reference and self.fused_views and self.exec_device == "cpu":
-                    got = _map_volume_bytes(plan, planner, self.source)
-                if got is not None:
-                    buf, piece_start = got
-                else:
-                    buf, piece_start = fetch(
-                        plan, self.source, reuse=getattr(self.planner.codec, "name", None) == "volume-chunks"
-                    )
-                t2 = time.perf_counter()
-
-                bytes_read += int(plan.reads.size.sum()) if len(plan.reads.size) else 0
-                read_calls += int(len(plan.reads.size))
-                decoded_units += int(len(plan.units.ids))
-
-                h_sizes = codec.header_size(rec.meta, plan.record)
-                for r_idx, h_sz in zip(plan.record.tolist(), h_sizes.tolist()):
-                    u0 = int(rec.ragged_off[r_idx])
-                    u1 = int(rec.ragged_off[r_idx + 1])
-                    total_units += u1 - u0
-                    full_record_bytes += int(h_sz) + int(rec.ragged[u0:u1].sum())
-
-                fused = None
-                if (
-                    not self.reference
-                    and self.fused_views
-                    and self.exec_device != "jax"
-                    and self.array_backend == "torch"
-                    and _infer_loader_modality(planner, None, planner.chain) == "vol3d"
-                ):
-                    if self.exec_device != "cpu":
-                        fused = fused_batch_gpu(
-                            plan, planner, buf, piece_start, self._view_plan, plan.params, self.device
-                        )
-                        _sync()
-                    if fused is None:
-                        fused = fused_batch(plan, planner, buf, piece_start, self._view_plan, plan.params)
-                if fused is None and isinstance(buf, MappedBytes):
-                    buf, piece_start = buf.materialize()
-                if fused is not None:
-                    t3 = t4 = time.perf_counter()
-                    _wrap_codec_fast_output(fused, plan, b, self.key)
-                    t5 = time.perf_counter()
-                    total_samples += len(plan)
-                    plan_s += t1 - t0
-                    io_s += t2 - t1
-                    decode_s += t3 - t2
-                    collate_s += t5 - t4
-                    continue
-
-                canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
-                    plan, planner, buf, piece_start, decode_fast=self.decode_fast, device=self.exec_device
-                )
-                _sync()
-                t3 = time.perf_counter()
-                if has_dct and len(dct_scales) > 0:
-                    observed_dct_scales.update(int(d) for d in np.unique(dct_scales))
-
-                fast_res = None
-                if (
-                    canvas is not None
-                    and self.fused_views
-                    and self._view_plan is not None
-                    and self._view_plan.matched_all
-                ):
-                    fast_res = execute_view_fast_canvas(
-                        canvas,
-                        self._view_plan,
-                        eff_params,
-                        base_boxes=plan.spatial_base,
-                        device="jax" if self.array_backend == "jax" else self.exec_device,
-                        layout=self.layout,
-                        reference=self.reference,
-                    )
-                if fast_res is not None:
-                    _sync()
-                    _block_jax(fast_res)
-                    t4 = time.perf_counter()
-                    _wrap_codec_fast_output(fast_res, plan, b, self.key, backend=self.array_backend)
-                    _sync()
-                    t5 = time.perf_counter()
-                else:
-                    if decoded is None:
-                        assert canvas is not None
-                        decoded = [canvas.slice_sample(i) for i in range(len(plan))]
-                    vol_res = None
-                    if (
-                        not self.reference
-                        and self.fused_views
-                        and self._view_plan is not None
-                        and _infer_loader_modality(planner, None, planner.chain) == "vol3d"
-                    ):
-                        vol_res = execute_regions(decoded, self._view_plan, eff_params, eff_origin)
-                    xs = (
-                        []
-                        if vol_res is not None
-                        else [
-                            _chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i])
-                            for i in range(len(plan))
-                        ]
-                    )
-                    _sync()
-                    t4 = time.perf_counter()
-
-                    collated_c = (
-                        _wrap_codec_fast_output(vol_res, plan, b, self.key)
-                        if vol_res is not None
-                        else _collate_codec_outputs(xs, plan, b, self.key, pad_value=self.pad_value)
-                    )
-                    _block_jax(
-                        _finalize_batch_backend(
-                            collated_c,
-                            backend=self.array_backend,
-                            layout=self.layout,
-                            modality=_infer_loader_modality(planner, None, planner.chain),
-                            transform=planner.chain,
-                        )
-                    )
-                    _sync()
-                    t5 = time.perf_counter()
-
-                total_samples += len(plan)
-                plan_s += t1 - t0
-                io_s += t2 - t1
-                decode_s += t3 - t2
-                tf_s += t4 - t3
-                collate_s += t5 - t4
-
-        total_s = time.perf_counter() - t_all0
-        remote = None
-        if remote_before is not None:
-            remote = self.source.stats() - remote_before
-        return AnalyzeStats(
-            batches=num_batches,
-            samples=total_samples,
-            bytes_read=bytes_read,
-            full_record_bytes=full_record_bytes,
-            read_calls=read_calls,
-            decoded_units=decoded_units,
-            total_units=total_units,
-            plan_ms=plan_s * 1000.0,
-            io_ms=io_s * 1000.0,
-            decode_ms=decode_s * 1000.0,
-            transform_ms=tf_s * 1000.0,
-            collate_ms=collate_s * 1000.0,
-            total_ms=total_s * 1000.0,
-            effective_dct_scale=_format_dct_scales(observed_dct_scales),
-            fast_decode_name=None if self.decode_fast is None else self.decode_fast.name,
-            fast_view_name=None if self.view_fast is None else self.view_fast.name,
-            remote=remote,
+    def _analyze_codec_batch(self, b: int, probe: _Probe, tally: Counter) -> None:
+        planner = self.planner
+        assert planner is not None
+        plan, buf, piece_start = fetch_batch_bytes(
+            planner,
+            self.source,
+            self.batch_size,
+            self.seed,
+            b,
+            epoch=self.epoch,
+            reference=self.reference,
+            drop_last=self.drop_last,
+            cursor=self._cursor,
+            reuse=getattr(planner.codec, "name", None) == "volume-chunks",
+            mapped=not self.reference
+            and self.fused_views
+            and self.array_backend == "torch"
+            and self.exec_device == "cpu",
+            probe=probe,
+        )
+        rec = planner.records
+        h_sizes = planner.codec.header_size(rec.meta, plan.record)
+        for r_idx, h_sz in zip(plan.record.tolist(), h_sizes.tolist()):
+            u0, u1 = int(rec.ragged_off[r_idx]), int(rec.ragged_off[r_idx + 1])
+            tally["total_units"] += u1 - u0
+            tally["full_record_bytes"] += int(h_sz) + int(rec.ragged[u0:u1].sum())
+        tally.update(
+            samples=len(plan),
+            bytes_read=int(plan.reads.size.sum()) if len(plan.reads.size) else 0,
+            read_calls=len(plan.reads.size),
+            decoded_units=len(plan.units.ids),
+        )
+        decode_batch_bytes(
+            planner,
+            plan,
+            buf,
+            piece_start,
+            b,
+            self.key,
+            reference=self.reference,
+            pad_value=self.pad_value,
+            device=self.exec_device,
+            decode_fast=self.decode_fast,
+            view_plan=self._view_plan,
+            backend=self.array_backend,
+            layout=self.layout,
+            fused_views=self.fused_views,
+            probe=probe,
         )

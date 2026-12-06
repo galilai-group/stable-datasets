@@ -136,7 +136,6 @@ def test_extensibility_for_site2_view_and_audio_1d_entries():
             "cpu",
             name="test.audio_mel",
             fn=lambda x: x,
-            description="Audio waveform to log-mel (M2.3 hook)",
         )
 
         # Duplicate registration without overwrite fails cleanly.

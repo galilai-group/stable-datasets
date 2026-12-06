@@ -501,8 +501,8 @@ def test_a_crop_reads_and_decodes_only_the_mcus_it_touches(tiff_slide, tmp_path)
     ds = lossless_store(tiff_slide, tmp_path, levels=(0,), tile=128)
     loader = ds.loader(8, transforms=T.Compose(T.RandomCrop(16)), level=0, batches=1, seed=3)
     stats = loader.explain(analyze=True).analyze
-    assert stats.total_mcus == stats.samples * 8 * 8
-    assert stats.decoded_mcus <= stats.samples * 4, "a 16 px crop touches at most 2 x 2 of a tile's 8 x 8 MCUs"
+    assert stats.total_units == stats.samples * 8 * 8
+    assert stats.decoded_units <= stats.samples * 4, "a 16 px crop touches at most 2 x 2 of a tile's 8 x 8 MCUs"
     assert stats.bytes_read < stats.full_record_bytes // 2
 
 
@@ -703,13 +703,6 @@ def test_tissue_sampler_is_seeded_and_validated():
     with pytest.raises(ValueError, match="tissue fractions"):
         SamplingIndex(np.arange(2), tissue=np.array([0.5, 1.5]))
     assert isinstance(coerce_sampler("tissue"), Tissue)
-
-
-def test_tissue_index_round_trips_through_lance(tmp_path):
-    index = tissue_index(50)
-    index.write_lance(str(tmp_path / "index"))
-    again = SamplingIndex.read_lance(str(tmp_path / "index"))
-    assert np.array_equal(again.tissue, index.tissue) and np.array_equal(again.record, index.record)
 
 
 def test_tissue_loader_samples_tissue_not_glass(tmp_path):

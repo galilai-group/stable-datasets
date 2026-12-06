@@ -156,14 +156,12 @@ class PlanBatches(torch.utils.data.IterableDataset):
         from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
 
         epoch, start, stop, cursor = _read_control(self.ctrl)
-        decode_fast = view_fast = view_plan = None
+        decode_fast = view_plan = None
         if self.stage not in ("bytes", "hybrid"):
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
             view_dev = "jax" if self.backend == "jax" else "cpu"
             decode_fast = _select_site1_decode(self.planner, "cpu", self.reference)
-            view_fast, _, view_plan = _select_site2_view(
-                self.planner.chain, view_dev, not self.fused_views, modality=mod
-            )
+            view_plan = _select_site2_view(self.planner.chain, view_dev, not self.fused_views, modality=mod)[2]
 
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
@@ -251,7 +249,6 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     pad_value=self.pad_value,
                     device="cpu",
                     decode_fast=decode_fast,
-                    view_fast=view_fast,
                     view_plan=view_plan,
                     backend=self.backend,
                     layout=self.layout,

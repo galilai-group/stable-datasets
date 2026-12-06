@@ -46,6 +46,57 @@ def unflat_patch_target_keys(transform: Any) -> set[str]:
     return {t for n in walk(raw) if isinstance(n, PatchMask) and not n.flatten for t in n.targets}
 
 
+def apply_torch_layout(batch: dict[str, Any], layout: str, modality: str | None, unflat: set[str]) -> dict[str, Any]:
+    """``batch`` with its NCHW tensors moved to the channels-last ``layout`` (a no-op for ``"NCHW"`` and 1D modalities).
+
+    ``unflat`` are the targets of non-flattened ``PatchMask`` ops (:func:`unflat_patch_target_keys`), whose patch grids
+    keep the channel axis next to the patch pixels."""
+    if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
+        return batch
+    import torch
+
+    def _tx(node: Any, key_name: str | None = None) -> Any:
+        if isinstance(node, Mapping):
+            return {k: (v if k == "_params" else _tx(v, k)) for k, v in node.items()}
+        if isinstance(node, list):
+            return [_tx(item, key_name) for item in node]
+        if isinstance(node, torch.Tensor):
+            if key_name in unflat:
+                if node.ndim == 5:
+                    return node.permute(0, 1, 3, 4, 2)
+                if node.ndim == 6:
+                    if modality == "vol3d":
+                        return node.permute(0, 1, 3, 4, 5, 2)
+                    return node.permute(0, 1, 2, 4, 5, 3)
+            elif modality == "vol3d" and node.ndim == 5:
+                return node.permute(0, 2, 3, 4, 1)
+            elif modality == "video" and node.ndim == 5:
+                return node.permute(0, 1, 3, 4, 2)
+            elif node.ndim == 4:
+                return node.permute(0, 2, 3, 1)
+        return node
+
+    return _tx(batch)
+
+
+def draw_root(transform: Any, rng: Any, shapes: Any) -> Any:
+    """``transform.draw(rng, shapes)``; a bare ``Op`` root draws on its source key's shapes and records them as ``_in``."""
+    if isinstance(transform, Op) and isinstance(shapes, Mapping):
+        arr = shapes[transform.sources[0]] if transform.sources[0] in shapes else next(iter(shapes.values()))
+        p = transform.draw(rng, arr)
+        if isinstance(p, dict) and "_in" not in p:
+            p["_in"] = arr
+        return p
+    return transform.draw(rng, shapes)
+
+
+def _has_multiview(transform: Any) -> bool:
+    """Whether ``transform`` is a ``MultiView`` or a ``Compose`` with one as a direct op (its inputs are consumed)."""
+    return isinstance(transform, MultiView) or (
+        isinstance(transform, Compose) and any(isinstance(sub, MultiView) for sub in transform.ops)
+    )
+
+
 class _SlotTable:
     """Interns flat and dotted key strings into dense integer slot IDs ``0 .. N - 1``."""
 
@@ -434,17 +485,7 @@ class CompiledPipeline:
         return len(self.slot_names)
 
     def draw(self, rng: np.random.Generator, shapes: Any) -> Any:
-        if isinstance(self.transform, Op) and isinstance(shapes, Mapping):
-            arr = (
-                shapes[self.transform.sources[0]]
-                if self.transform.sources[0] in shapes
-                else next(iter(shapes.values()))
-            )
-            p = self.transform.draw(rng, arr)
-            if isinstance(p, dict) and "_in" not in p:
-                p["_in"] = arr
-            return p
-        return self.transform.draw(rng, shapes)
+        return draw_root(self.transform, rng, shapes)
 
     def regions(self, params: Any, *, source: str | None = None):
         if isinstance(self.transform, Combinator):
@@ -511,18 +552,6 @@ class CompiledPipeline:
         else:
             p_rec = None
         return self.materialize(out_slots, params_record=p_rec)
-
-    def execute_slots_batch(
-        self,
-        batch_slots: Sequence[list[Any]],
-        params: Any,
-        origins: Sequence[list[np.ndarray | None]] | None = None,
-    ) -> list[list[Any]]:
-        """Batch hot loop: zero dict lookups and zero dict allocations across all samples."""
-        return [
-            self.run_slots(batch_slots[i], params, i, origins=None if origins is None else origins[i])
-            for i in range(len(batch_slots))
-        ]
 
     def execute_batch(
         self,
@@ -775,9 +804,7 @@ class CompiledPipeline:
         keep_unused = getattr(self.transform, "keep_unused", True)
         if keep_unused:
             consumed_roots = {s.split(".", 1)[0] for s in self.transform.sources}
-            is_mv = isinstance(self.transform, MultiView) or (
-                isinstance(self.transform, Compose) and any(isinstance(sub, MultiView) for sub in self.transform.ops)
-            )
+            is_mv = _has_multiview(self.transform)
             for k, v in batch.items():
                 if k in out or k == "_params":
                     continue
@@ -818,32 +845,7 @@ class CompiledPipeline:
         return out
 
     def _apply_torch_layout(self, batch: dict[str, Any], layout: str, modality: str | None) -> dict[str, Any]:
-        if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
-            return batch
-        import torch
-
-        unflat = self._unflat_patch_target_keys()
-
-        def _tx(node: Any, key_name: str | None = None) -> Any:
-            if isinstance(node, Mapping):
-                return {k: (v if k == "_params" else _tx(v, k)) for k, v in node.items()}
-            if isinstance(node, list):
-                return [_tx(item, key_name) for item in node]
-            if isinstance(node, torch.Tensor):
-                if key_name in unflat:
-                    if node.ndim == 5:
-                        return node.permute(0, 1, 3, 4, 2)
-                    if node.ndim == 6:
-                        return node.permute(0, 1, 2, 4, 5, 3)
-                elif modality == "vol3d" and node.ndim == 5:
-                    return node.permute(0, 2, 3, 4, 1)
-                elif modality == "video" and node.ndim == 5:
-                    return node.permute(0, 1, 3, 4, 2)
-                elif node.ndim == 4:
-                    return node.permute(0, 2, 3, 1)
-            return node
-
-        return _tx(batch)
+        return apply_torch_layout(batch, layout, modality, self._unflat_patch_target_keys())
 
     def __call__(
         self,
@@ -897,7 +899,6 @@ def compile_pipeline(
 
     steps = _compile_steps(node, table)
 
-    # Determine output keys and list-style MultiView prefixes for static egress template.
     list_prefixes: set[str] = set()
     mv_consumed_roots: set[str] = set()
 
@@ -913,16 +914,9 @@ def compile_pipeline(
     out_key_slots: list[tuple[str, int]] = []
     seen_out: set[str] = set()
 
-    # Keep unused passthrough input keys (e.g. "label") unless consumed by MultiView fanout.
     for k in req_inputs:
         root_k = k.split(".", 1)[0]
-        if mv_consumed_roots and root_k in mv_consumed_roots and isinstance(node, MultiView):
-            continue
-        if (
-            isinstance(node, Compose)
-            and any(isinstance(sub, MultiView) for sub in node.ops)
-            and root_k in mv_consumed_roots
-        ):
+        if root_k in mv_consumed_roots and _has_multiview(node):
             continue
         out_key_slots.append((k, table.intern(k)))
         seen_out.add(k)
@@ -936,7 +930,6 @@ def compile_pipeline(
         out_key_slots.append((k, table.intern(k)))
         seen_out.add(k)
 
-    # Filter out intermediate non-target source keys if MultiView replaced them.
     if isinstance(node, MultiView) and not node.keep_unused:
         allowed_prefixes = set(node.names) if node.is_named else {node.target}
         out_key_slots = [(k, s) for k, s in out_key_slots if k.split(".", 1)[0] in allowed_prefixes]

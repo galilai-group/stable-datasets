@@ -26,7 +26,6 @@ from stable_datasets.transforms import (
     Tokenize,
     TokenMask,
     TokenWindow,
-    TruncatePad1D,
     causal_doc_mask,
     compile_pipeline,
     explain,
@@ -284,7 +283,7 @@ class TestTokenizeOp:
     def test_tokenize_is_a_python_boundary_without_a_native_alternative(self):
         tf = Compose(
             Tokenize(lambda s: [ord(c) for c in s], source="text", target="tokens"),
-            TruncatePad1D(16, pad_value=0, source="tokens"),
+            TokenWindow(16, mode="start", source="tokens"),
         )
         with warnings.catch_warnings():
             warnings.simplefilter("error", FusionBreakWarning)
@@ -307,7 +306,7 @@ class TestTokenizeOp:
                 source="text",
                 target="tokens",
             ),
-            TruncatePad1D(12, pad_value=0, attention_mask_target="attention_mask", source="tokens"),
+            TokenWindow(12, mode="start", attention_mask_target="attention_mask", source="tokens"),
             TokenMask(mask_token_id=3, mask_ratio=0.25, vocab_size=100, pad_token_id=0, source="tokens"),
         )
         loader = ds.loader(batch_size=2, transforms=tf, sampler="sequential", seed=11)
@@ -324,17 +323,17 @@ class TestTokenizeOp:
 
 
 # ---------------------------------------------------------------------------
-# 3. TruncatePad1D & TokenWindow (shared keys, left/right, modes, single vs batch)
+# 3. TokenWindow (shared keys, left/right, modes, single vs batch)
 # ---------------------------------------------------------------------------
 
 
-class TestWindowAndTruncatePad:
-    def test_truncate_pad_shared_keys_and_sides(self):
-        op_r = TruncatePad1D(
+class TestTokenWindow:
+    def test_window_shared_keys_and_sides(self):
+        op_r = TokenWindow(
             8,
+            mode="start",
             pad_value={"tokens": 0, "loss_mask": 0},
             pad_side="right",
-            truncate_side="right",
             attention_mask_target="attention_mask",
             source=["tokens", "loss_mask"],
         )
@@ -344,11 +343,11 @@ class TestWindowAndTruncatePad:
         assert out_r["loss_mask"].tolist() == [1, 1, 0, 0, 0, 0, 0, 0]
         assert out_r["attention_mask"].tolist() == [True, True, True, False, False, False, False, False]
 
-        op_l = TruncatePad1D(
+        op_l = TokenWindow(
             5,
+            mode="end",
             pad_value=9,
             pad_side="left",
-            truncate_side="left",
             attention_mask_target="attention_mask",
             source="tokens",
         )
@@ -448,14 +447,6 @@ class TestPackSequences:
         assert b1["doc_ids"].tolist() == [0, 0, 0, 0, 1, 1, 1, -1, -1, -1, -1, -1]
         assert b1["position_ids"].tolist() == [0, 1, 2, 3, 0, 1, 2, 0, 0, 0, 0, 0]
         assert b1["cu_seqlens"].tolist() == [0, 4, 7]
-
-        # pack_batch stacks bins cleanly
-        batch = packer.pack_batch(docs)
-        assert batch["tokens"].shape == (2, 12)
-        assert batch["doc_ids"].shape == (2, 12)
-        assert batch["position_ids"].shape == (2, 12)
-        assert batch["attention_mask"].shape == (2, 12)
-        assert [c.tolist() for c in batch["cu_seqlens"]] == [[0, 4, 10], [0, 4, 7]]
 
     def test_pack_drop_remainder_and_split_long_docs(self):
         EOS = 2

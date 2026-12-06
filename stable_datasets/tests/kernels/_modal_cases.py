@@ -25,7 +25,6 @@ from stable_datasets.transforms import (
     TimeMask,
     TokenMask,
     TokenWindow,
-    TruncatePad1D,
     ZScoreScaler,
 )
 
@@ -126,11 +125,11 @@ def text_span_case(seq_len: int = 40, pad_side: str = "right", truncate_side: st
     g = np.random.default_rng(61)
     batch = {"tokens": torch.from_numpy(g.integers(10, 2000, size=(6, seq_len), dtype=np.int64))}
     pipe = Compose(
-        TruncatePad1D(
+        TokenWindow(
             96,
+            mode="start" if truncate_side == "right" else "end",
             pad_value=0,
             pad_side=pad_side,
-            truncate_side=truncate_side,
             attention_mask_target="attention_mask",
             source="tokens",
         ),

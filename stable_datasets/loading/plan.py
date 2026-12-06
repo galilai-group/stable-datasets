@@ -623,32 +623,12 @@ def decode_plan_canvas(
     return None, decoded, plan.params, plan.origin, np.ones(n, dtype=np.int32)
 
 
-def decode_plan_batch(
-    plan: Plan,
-    planner: Planner,
-    buf: np.ndarray,
-    piece_start: np.ndarray,
-    *,
-    decode_fast: Any = None,
-    device: str = "cpu",
-) -> tuple[list, Any, np.ndarray, np.ndarray]:
-    """Decode all samples in ``plan`` via the selected decode-stage ``FAST`` entry or CPU reference fallback.
-
-    Returns ``(decoded_tensors, effective_params, effective_origins, dct_scales)``.
-    """
-    canvas, decoded, eff_params, eff_origin, dct_scales = decode_plan_canvas(
+def fetch_and_decode(plan: Plan, planner: Planner, source, *, decode_fast: Any = None, device: str = "cpu") -> list:
+    """Execute a plan: read, decode via decode-stage ``FAST`` (when provided) or reference, and apply the chain."""
+    buf, piece_start = fetch(plan, source)
+    canvas, decoded, eff_params, eff_origin, _ = decode_plan_canvas(
         plan, planner, buf, piece_start, decode_fast=decode_fast, device=device
     )
     if canvas is not None:
         decoded = [canvas.slice_sample(i) for i in range(len(plan))]
-    assert decoded is not None
-    return decoded, eff_params, eff_origin, dct_scales
-
-
-def fetch_and_decode(plan: Plan, planner: Planner, source, *, decode_fast: Any = None, device: str = "cpu") -> list:
-    """Execute a plan: read, decode via decode-stage ``FAST`` (when provided) or reference, and apply the chain."""
-    buf, piece_start = fetch(plan, source)
-    decoded, eff_params, eff_origin, _ = decode_plan_batch(
-        plan, planner, buf, piece_start, decode_fast=decode_fast, device=device
-    )
     return [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]

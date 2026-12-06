@@ -46,26 +46,28 @@ from ..timeseries import (
     _stateless_randn,
     _stateless_randn_at,
     _stateless_uniform,
+    window_batch,
+    window_in_range,
 )
 from ._compile import maybe_compile
 from .trailing import apply_staged, stage_trailing, trailing_arrays
 
 
-def _batch_crop1d_kernel(xs, starts_t, length: int, batch_t_ax: int, pad_mode: str, pad_value: float | int):
+def fast_window(op, xs, p: dict[str, Any], *, key: str | None, use_compile: bool):
+    """``op`` (a :class:`~stable_datasets.transforms.timeseries._Window1D`) over a batched tensor in one gather."""
     import torch
 
-    t_len = xs.shape[batch_t_ax]
-    if t_len < length:
-        return _pad_1d_tensor(xs, 0, length - t_len, batch_t_ax, pad_mode, pad_value)
-    b = xs.shape[0]
-    offs = torch.arange(length, dtype=torch.long, device=xs.device)
-    idx = starts_t.unsqueeze(1) + offs.unsqueeze(0)
-    view_shape = [1] * xs.ndim
-    view_shape[0] = b
-    view_shape[batch_t_ax] = length
-    expand_shape = list(xs.shape)
-    expand_shape[batch_t_ax] = length
-    return torch.gather(xs, dim=batch_t_ax, index=idx.view(*view_shape).expand(*expand_shape))
+    t_ax = _resolve_time_axis(xs.ndim, op._time_axis_for(key), batched=True)
+    starts = p["start"]
+    if not window_in_range(starts, xs.shape[t_ax], op.length):
+        return op.apply_batch_tensor(xs, p, key=key)
+    starts_t = device_param("start", starts, device=xs.device, dtype=torch.long)
+    fn = maybe_compile(
+        window_batch,
+        ("window", xs.device.type, xs.ndim, t_ax, op.length, op.pad_side, op.pad_mode),
+        use_compile=use_compile,
+    )
+    return fn(xs, starts_t, op.length, t_ax, op.pad_side, op.pad_mode, op._pad_value_for(key))
 
 
 def _batch_nanfill_kernel(xs, strategy: str, value: float, batch_t_ax: int):
@@ -132,21 +134,7 @@ def _run_op_tensor_fast(
     dev_tag = device.type
 
     if isinstance(op, RandomCrop1D):
-        batch_t_ax = _resolve_time_axis(xs.ndim, op._time_axis_for(key), batched=True)
-        t_len = xs.shape[batch_t_ax]
-        starts = p["start"]
-        if t_len < op.length and not np.all(starts == 0):
-            return op.apply_batch_tensor(xs, p, key=key)
-        if t_len >= op.length and (np.any(starts < 0) or np.any(starts + op.length > t_len)):
-            return op.apply_batch_tensor(xs, p, key=key)
-        starts_t = device_param("start", starts, device=device, dtype=torch.long)
-        pad_val = op._pad_value_for(key)
-        fn = maybe_compile(
-            _batch_crop1d_kernel,
-            ("crop1d", dev_tag, xs.ndim, batch_t_ax, op.length, op.pad_mode),
-            use_compile=use_compile,
-        )
-        return fn(xs, starts_t, op.length, batch_t_ax, op.pad_mode, pad_val)
+        return fast_window(op, xs, p, key=key, use_compile=use_compile)
 
     if isinstance(op, Pad1D):
         batch_t_ax = _resolve_time_axis(xs.ndim, op._time_axis_for(key), batched=True)
@@ -599,6 +587,4 @@ def register_timeseries_fast_paths() -> None:
         ("ts1d.window_norm_aug",),
         "ts1d.window_norm_aug",
         window_norm_aug,
-        tolerance={"max_abs_diff": 1e-5},
-        description="batched 1D windowing + NanFill + norm/scaler + augmentations",
     )

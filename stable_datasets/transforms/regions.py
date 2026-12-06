@@ -17,8 +17,6 @@ from typing import Literal
 
 import numpy as np
 
-from ..codecs.base import Units, grid_cover_regions
-
 
 RegionKind = Literal["box", "union", "sparse_patches"]
 _VALID_KINDS = ("box", "union", "sparse_patches")
@@ -120,10 +118,6 @@ class Regions:
             return self
         shift = np.tile(origins[self.sample_ids()], 2)
         return Regions(self.boxes + shift, self.offsets, self.kind)
-
-    def cover_grid(self, shapes: np.ndarray, unit_sizes: np.ndarray) -> Units:
-        """Deduplicated sorted grid cell ids (MCUs / chunks) overlapping each sample's boxes."""
-        return cover_regions(shapes, unit_sizes, self)
 
     @staticmethod
     def full(shapes: np.ndarray, kind: RegionKind = "box") -> Regions:
@@ -249,15 +243,6 @@ class Regions:
             out[dst] = b.boxes[keep]
 
         return Regions(out, offsets, kind=kind)
-
-
-def cover_regions(shapes: np.ndarray, unit_sizes: np.ndarray, regions: Regions) -> Units:
-    """Vectorized deduplicated grid coverage over multi-box CSR ``Regions``.
-
-    Every grid cell (MCU / chunk) overlapped by one or more boxes of sample ``i`` is returned at most once,
-    in ascending row-major cell-id order.
-    """
-    return grid_cover_regions(shapes, unit_sizes, regions.boxes, regions.offsets)
 
 
 def token_footprints(

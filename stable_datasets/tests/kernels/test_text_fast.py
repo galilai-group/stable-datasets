@@ -16,7 +16,6 @@ from stable_datasets.transforms import (
     Tokenize,
     TokenMask,
     TokenWindow,
-    TruncatePad1D,
     compile_pipeline,
     explain,
 )
@@ -24,7 +23,7 @@ from stable_datasets.transforms.kernels import lookup_fast, select_view_fast
 
 
 # ---------------------------------------------------------------------------
-# 1. 1D partial-read pushdown for TokenWindow / TruncatePad1D on chunked Tokens
+# 1. 1D partial-read pushdown for TokenWindow on chunked Tokens
 # ---------------------------------------------------------------------------
 
 
@@ -90,14 +89,14 @@ class TestTokensPartialReadPushdown:
             assert rep_fast.analyze.bytes_read < rep_ref.analyze.bytes_read
             assert rep_fast.analyze.unit_ratio < 0.25
 
-    def test_truncate_pad_1d_partial_read_pushdown(self, tmp_path):
+    def test_token_window_edges_partial_read_pushdown(self, tmp_path):
         rng = np.random.default_rng(33)
         tok_feat = Tokens(dtype="uint16", vocab_size=20000, chunk_size=256, compression="zstd")
         docs = [rng.integers(5, 19000, size=4096, dtype=np.uint16) for _ in range(4)]
         records, source = tok_feat.write_chunk_store(tmp_path / "tokens_trunc.bin", docs)
 
         for side in ("right", "left"):
-            chain = Compose(TruncatePad1D(512, truncate_side=side, source="tokens"))
+            chain = Compose(TokenWindow(512, mode="start" if side == "right" else "end", source="tokens"))
             planner = Planner(Chunks(), records, chain, sampler=EpochSampler(num_samples=len(docs), shuffle=False))
             fast_loader = PlanLoader(planner, source, batch_size=2, seed=0, key="tokens", reference=False)
             ref_loader = PlanLoader(planner, source, batch_size=2, seed=0, key="tokens", reference=True)

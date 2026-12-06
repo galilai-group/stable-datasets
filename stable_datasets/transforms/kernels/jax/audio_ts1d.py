@@ -160,16 +160,18 @@ def jax_patch_mask_1d(xs, patch_idx, *, patch_size: int, time_axis: int = 0, fla
     return kept.reshape(b, kept.shape[1], c * patch_size) if flatten else kept
 
 
-def jax_random_crop_1d(
+def jax_window_1d(
     xs,
     starts,
     length: int,
     *,
     time_axis: int = 0,
+    pad_side: str = "right",
     pad_mode: str = "constant",
     pad_value: float | int = 0.0,
 ):
-    """Pure ``jax.jit`` + ``jax.vmap`` 1D temporal crop with dynamic per-sample starts (and short-input pad)."""
+    """Pure ``jax.jit`` + ``jax.vmap`` 1D window with dynamic per-sample starts (a short input is padded on ``pad_side``).
+    The kernel of ``RandomCrop1D`` and ``TokenWindow``."""
     jax, jnp = require_jax()
     arr = to_jax_array(xs)
     st = jnp.asarray(starts, dtype=jnp.int32)
@@ -177,14 +179,16 @@ def jax_random_crop_1d(
     length = int(length)
     t_len = arr.shape[ax]
 
-    key = ("crop1d", length, ax, pad_mode, pad_value, t_len < length)
+    key = ("window1d", length, ax, pad_side, pad_mode, pad_value, t_len < length)
     fn = _JIT_CACHE.get(key)
     if fn is None:
 
         @jax.jit
-        def _crop_jit(x, s):
+        def _window_jit(x, s):
             if x.shape[ax] < length:
-                return _pad_1d_jax(x, 0, length - x.shape[ax], ax, pad_mode, pad_value)
+                pad_amt = length - x.shape[ax]
+                pl, pr = (pad_amt, 0) if pad_side == "left" else (0, pad_amt)
+                return _pad_1d_jax(x, pl, pr, ax, pad_mode, pad_value)
             sample_ax = ax - 1
             max_st = x.shape[ax] - length
 
@@ -198,7 +202,7 @@ def jax_random_crop_1d(
 
             return jax.vmap(_one)(x, s)
 
-        _JIT_CACHE[key] = fn = _crop_jit
+        _JIT_CACHE[key] = fn = _window_jit
     return fn(arr, st)
 
 
@@ -749,7 +753,7 @@ def _run_1d_op_jax(op: Any, val: Any, p: Mapping[str, Any], *, key: str | None =
     _, jnp = require_jax()
 
     if isinstance(op, RandomCrop1D):
-        return jax_random_crop_1d(
+        return jax_window_1d(
             val,
             p["start"],
             op.length,

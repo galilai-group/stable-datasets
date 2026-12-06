@@ -46,7 +46,7 @@ def test_aliases_are_thin_subclasses_without_their_own_implementation():
             f"{alias.__name__} must only pin the dimension, it defines {own}"
         )
     assert (PatchMask1D.alias_dims, PatchMask2D.alias_dims, PatchMask3D.alias_dims) == (1, 2, 3)
-    assert patch_module.PatchMask1D is PatchMask1D is T.timeseries.PatchMask1D
+    assert patch_module.PatchMask1D is PatchMask1D
     assert PatchMask.alias_dims is None
 
 

@@ -13,7 +13,7 @@ from typing import Any
 from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
 from .ops import CenterCrop, Flip, Normalize, Op, PatchMask, PercentileScaler, RandomCrop, ZScoreScaler
 from .ops.callables import _UnmarkedCallable
-from .text import SpanMask, TokenMask, TokenWindow, TruncatePad1D
+from .text import SpanMask, TokenMask, TokenWindow
 from .timeseries import (
     ChannelMask,
     GaussianNoise,
@@ -32,7 +32,7 @@ _SPEC = (TimeMask, FreqMask, *_SCALE)
 _RAW_WAVE = (*_WINDOW, *_WAVE, *_SCALE)
 _TS1D = (*_WINDOW, NanFill, InstanceNorm1D, GaussianNoise, RandomScale, ChannelMask, TimeMask, PatchMask, *_SCALE)
 _TS1D_CORE = (*_WINDOW, NanFill, InstanceNorm1D, GaussianNoise, RandomScale, ChannelMask, PatchMask)
-_TEXT = (TokenWindow, TruncatePad1D, TokenMask, SpanMask)
+_TEXT = (TokenWindow, TokenMask, SpanMask)
 _VOL3D = (RandomCrop, CenterCrop, Flip, Normalize, ZScoreScaler, PercentileScaler)
 
 

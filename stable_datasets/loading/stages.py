@@ -46,17 +46,17 @@ def split_cpu_prefix(transform: Any) -> tuple[tuple[Node, ...], tuple[Node, ...]
 
 
 def hoist_window_ops(prefix: tuple[Node, ...], suffix: tuple[Node, ...]) -> tuple[tuple[Node, ...], tuple[Node, ...]]:
-    """Move the 1D windowing ops (``RandomCrop1D``, ``Pad1D``, ``TokenWindow``, ``TruncatePad1D``) that open ``suffix`` into
+    """Move the 1D windowing ops (``RandomCrop1D``, ``Pad1D``, ``TokenWindow``) that open ``suffix`` into
     the CPU prefix.
 
     Ragged series / audio / token columns must be cut to a common length before a fused kernel can stack the batch; the
     per-sample slice is cheap and shrinks the host-to-device copy, so the GPU stage starts from uniform windows.
     """
     from ..transforms.ops import Op
-    from ..transforms.text import TokenWindow, TruncatePad1D
+    from ..transforms.text import TokenWindow
     from ..transforms.timeseries import Pad1D, RandomCrop1D
 
-    window = (RandomCrop1D, Pad1D, TokenWindow, TruncatePad1D)
+    window = (RandomCrop1D, Pad1D, TokenWindow)
     n = 0
     while n < len(suffix) and isinstance(suffix[n], Op) and isinstance(suffix[n], window):
         n += 1

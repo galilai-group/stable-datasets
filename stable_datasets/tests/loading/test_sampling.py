@@ -66,13 +66,3 @@ def test_bad_indexes_and_samplers():
         SamplingIndex(np.arange(2), weight=np.array([1.0, -1.0]))
     with pytest.raises(ValueError, match="weight column"):
         Weighted().draw(np.random.default_rng(0), SamplingIndex.whole(3), 1)
-
-
-def test_lance_round_trip(tmp_path):
-    pytest.importorskip("lance")
-    index = SamplingIndex(np.array([0, 2, 2]), box=np.array([[0, 0, 4, 4], [1, 1, 5, 5], [2, 3, 6, 7]]),
-                          label=np.array([1, 0, 1]), weight=np.array([0.5, 1.0, 2.0]))  # fmt: skip
-    index.write_lance(str(tmp_path / "s.lance"))
-    back = SamplingIndex.read_lance(str(tmp_path / "s.lance"))
-    for k in ("record", "box", "label", "weight"):
-        assert np.array_equal(getattr(back, k), getattr(index, k))

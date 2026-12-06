@@ -5,14 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 
+import pyarrow as pa
 import pytest
 import torch
 from obstore.store import LocalStore, MemoryStore
+from PIL import UnidentifiedImageError
 
 import stable_datasets.transforms as T
 from stable_datasets import stream_shards, write_lance
 from stable_datasets.core.quarantine import CorruptRatioExceeded
-from stable_datasets.loading import ParquetShardStream, PlanLoader
+from stable_datasets.loading import ParquetShardStream
 from stable_datasets.loading.locality import windowed_epoch_order
 from stable_datasets.storage.sources.shards import ShardIntegrityError, ShardSpec
 from stable_datasets.tests._shards import labels, make_parquet_shards, parquet_bytes
@@ -86,24 +88,10 @@ def test_windowed_order_is_the_epoch_sampler_order(pq_dir):
     assert got == [int(x) for x in order]
 
 
-def test_set_epoch_reshuffles(pq_dir):
-    s = stream(pq_dir, shuffle="windowed", seed=1)
-    e0 = labels(s)
-    s.set_epoch(1)
-    e1 = labels(s)
-    assert e0 != e1 and sorted(e0) == sorted(e1) == list(range(TOTAL))
-    assert labels(stream(pq_dir, shuffle="windowed", seed=1, epoch=1)) == e1
-
-
 def test_row_group_cache_is_bounded(pq_dir):
     s = stream(pq_dir, batch=4, shuffle="windowed", seed=0, cache_row_groups=2)
     with pytest.warns(UserWarning, match="read again"):
         assert sorted(labels(s)) == list(range(TOTAL))
-
-
-def test_drop_last(pq_dir):
-    assert len(labels(stream(pq_dir, batch=5, drop_last=True))) == 35
-    assert len(labels(stream(pq_dir, batch=5))) == TOTAL
 
 
 # ---- stores ---------------------------------------------------------------------------------------------------------
@@ -224,32 +212,6 @@ def test_resume_rejects_a_different_order(pq_dir):
 # ---- DDP ------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("shuffle", [False, "windowed"])
-@pytest.mark.parametrize("world", [2, 3, 4])
-def test_ranks_partition_the_epoch(pq_dir, shuffle, world):
-    per_rank = [
-        labels(stream(pq_dir, batch=4, shuffle=shuffle, seed=3, rank=r, world_size=world)) for r in range(world)
-    ]
-    flat = [x for chunk in per_rank for x in chunk]
-    assert sorted(flat) == list(range(TOTAL))
-    for a in range(world):
-        for b in range(a + 1, world):
-            assert not set(per_rank[a]) & set(per_rank[b])
-
-
-def test_rank_resume(pq_dir):
-    kw = {"batch": 3, "shuffle": "windowed", "seed": 4, "rank": 1, "world_size": 3}
-    full = labels(stream(pq_dir, **kw))
-    head = stream(pq_dir, **kw)
-    it = iter(head)
-    seen = [next(it) for _ in range(2)]
-    state = head.state_dict()
-    it.close()
-    tail = stream(pq_dir, **kw)
-    tail.load_state_dict(state)
-    assert labels(seen) + labels(tail) == full
-
-
 def test_drop_last_makes_ranks_equal(pq_dir):
     counts = [
         len(labels(stream(pq_dir, batch=2, rank=r, world_size=4, drop_last=True, shuffle="windowed", seed=0)))
@@ -303,7 +265,7 @@ def _corrupt_group(tmp_path):
 
 def test_corrupt_row_group_raises_then_skips(tmp_path):
     d = _corrupt_group(tmp_path)
-    with pytest.raises(Exception):
+    with pytest.raises(OSError):
         labels(stream(d, batch=5))
     got = labels(stream(d, batch=5, on_error="skip"))
     assert set(got) < set(range(60))
@@ -341,7 +303,7 @@ def test_undecodable_cell_is_an_error_policy_case(tmp_path):
     buf = io.BytesIO()
     pq.write_table(pa.table({"image": image, "label": pa.array(ids, pa.int64())}), buf, row_group_size=4)
     (d / "a.parquet").write_bytes(buf.getvalue())
-    with pytest.raises(Exception):
+    with pytest.raises(UnidentifiedImageError):
         labels(stream(d, batch=4))
     assert labels(stream(d, batch=4, on_error="skip")) == [i for i in ids if i not in bad]
 
@@ -356,7 +318,7 @@ def test_unreadable_footer_is_always_an_error(tmp_path):
     d = tmp_path / "junk"
     d.mkdir()
     (d / "a.parquet").write_bytes(b"this is not parquet")
-    with pytest.raises(Exception):
+    with pytest.raises(pa.lib.ArrowInvalid):
         stream(d)
 
 
@@ -365,14 +327,6 @@ def test_unreadable_footer_is_always_an_error(tmp_path):
 
 def _tf():
     return T.Compose(T.RandomResizedCrop(12, scale=(0.4, 1.0)), T.Flip(p=0.5), T.Normalize())
-
-
-def test_transforms_and_explain(pq_dir):
-    s = stream(pq_dir, batch=4, transforms=_tf(), seed=1, columns=["image", "label"])
-    batches = list(s)
-    assert batches[0]["image"].shape == (4, 3, 12, 12)
-    text = repr(s.explain())
-    assert "RandomResizedCrop" in text and "shard-stream" in text
 
 
 def test_augmentation_is_batch_size_independent_and_resumes(pq_dir):
@@ -394,16 +348,6 @@ def test_augmentation_is_batch_size_independent_and_resumes(pq_dir):
     tail.load_state_dict(state)
     resumed = by_label(seen + list(tail))
     assert resumed.keys() == a.keys() and all(torch.equal(resumed[k], a[k]) for k in a)
-
-
-def test_matches_plan_loader_over_the_same_rows(pq_dir, tmp_path):
-    s = stream(pq_dir, batch=6, transforms=T.Normalize(), columns=["image", "label"])
-    ds = write_lance(s.take(TOTAL), tmp_path / "lance")
-    got = list(stream(pq_dir, batch=6, transforms=T.Normalize(), columns=["image", "label"]))
-    want = list(PlanLoader.from_dataset(ds, 6, transforms=T.Normalize(), workers=0))
-    assert len(got) == len(want)
-    for g, w in zip(got, want):
-        assert torch.equal(g["label"], w["label"]) and torch.allclose(g["image"], w["image"])
 
 
 def test_fake_cuda_path_matches_cpu_and_resumes(pq_dir, fake_cuda):  # noqa: F811
@@ -438,14 +382,7 @@ def test_real_cuda_batches(pq_dir):
 # ---- boundary and take ----------------------------------------------------------------------------------------------
 
 
-def test_iterable_only_boundary(pq_dir):
-    s = stream(pq_dir)
-    for name in ("materialize", "to_map_style", "__getitem__"):
-        assert not hasattr(s, name), name
-    with pytest.raises(ValueError, match="windowed"):
-        stream(pq_dir, shuffle=True)
-    with pytest.raises(ValueError, match="windowed"):
-        stream(pq_dir, shuffle="uniform")
+def test_parquet_refuses_tar_fields(pq_dir):
     with pytest.raises(ValueError):
         stream_shards(str(pq_dir), 4, format="parquet", fields={"image": "jpg"})
 

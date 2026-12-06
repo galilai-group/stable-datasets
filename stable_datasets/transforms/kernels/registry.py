@@ -34,8 +34,6 @@ class FastEntry:
     device: str
     fn: Callable[..., Any]
     approximate: bool = False
-    tolerance: dict[str, Any] | None = None
-    description: str = ""
     available: Callable[[], bool] | None = None
     prepare: Callable[..., Any] | None = None
     """Decode stage only: the CPU half of ``fn``. ``prepare(plan, planner, buf, piece_start)`` returns an object that
@@ -157,7 +155,7 @@ def _unavailable(entry: FastEntry) -> tuple[str, str]:
         return "Triton is not installed", "pip install triton (it ships with CUDA builds of PyTorch)"
     if entry.device == "jax":
         return "JAX is not installed", "pip install jax"
-    return "its runtime check failed", "see the entry's description"
+    return "its runtime check failed", "check the entry's `available` callable"
 
 
 def _validate_stage(stage: str) -> FastStage:
@@ -183,8 +181,6 @@ def register_fast(
     name: str,
     fn: Callable[..., Any] | None = None,
     approximate: bool = False,
-    tolerance: dict[str, Any] | None = None,
-    description: str = "",
     available: Callable[[], bool] | None = None,
     prepare: Callable[..., Any] | None = None,
     overwrite: bool = False,
@@ -212,8 +208,6 @@ def register_fast(
             device=norm_dev,
             fn=func,
             approximate=bool(approximate),
-            tolerance=None if tolerance is None else dict(tolerance),
-            description=description,
             available=available,
             prepare=prepare,
         )
@@ -232,15 +226,10 @@ def register_view_torch(
     fn: Callable[..., Any],
     *,
     approximate: bool = False,
-    tolerance: dict[str, Any] | None = None,
-    description: str = "",
     cuda_ok: Callable[[], bool] = cuda_available,
 ) -> None:
     """Register one view-stage ``"view"`` kernel for both PyTorch devices (``cpu`` and ``cuda``)."""
-    for device, suffix, label, available in (
-        ("cpu", "cpu", "CPU", None),
-        ("cuda", "gpu", "GPU", cuda_ok),
-    ):
+    for device, suffix, available in (("cpu", "cpu", None), ("cuda", "gpu", cuda_ok)):
         register_fast(
             "view",
             codec,
@@ -249,8 +238,6 @@ def register_view_torch(
             name=f"{name}.{suffix}",
             fn=fn,
             approximate=approximate,
-            tolerance=tolerance,
-            description=f"{label} {description}",
             available=available,
             overwrite=True,
         )

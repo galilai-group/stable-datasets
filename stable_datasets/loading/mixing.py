@@ -460,7 +460,6 @@ class MixedLoader:
         self.probabilities = np.array([mixer.probabilities[n] for n in self.names], dtype=np.float64)
         self.epoch = 0
         self.last_counts: np.ndarray | None = None
-        self.last_source: str | None = None
         self.cat_s = 0.0
         self.steps_run = 0
 
@@ -904,7 +903,6 @@ class MixedLoader:
                 pos.consumed += counts * self.world_size
                 pos.step += 1
                 self.last_counts = counts
-                self.last_source = self.names[int(np.argmax(counts))] if self.batching == "per_source" else None
                 self.steps_run += 1
                 yield batch
         finally:

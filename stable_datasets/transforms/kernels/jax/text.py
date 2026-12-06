@@ -3,7 +3,6 @@
 Implements exact JAX equivalents of the PyTorch ops in ``stable_datasets.transforms.text``:
 
 - ``TokenWindow``: dynamic 1D window slice + left/right constant padding + boolean ``attention_mask``
-- ``TruncatePad1D``: left/right truncate + left/right constant padding + boolean ``attention_mask``
 - ``TokenMask``: BERT MLM 80/10/10 masking with special-token exclusion (bit-exact with ``text._token_mask_core``
   via ``stateless_uniform_jax``, or driven by a JAX ``rng_key``)
 - ``SpanMask``: T5/UL2 contiguous geometric span masking using ``jax.lax.associative_scan(jnp.maximum, ...)``
@@ -19,27 +18,12 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
-from ...text import SpanMask, TokenMask, TokenWindow, TruncatePad1D
+from ...text import SpanMask, TokenMask, TokenWindow
 from ._core import require_jax, stateless_uniform_jax, to_jax_array
+from .audio_ts1d import jax_window_1d
 
 
 _TEXT_JIT_CACHE: dict[tuple[Any, ...], Any] = {}
-
-
-def _resolve_seq_axis(ndim: int, time_axis: int) -> int:
-    sample_ndim = ndim - 1
-    if sample_ndim <= 1:
-        return 1
-    return 1 + (time_axis % sample_ndim)
-
-
-def _pad_tokens_jax(x, pad_left: int, pad_right: int, axis: int, pad_value: int | float):
-    _, jnp = require_jax()
-    if pad_left == 0 and pad_right == 0:
-        return x
-    pad_width = [(0, 0)] * x.ndim
-    pad_width[axis] = (pad_left, pad_right)
-    return jnp.pad(x, pad_width, mode="constant", constant_values=jnp.asarray(pad_value, dtype=x.dtype))
 
 
 def jax_make_attention_mask(valid_lens, length: int, *, pad_side: str = "right"):
@@ -58,97 +42,6 @@ def jax_make_attention_mask(valid_lens, length: int, *, pad_side: str = "right")
 
         _TEXT_JIT_CACHE[key] = fn = _mask_jit
     return fn(vl)
-
-
-def jax_token_window(
-    tokens,
-    starts,
-    length: int,
-    *,
-    time_axis: int = -1,
-    pad_side: str = "right",
-    pad_value: int | float = 0,
-    valid_lens=None,
-    return_attention_mask: bool = False,
-):
-    """Pure ``jax.jit`` + ``jax.vmap`` 1D token windowing (``TokenWindow``)."""
-    jax, jnp = require_jax()
-    arr = to_jax_array(tokens)
-    st = jnp.asarray(starts, dtype=jnp.int32)
-    ax = _resolve_seq_axis(arr.ndim, time_axis)
-    length = int(length)
-    t_len = arr.shape[ax]
-
-    key = ("token_window", length, ax, pad_side, pad_value, t_len < length)
-    fn = _TEXT_JIT_CACHE.get(key)
-    if fn is None:
-
-        @jax.jit
-        def _win_jit(x, s):
-            if x.shape[ax] < length:
-                pad_amt = length - x.shape[ax]
-                pl, pr = (pad_amt, 0) if pad_side == "left" else (0, pad_amt)
-                return _pad_tokens_jax(x, pl, pr, ax, pad_value)
-            sample_ax = ax - 1
-            max_st = x.shape[ax] - length
-
-            def _one(x_i, st_i):
-                st_c = jnp.clip(st_i, 0, max_st)
-                start_indices = [0] * x_i.ndim
-                slice_sizes = list(x_i.shape)
-                start_indices[sample_ax] = st_c
-                slice_sizes[sample_ax] = length
-                return jax.lax.dynamic_slice(x_i, tuple(start_indices), tuple(slice_sizes))
-
-            return jax.vmap(_one)(x, s)
-
-        _TEXT_JIT_CACHE[key] = fn = _win_jit
-
-    out = fn(arr, st)
-    if return_attention_mask:
-        vl = jnp.full((arr.shape[0],), min(t_len, length), dtype=jnp.int32) if valid_lens is None else valid_lens
-        return out, jax_make_attention_mask(vl, length, pad_side=pad_side)
-    return out
-
-
-def jax_truncate_pad_1d(
-    tokens,
-    length: int,
-    *,
-    time_axis: int = -1,
-    truncate_side: str = "right",
-    pad_side: str = "right",
-    pad_value: int | float = 0,
-    valid_lens=None,
-    return_attention_mask: bool = False,
-):
-    """Pure ``jax.jit`` 1D truncate-and-pad (``TruncatePad1D``)."""
-    jax, jnp = require_jax()
-    arr = to_jax_array(tokens)
-    ax = _resolve_seq_axis(arr.ndim, time_axis)
-    length = int(length)
-    t_len = arr.shape[ax]
-
-    key = ("trunc_pad", length, ax, truncate_side, pad_side, pad_value, t_len)
-    fn = _TEXT_JIT_CACHE.get(key)
-    if fn is None:
-
-        @jax.jit
-        def _tp_jit(x):
-            if t_len >= length:
-                st = 0 if truncate_side == "right" else (t_len - length)
-                return jax.lax.slice_in_dim(x, st, st + length, axis=ax)
-            pad_amt = length - t_len
-            pl, pr = (pad_amt, 0) if pad_side == "left" else (0, pad_amt)
-            return _pad_tokens_jax(x, pl, pr, ax, pad_value)
-
-        _TEXT_JIT_CACHE[key] = fn = _tp_jit
-
-    out = fn(arr)
-    if return_attention_mask:
-        vl = jnp.full((arr.shape[0],), min(t_len, length), dtype=jnp.int32) if valid_lens is None else valid_lens
-        return out, jax_make_attention_mask(vl, length, pad_side=pad_side)
-    return out
 
 
 def _eligible_mask_jax(tokens_i32, special_ids: tuple[int, ...]):
@@ -505,85 +398,10 @@ def jax_span_mask(
     return fn(arr, rng_key)
 
 
-def jax_tokens_window_mask(
-    tokens,
-    *,
-    length: int,
-    starts=None,
-    valid_lens=None,
-    truncate_side: str = "right",
-    pad_side: str = "right",
-    pad_value: int = 0,
-    mask_mode: str = "mlm",
-    mask_ratio: float = 0.15,
-    mean_span_length: float = 3.0,
-    max_span_length: int | None = None,
-    mask_token_id: int = 103,
-    vocab_size: int | None = None,
-    replace_probs: tuple[float, float, float] = (0.8, 0.1, 0.1),
-    ignore_index: int = -100,
-    special_ids: tuple[int, ...] = (0,),
-    seeds=None,
-    rng_key=None,
-) -> dict[str, Any]:
-    """Fused pure-JAX ``text.tokens_window_mask``: 1D window/pad + ``attention_mask`` + MLM/span masking."""
-    if starts is not None:
-        win, attn = jax_token_window(
-            tokens,
-            starts,
-            length,
-            pad_side=pad_side,
-            pad_value=pad_value,
-            valid_lens=valid_lens,
-            return_attention_mask=True,
-        )
-    else:
-        win, attn = jax_truncate_pad_1d(
-            tokens,
-            length,
-            truncate_side=truncate_side,
-            pad_side=pad_side,
-            pad_value=pad_value,
-            valid_lens=valid_lens,
-            return_attention_mask=True,
-        )
-
-    if mask_mode == "mlm":
-        masked, labels, selected = jax_token_mask(
-            win,
-            seeds=seeds,
-            mask_ratio=mask_ratio,
-            mask_token_id=mask_token_id,
-            vocab_size=vocab_size,
-            replace_probs=replace_probs,
-            ignore_index=ignore_index,
-            special_ids=special_ids,
-            rng_key=rng_key,
-        )
-    elif mask_mode == "span":
-        masked, labels, selected = jax_span_mask(
-            win,
-            seeds=seeds,
-            mask_ratio=mask_ratio,
-            mean_span_length=mean_span_length,
-            max_span_length=max_span_length,
-            mask_token_id=mask_token_id,
-            vocab_size=vocab_size,
-            replace_probs=replace_probs,
-            ignore_index=ignore_index,
-            special_ids=special_ids,
-            rng_key=rng_key,
-        )
-    else:
-        raise ValueError(f"Unsupported mask_mode {mask_mode!r}; expected 'mlm' or 'span'")
-
-    return {"tokens": masked, "labels": labels, "attention_mask": attn, "mask": selected}
-
-
 # ===============================================================================================================
 # view-stage FAST runner (``text.tokens_window_mask``)
 # ===============================================================================================================
-def _window_attention_mask(out: dict[str, Any], op: TokenWindow | TruncatePad1D, valid_len) -> dict[str, Any]:
+def _window_attention_mask(out: dict[str, Any], op: TokenWindow, valid_len) -> dict[str, Any]:
     from ..._paths import set_path
 
     if op.attention_mask_target is None:
@@ -608,23 +426,11 @@ def fast_jax_text_tokens_window_mask(
     for op, p in zip(ops, p_list):
         if isinstance(op, TokenWindow):
             for src, tgt in zip(op.sources, op.targets):
-                res = jax_token_window(
+                res = jax_window_1d(
                     get_path(out, src),
                     p["start"],
                     op.length,
                     time_axis=op._time_axis_for(src),
-                    pad_side=op.pad_side,
-                    pad_value=op._pad_value_for(src),
-                )
-                out = set_path(out, tgt, res)
-            out = _window_attention_mask(out, op, p["valid_len"])
-        elif isinstance(op, TruncatePad1D):
-            for src, tgt in zip(op.sources, op.targets):
-                res = jax_truncate_pad_1d(
-                    get_path(out, src),
-                    op.length,
-                    time_axis=op._time_axis_for(src),
-                    truncate_side=op.truncate_side,
                     pad_side=op.pad_side,
                     pad_value=op._pad_value_for(src),
                 )

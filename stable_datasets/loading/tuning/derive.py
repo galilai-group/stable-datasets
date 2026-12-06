@@ -53,7 +53,7 @@ class PipelineFacts:
     """What :func:`derive` read off a pipeline.
 
     region: the typical region (90th percentile of the backward ``Regions`` extent per spatial axis) a draw reads
-    from a record of ``shapes``; region_max: the largest. crops: sizes of its ``RandomCrop``/``CenterCrop`` ops.
+    from a record of ``shapes``. crops: sizes of its ``RandomCrop``/``CenterCrop`` ops.
     arrays: how many aligned arrays one crop cuts (an image volume and its mask: 2). sparse: a ``PatchMask`` narrows
     the reads to patches.
     """
@@ -61,7 +61,6 @@ class PipelineFacts:
     modality: str
     ndim: int
     region: tuple[int, ...]
-    region_max: tuple[int, ...]
     crops: tuple[tuple[int, ...], ...] = ()
     resize_side: int | None = None
     zoom_headroom: float = 1.0
@@ -138,7 +137,6 @@ def inspect_pipeline(
         modality=modality,
         ndim=ndim,
         region=tuple(int(math.ceil(v)) for v in np.percentile(extent, _REGION_PERCENTILE, axis=0)),
-        region_max=tuple(int(v) for v in extent.max(axis=0)),
         crops=crops,
         resize_side=side,
         zoom_headroom=headroom,

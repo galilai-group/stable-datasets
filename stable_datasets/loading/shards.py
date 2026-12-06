@@ -72,6 +72,7 @@ from .engine import (
     _canonical_device,
     _dataset_pipeline,
     _DatasetBatchSpec,
+    _Probe,
     build_samples_batch,
     finish_dataset_staged,
     stage_samples_batch,
@@ -729,7 +730,7 @@ class ShardStream:
         policy = ErrorPolicy(*self._policy_args, stage="analyze")
         before = self.stats()
         self._io_s = self._decode_s = 0.0
-        tf_s = 0.0
+        probe = _Probe()
         samples = 0
         t_all = time.perf_counter()
         gen = self._batches(epoch, self._resume, policy)
@@ -737,9 +738,7 @@ class ShardStream:
             for done, (batch_samples, positions, _cursor) in enumerate(gen):
                 if done >= num_batches:
                     break
-                t0 = time.perf_counter()
-                build_samples_batch(batch_samples, spec, SampleRngs(self.seed, epoch, positions))
-                tf_s += time.perf_counter() - t0
+                build_samples_batch(batch_samples, spec, SampleRngs(self.seed, epoch, positions), probe)
                 samples += len(batch_samples)
         finally:
             gen.close()
@@ -756,8 +755,8 @@ class ShardStream:
             plan_ms=0.0,
             io_ms=self._io_s * 1000,
             decode_ms=self._decode_s * 1000,
-            transform_ms=tf_s * 1000,
-            collate_ms=0.0,
+            transform_ms=probe.ms("transform"),
+            collate_ms=probe.ms("collate"),
             total_ms=total,
             remote=used,
         )
@@ -1121,10 +1120,8 @@ class ParquetShardStream(ShardStream):
         loaded: set[int] = set()
         files: OrderedDict[int, Any] = OrderedDict()
         pq = self._pq
-        reloads = 0
 
         def row_group(rg: int):
-            nonlocal reloads
             table = cache.get(rg)
             if table is not None:
                 cache.move_to_end(rg)
@@ -1140,7 +1137,6 @@ class ParquetShardStream(ShardStream):
                 files.move_to_end(i)
             table = pq.read_row_group(pf, int(local_of[rg]), self._columns)
             if rg in loaded:
-                reloads += 1
                 warn_once(
                     "shard-stream:row-group-reload",
                     f"a Parquet row group was read again because the {capacity}-row-group cache evicted it",

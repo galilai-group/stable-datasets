@@ -211,7 +211,7 @@ def test_compile_custom_ops_opts_a_callable_into_the_gpu_stage():
 def test_tokenize_is_cpu_only():
     tok = T.Tokenize(lambda s: [1, 2, 3], source="text")
     assert tok.cpu_only
-    prefix, suffix = split_cpu_prefix(T.Compose(tok, T.TruncatePad1D(8, source="text")))
+    prefix, suffix = split_cpu_prefix(T.Compose(tok, T.TokenWindow(8, mode="start", source="text")))
     assert len(prefix) == 1 and len(suffix) == 1
 
 

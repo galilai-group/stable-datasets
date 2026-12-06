@@ -332,7 +332,6 @@ def test_per_source_batches_are_pure_and_weighted(ds_a, ds_b):
     assert Counter(tags) == {"a": 12, "b": 4}
     runs = max(len(list(g)) for _, g in itertools.groupby(tags))
     assert runs <= 4
-    assert loader.last_source == tags[-1]
 
 
 def test_every_row_once_when_quotas_match_the_sources(ds_a, ds_b):

@@ -6,6 +6,7 @@ apply -> collate. Each step's output is arrays, decided before any byte is read,
 ahead, and served from any ByteSource or Storage.
 """
 
+# ruff: noqa: F401  (the TYPE_CHECKING imports are the lazily exported names)
 import importlib
 from typing import TYPE_CHECKING
 
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
     from .engine import AnalyzeStats, LoaderExplainReport, PlanLoader, build_batch, build_dataset_batch
     from .locality import ShardLayout, rank_slot, resolve_shuffle, windowed_epoch_order
     from .mixing import DatasetMixer, MixedLoader, MixerExplainReport, MixerSourceReport
-    from .plan import Plan, Planner, Records, decode_sample, fetch, fetch_and_decode
+    from .plan import Plan, Planner, Records, fetch, fetch_and_decode
     from .sampling import (
         ClassBalanced,
         ClipWindows,
@@ -64,7 +65,6 @@ _WHERE = {
     "coerce_sampler": "sampling",
     "collate_samples": "collate",
     "collate_values": "collate",
-    "decode_sample": "plan",
     "estimate_shm": "scaling",
     "fetch": "plan",
     "fetch_and_decode": "plan",
@@ -75,9 +75,7 @@ _WHERE = {
 }
 
 
-def __getattr__(
-    name,
-):  # lazy: the engine pulls in torch and the kernels, but ``loading.iterable`` must import without them
+def __getattr__(name):  # lazy: the engine pulls in torch and the kernels
     if name not in _WHERE:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     return getattr(importlib.import_module(f"{__name__}.{_WHERE[name]}"), name)
@@ -87,44 +85,4 @@ def __dir__():
     return sorted({*globals(), *_WHERE})
 
 
-__all__ = [
-    "AnalyzeStats",
-    "ClassBalanced",
-    "ClipWindows",
-    "DatasetMixer",
-    "EpochSampler",
-    "Foreground",
-    "LoaderExplainReport",
-    "MixedLoader",
-    "MixerExplainReport",
-    "MixerSourceReport",
-    "Plan",
-    "PlanLoader",
-    "Planner",
-    "ParquetShardStream",
-    "Records",
-    "Sampler",
-    "SamplingIndex",
-    "ShardLayout",
-    "ShardSamples",
-    "ShardStream",
-    "ShmEstimate",
-    "ShmHeadroomWarning",
-    "TarShardStream",
-    "Tissue",
-    "Uniform",
-    "Weighted",
-    "build_batch",
-    "build_dataset_batch",
-    "coerce_sampler",
-    "collate_samples",
-    "collate_values",
-    "decode_sample",
-    "estimate_shm",
-    "fetch",
-    "fetch_and_decode",
-    "rank_slot",
-    "resolve_shuffle",
-    "stream_shards",
-    "windowed_epoch_order",
-]
+__all__ = sorted(_WHERE)

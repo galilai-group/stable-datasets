@@ -228,8 +228,6 @@ def register_view_fast_paths() -> None:
             "img2d.dense_ssl",
             fast_img2d_dense_ssl,
             False,
-            {"max_abs_diff": 1.0 / 255.0},
-            "Fused 2D SSL view kernel reading directly from the decode stage's DecodedCanvas",
         ),
         # 2. img2d.sparse_patches (exact full-image contrast pivot)
         (
@@ -238,8 +236,6 @@ def register_view_fast_paths() -> None:
             "img2d.sparse_patches",
             fast_img2d_sparse_patches,
             False,
-            {"max_abs_diff": 1.0 / 255.0},
-            "Fused 2D sparse patch token view (exact full-image contrast pivot)",
         ),
         # 3. img2d.sparse_patches (sparse view-level contrast pivot)
         (
@@ -248,8 +244,6 @@ def register_view_fast_paths() -> None:
             "img2d.sparse_patches_c2",
             fast_img2d_sparse_patches,
             True,
-            {"contrast_pivot": "view", "max_abs_diff": 1.0 / 255.0},
-            "Fused 2D sparse patch token view (visible-patches contrast pivot)",
         ),
         # 4. img2d.paired_spatial (bilinear image + nearest-neighbor integer mask)
         (
@@ -258,8 +252,6 @@ def register_view_fast_paths() -> None:
             "img2d.paired_spatial",
             fast_img2d_paired_spatial,
             False,
-            {"mask_exact": True, "max_abs_diff": 1.0 / 255.0},
-            "Fused paired spatial view (bilinear image + exact nearest-neighbor integer mask)",
         ),
         # 5. video.dense_clips (fused view_frames Triton kernel + CPU path)
         (
@@ -268,8 +260,6 @@ def register_view_fast_paths() -> None:
             "video.dense_clips",
             fast_video_dense_clips,
             False,
-            {"max_abs_diff": 1.0 / 255.0},
-            "Fused video clip view kernel (view_frames)",
         ),
         # 6. video.sparse_patches (exact full-frame contrast pivot)
         (
@@ -278,8 +268,6 @@ def register_view_fast_paths() -> None:
             "video.sparse_patches",
             fast_video_sparse_patches,
             False,
-            {"max_abs_diff": 1.0 / 255.0},
-            "Fused video sparse patch token view (exact full-frame contrast pivot)",
         ),
         # 7. video.sparse_patches (view-level contrast pivot)
         (
@@ -288,12 +276,8 @@ def register_view_fast_paths() -> None:
             "video.sparse_patches_c2",
             fast_video_sparse_patches,
             True,
-            {"contrast_pivot": "view", "max_abs_diff": 1.0 / 255.0},
-            "Fused video sparse patch token view (visible-patches contrast pivot)",
         ),
     ]
 
-    for codec, sig, name, fn, approx, tol, desc in specs:
-        register_view_torch(
-            codec, sig, name, fn, approximate=approx, tolerance=tol, description=desc, cuda_ok=cuda_triton_available
-        )
+    for codec, sig, name, fn, approx in specs:
+        register_view_torch(codec, sig, name, fn, approximate=approx, cuda_ok=cuda_triton_available)

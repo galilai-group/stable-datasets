@@ -37,10 +37,10 @@ from .audio_ts1d import (
     jax_percentile_scaler,
     jax_percentile_scaler_inverse,
     jax_polarity_invert,
-    jax_random_crop_1d,
     jax_random_gain,
     jax_random_scale,
     jax_time_mask,
+    jax_window_1d,
     jax_zscore_scaler,
     jax_zscore_scaler_inverse,
 )
@@ -60,9 +60,6 @@ from .text import (
     jax_make_attention_mask,
     jax_span_mask,
     jax_token_mask,
-    jax_token_window,
-    jax_tokens_window_mask,
-    jax_truncate_pad_1d,
     solve_span_params,
 )
 from .vol3d import (
@@ -129,8 +126,6 @@ def register_jax_fast_paths() -> None:
             "img2d.dense_ssl.jax",
             fast_jax_img2d_dense_ssl,
             False,
-            {"max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap 2D SSL view kernel (NHWC/NCHW)",
         ),
         (
             "img2d",
@@ -138,8 +133,6 @@ def register_jax_fast_paths() -> None:
             "img2d.sparse_patches.jax",
             fast_jax_img2d_sparse_patches,
             False,
-            {"max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap 2D sparse patch token view (exact full-image contrast pivot)",
         ),
         (
             "img2d",
@@ -147,8 +140,6 @@ def register_jax_fast_paths() -> None:
             "img2d.sparse_patches_c2.jax",
             fast_jax_img2d_sparse_patches,
             True,
-            {"contrast_pivot": "view", "max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap 2D sparse patch token view (visible-patches contrast pivot)",
         ),
         (
             "img2d",
@@ -156,8 +147,6 @@ def register_jax_fast_paths() -> None:
             "img2d.paired_spatial.jax",
             fast_jax_img2d_paired_spatial,
             False,
-            {"mask_exact": True, "max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap paired spatial view (bilinear image + nearest integer mask)",
         ),
         (
             "video",
@@ -165,8 +154,6 @@ def register_jax_fast_paths() -> None:
             "video.dense_clips.jax",
             fast_jax_video_dense_clips,
             False,
-            {"max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap video clip view kernel (view_frames)",
         ),
         (
             "video",
@@ -174,8 +161,6 @@ def register_jax_fast_paths() -> None:
             "video.sparse_patches.jax",
             fast_jax_video_sparse_patches,
             False,
-            {"max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap video sparse patch token view (exact full-frame contrast pivot)",
         ),
         (
             "video",
@@ -183,8 +168,6 @@ def register_jax_fast_paths() -> None:
             "video.sparse_patches_c2.jax",
             fast_jax_video_sparse_patches,
             True,
-            {"contrast_pivot": "view", "max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap video sparse patch token view (visible-patches contrast pivot)",
         ),
         (
             "vol3d",
@@ -192,8 +175,6 @@ def register_jax_fast_paths() -> None:
             "vol3d.chunk_crop_norm.jax",
             fast_jax_vol3d_chunk_crop_norm,
             False,
-            {"max_abs_diff": 1e-5},
-            "Pure jax.jit + jax.vmap 3D volume crop + flip + normalize/z-score",
         ),
         (
             "audio",
@@ -201,8 +182,6 @@ def register_jax_fast_paths() -> None:
             "audio.waveform_to_mel.jax",
             fast_jax_audio_or_ts1d,
             False,
-            {"max_abs_diff": 1e-3},
-            "Pure jax.jit + jax.vmap audio waveform -> log-mel spectrogram + SpecAugment",
         ),
         (
             "audio",
@@ -210,8 +189,6 @@ def register_jax_fast_paths() -> None:
             "audio.raw_waveform.jax",
             fast_jax_audio_or_ts1d,
             False,
-            {"max_abs_diff": 1e-4},
-            "Pure jax.jit + jax.vmap raw audio waveform windowing + augmentations",
         ),
         (
             "ts1d",
@@ -219,8 +196,6 @@ def register_jax_fast_paths() -> None:
             "ts1d.window_norm_aug.jax",
             fast_jax_audio_or_ts1d,
             False,
-            {"max_abs_diff": 1e-4},
-            "Pure jax.jit + jax.vmap 1D time-series windowing + NanFill + norm/scaler + augs",
         ),
         (
             "text",
@@ -228,12 +203,10 @@ def register_jax_fast_paths() -> None:
             "text.tokens_window_mask.jax",
             fast_jax_text_tokens_window_mask,
             False,
-            {"exact": True},
-            "Pure jax.jit + jax.vmap 1D token window + attention mask + MLM/span masking",
         ),
     ]
 
-    for codec, sig, name, fn, approx, tol, desc in specs:
+    for codec, sig, name, fn, approx in specs:
         register_fast(
             "view",
             codec,
@@ -242,8 +215,6 @@ def register_jax_fast_paths() -> None:
             name=name,
             fn=fn,
             approximate=approx,
-            tolerance=tol,
-            description=desc,
             available=jax_available,
             overwrite=True,
         )
@@ -279,15 +250,12 @@ __all__ = [
     "jax_percentile_scaler",
     "jax_percentile_scaler_inverse",
     "jax_polarity_invert",
-    "jax_random_crop_1d",
+    "jax_window_1d",
     "jax_random_gain",
     "jax_random_scale",
     "jax_span_mask",
     "jax_time_mask",
     "jax_token_mask",
-    "jax_token_window",
-    "jax_tokens_window_mask",
-    "jax_truncate_pad_1d",
     "jax_vol3d_chunk_crop_norm",
     "jax_zscore_scaler",
     "jax_zscore_scaler_inverse",

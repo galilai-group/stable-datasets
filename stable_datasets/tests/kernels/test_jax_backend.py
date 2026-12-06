@@ -62,7 +62,6 @@ from stable_datasets.transforms import (
     TimeMask,
     TokenMask,
     TokenWindow,
-    TruncatePad1D,
     ZScoreScaler,
     compile_pipeline,
 )
@@ -722,7 +721,7 @@ def test_ts1d_fitted_scaler_runner_and_inverse():
 # ---------------------------------------------------------------------------------------------------------------
 # text: single ops against the real ops, whole pipelines through the registry
 # ---------------------------------------------------------------------------------------------------------------
-def test_token_window_and_truncate_pad_match_real_ops(tokens):
+def test_token_window_matches_real_op(tokens):
     win = TokenWindow(64, attention_mask_target="attention_mask", source="tokens")
     params = win.draw(np.random.default_rng(0), win._batch_shapes(tokens))
     want = win.apply_batch_tensor(tokens, params, key="tokens")
@@ -732,8 +731,8 @@ def test_token_window_and_truncate_pad_match_real_ops(tokens):
 
     short = tokens[:, :30]
     for pad_side in ("right", "left"):
-        op = TruncatePad1D(
-            40, pad_side=pad_side, pad_value=-7, attention_mask_target="attention_mask", source="tokens"
+        op = TokenWindow(
+            40, mode="start", pad_side=pad_side, pad_value=-7, attention_mask_target="attention_mask", source="tokens"
         )
         params = op.draw(np.random.default_rng(0), op._batch_shapes(short))
         out = fast_jax_text_tokens_window_mask({"tokens": jnp.asarray(short.numpy())}, (op,), [params])
@@ -741,7 +740,7 @@ def test_token_window_and_truncate_pad_match_real_ops(tokens):
         assert int(_np(out["attention_mask"]).sum(axis=1)[0]) == 30
 
     for side in ("right", "left"):
-        op = TruncatePad1D(50, truncate_side=side, source="tokens")
+        op = TokenWindow(50, mode="start" if side == "right" else "end", source="tokens")
         params = op.draw(np.random.default_rng(0), op._batch_shapes(tokens))
         out = fast_jax_text_tokens_window_mask({"tokens": jnp.asarray(tokens.numpy())}, (op,), [params])
         _assert_close(out["tokens"], op.apply_batch_tensor(tokens, params, key="tokens"), what=f"truncate-{side}")
