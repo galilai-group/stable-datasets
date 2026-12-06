@@ -1,14 +1,6 @@
 MNIST-M
 =======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-32x32x3-orange" alt="Image Size: 32x32x3">
-   </p>
-
 Overview
 --------
 MNIST-M was introduced by Ganin & Lempitsky (2015) as the target domain for unsupervised domain adaptation from MNIST. Each image is an MNIST digit blended over a random color patch cropped from the BSDS500 photo collection, using the absolute difference between the digit and the patch. The result keeps MNIST's labels but has natural-image color and texture statistics, so models trained only on MNIST transfer poorly to it (57.5% accuracy in the original paper, against 98.9% for a model trained on MNIST-M itself).

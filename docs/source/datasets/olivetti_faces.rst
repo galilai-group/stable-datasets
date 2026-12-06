@@ -81,7 +81,6 @@ A 1-nearest-neighbor classifier achieved 88.75% accuracy on the
 80-image test split (71 correct predictions). This is a basic
 classification validation experiment, not a benchmark claim.
 
-
 References
 ----------
 

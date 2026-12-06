@@ -1,14 +1,6 @@
 PatternNet
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Remote%20Sensing%20Scene%20Classification-blue" alt="Task: Remote Sensing Scene Classification">
-   <img src="https://img.shields.io/badge/Classes-38-green" alt="Classes: 38">
-   <img src="https://img.shields.io/badge/Domain-Earth%20Observation-orange" alt="Domain: Earth Observation">
-   </p>
-
 Overview
 --------
 

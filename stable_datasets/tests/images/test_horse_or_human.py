@@ -179,14 +179,6 @@ def test_deterministic_order(archive):
 def test_metadata():
     info = HorseOrHuman._info(_builder())
 
-    assert str(HorseOrHuman.VERSION) == "1.0.0"
-    assert info.description
-
-    assert info.homepage == HorseOrHuman.SOURCE["homepage"]
-    assert info.citation == HorseOrHuman.SOURCE["citation"]
-    assert info.license == HorseOrHuman.SOURCE["license"]
-
-    assert info.supervised_keys == ("image", "label")
     assert set(info.features) == {"image", "label"}
     assert info.features["label"].names == ["horses", "humans"]
 

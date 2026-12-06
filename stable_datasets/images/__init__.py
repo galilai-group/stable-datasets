@@ -41,8 +41,6 @@ from .dsprites_noise import DSpritesNoise
 from .dsprites_scream import DSpritesScream
 from .dtd import DTD
 from .e_mnist import EMNIST
-
-# CelebA (celeb_a.py) is not exported: its 40 attributes are -1/1 integers stored as a 2-class ClassLabel, so -1 is out of range.
 from .eth80 import ETH80
 from .eurosat import EuroSAT
 from .face_pointing import FacePointing
@@ -97,8 +95,6 @@ from .patternnet import PatternNet
 from .plant_village import PlantVillage
 from .plantdoc import PlantDoc
 from .q_mnist import QMNIST
-
-# Places365Small (places365_small.py) is not exported: it has no tests or docs page, and its 26 GB train archive is unverified.
 from .rendered_sst2 import RenderedSST2
 from .rock_paper_scissor import RockPaperScissor
 from .scene8 import Scene8

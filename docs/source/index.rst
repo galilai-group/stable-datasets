@@ -1,8 +1,3 @@
-.. meta::
-   :description: Create functional and beautiful websites for your documentation with Sphinx and the Awesome Sphinx Theme.
-   :twitter:description: Create functional and beautiful websites for your documentation with Sphinx and the Awesome Sphinx Theme.
-
-
 stable-datasets
 ===============
 
@@ -36,13 +31,14 @@ If you would like to start testing or contribute to ``stable-datasets`` then ple
     cd stable-datasets
     pip install -e .
 
+Runnable scripts for each feature live in the repository's `examples/ <https://github.com/rbalestr-lab/stable-datasets/tree/main/examples>`_ directory.
+
 .. toctree::
    :maxdepth: 2
    :caption: Contents:
    :hidden:
 
    datasets/index
-   introduction/quickstart
    introduction/video_storage
    introduction/volume_storage
    introduction/materialize
@@ -57,7 +53,6 @@ If you would like to start testing or contribute to ``stable-datasets`` then ple
    introduction/fallbacks
    introduction/tile_storage
    introduction/auto_tune
-   introduction/showcase
    introduction/contributing
 
 .. toctree::

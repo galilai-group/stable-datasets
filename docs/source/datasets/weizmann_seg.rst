@@ -1,14 +1,6 @@
 Weizmann Segmentation Evaluation Database
 =========================================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Segmentation-blue" alt="Task: Image Segmentation">
-   <img src="https://img.shields.io/badge/Images-200-green" alt="Images: 200">
-   <img src="https://img.shields.io/badge/Use-Evaluation%20Only-orange" alt="Use: Evaluation Only">
-   </p>
-
 Overview
 --------
 

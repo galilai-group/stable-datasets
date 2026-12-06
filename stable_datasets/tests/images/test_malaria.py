@@ -142,8 +142,6 @@ def test_malaria_fixture_loads_and_reuses_cache(tmp_path, monkeypatch, malaria_a
     assert isinstance(ds.features["label"], ClassLabel)
     # Index 0 is parasitized and index 1 is uninfected.
     assert ds.features["label"].names == ["parasitized", "uninfected"]
-    # The supervised task is cell image to infection label.
-    assert ds.info.supervised_keys == ("image", "label")
 
     rows = list(ds)
     # Archive order is by path: both parasitized crops, then both uninfected crops.

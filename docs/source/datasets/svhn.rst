@@ -1,14 +1,6 @@
 The Street View House Numbers Dataset (SVHN)
 ============================================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-32x32-orange" alt="Image Size: 32x32">
-   </p>
-
 Overview
 --------
 
@@ -50,10 +42,10 @@ Usage Example
 
     from stable_datasets.images.svhn import SVHN
 
-    # First run will download + prepare cache, then return the split as a HF Dataset
+    # First run will download + prepare cache, then return the split as a StableDataset
     ds = SVHN(split="train")
 
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
+    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
     ds_all = SVHN(split=None)
 
     sample = ds[0]

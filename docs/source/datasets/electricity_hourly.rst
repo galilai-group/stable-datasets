@@ -1,14 +1,6 @@
 Electricity (Hourly)
 ====================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Forecasting-blue" alt="Task: Forecasting">
-   <img src="https://img.shields.io/badge/Series-321-green" alt="Series: 321">
-   <img src="https://img.shields.io/badge/Domain-Energy-orange" alt="Domain: Energy">
-   </p>
-
 Overview
 --------
 

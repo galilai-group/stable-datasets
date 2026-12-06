@@ -1,15 +1,6 @@
 RacketSports
 ============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Classification-blue" alt="Task: Classification">
-   <img src="https://img.shields.io/badge/Classes-4-green" alt="Classes: 4">
-   <img src="https://img.shields.io/badge/Channels-6-orange" alt="Channels: 6">
-   <img src="https://img.shields.io/badge/Length-30-purple" alt="Length: 30">
-   </p>
-
 Overview
 --------
 

@@ -1,14 +1,6 @@
 Face Pointing
 =============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Head%20Pose%20Estimation-blue" alt="Task: Head Pose Estimation">
-   <img src="https://img.shields.io/badge/Persons-15-green" alt="Persons: 15">
-   <img src="https://img.shields.io/badge/Format-JPEG-orange" alt="Format: JPEG">
-   </p>
-
 Overview
 --------
 
@@ -148,9 +140,3 @@ Citation
         organization={Citeseer}
     }
 
-Related Datasets
-----------------
-
-- Head pose estimation datasets
-- Face orientation datasets
-- Facial landmark detection datasets

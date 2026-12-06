@@ -289,3 +289,12 @@ def open_zip(parts: str | Path | Sequence[str | Path]) -> zipfile.ZipFile | Spli
     if len(parts) == 1:
         return zipfile.ZipFile(parts[0])
     return SplitZipFile(parts)
+
+
+def find_zip_member(archive: zipfile.ZipFile, suffix: str) -> str:
+    """The first member of ``archive`` whose name ends with ``suffix`` (case-insensitive)."""
+    suffix = suffix.lower()
+    for name in archive.namelist():
+        if name.lower().endswith(suffix):
+            return name
+    raise FileNotFoundError(f"Could not find {suffix!r} in {archive.filename}")

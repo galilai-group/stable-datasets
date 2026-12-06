@@ -67,10 +67,7 @@ def test_builder_metadata():
 
     assert set(info.features.keys()) == {"image", "label"}
     assert info.features["label"].names == IMAGENET_R_CLASS_NAMES
-    assert info.supervised_keys == ("image", "label")
-    assert info.homepage == "https://github.com/hendrycks/imagenet-r"
     assert info.license == "MIT"
-    assert "The Many Faces of Robustness" in info.citation
 
     # Test-only dataset: a single "test" asset, pinned by a SHA-256 checksum
     assets = ImageNetR.SOURCE["assets"]

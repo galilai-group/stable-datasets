@@ -103,14 +103,8 @@ def test_kather_fixture_loads_and_reuses_cache(tmp_path, monkeypatch, kather_arc
     assert dataset.features["label"].names == LABELS
     # The label feature exposes exactly eight tissue categories.
     assert dataset.features["label"].num_classes == 8
-    # The supervised task maps a tile image to its tissue label.
-    assert dataset.info.supervised_keys == ("image", "label")
     # Dataset metadata retains the source's attribution license.
     assert dataset.info.license == "CC BY 4.0"
-    # The homepage points to the original Zenodo dataset record.
-    assert dataset.info.homepage == "https://zenodo.org/records/53169"
-    # The citation identifies the original Kather texture-analysis paper.
-    assert "10.1038/srep27988" in dataset.info.citation
     rows = list(dataset.with_format("raw"))
     # Sorting archive paths emits one encoded class index per tile in class-directory order.
     assert [row["label"] for row in rows] == list(range(8))

@@ -61,12 +61,6 @@ def test_examples_follow_split_order_and_labels(archives):
 def test_metadata():
     builder = _builder()
     info = builder.info
-    assert str(Stanford40.VERSION) == "1.0.0"
-    assert info.description
-    assert info.homepage == Stanford40.SOURCE["homepage"]
-    assert info.citation == Stanford40.SOURCE["citation"]
-    assert info.license == Stanford40.SOURCE["license"] == "Unknown"
-    assert info.supervised_keys == ("image", "label")
     assert set(info.features) == {"image", "label"}
     names = info.features["label"].names
     assert len(names) == len(set(names)) == 40

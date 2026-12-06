@@ -56,10 +56,10 @@ def test_official_test_subset_boundary_and_order(tmp_path):
 @pytest.mark.parametrize(
     ("target", "offset", "replacement", "message"),
     [
-        ("images", 0, 0, "unsigned-byte"),
-        ("images", 8, 27, "shape"),
-        ("labels", 0, 2049, "eight columns"),
-        ("labels", 8, 1, "eight columns"),
+        ("images", 0, 0, "not an IDX file"),
+        ("images", 8, 27, "payload length"),
+        ("labels", 0, 2049, "payload length"),
+        ("labels", 8, 1, "payload length"),
         ("labels", 12, 10, "digit labels"),
     ],
 )

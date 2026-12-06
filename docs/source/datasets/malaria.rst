@@ -1,14 +1,6 @@
 Malaria Cell Images
 ===================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Cell%20Classification-blue" alt="Task: Cell Classification">
-   <img src="https://img.shields.io/badge/Classes-2-green" alt="Classes: 2">
-   <img src="https://img.shields.io/badge/Domain-Microscopy-orange" alt="Domain: Microscopy">
-   </p>
-
 Overview
 --------
 

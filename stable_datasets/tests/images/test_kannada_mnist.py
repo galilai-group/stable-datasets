@@ -67,7 +67,7 @@ def test_cache_roundtrip(tmp_path, monkeypatch):
         assert dest_folder == tmp_path / "raw"
         return [images, labels, test_images, test_labels]
 
-    monkeypatch.setattr("stable_datasets.images.kannada_mnist.bulk_download", download)
+    monkeypatch.setattr("stable_datasets.images._idx.bulk_download", download)
     kwargs = {"download_dir": tmp_path / "raw", "processed_cache_dir": tmp_path / "cache"}
     ds = KannadaMNIST(**kwargs)
     assert set(ds) == {"train", "test"}
@@ -80,7 +80,7 @@ def test_cache_roundtrip(tmp_path, monkeypatch):
     def no_download(*args, **kwargs):
         raise AssertionError("Cache reload must not download")
 
-    monkeypatch.setattr("stable_datasets.images.kannada_mnist.bulk_download", no_download)
+    monkeypatch.setattr("stable_datasets.images._idx.bulk_download", no_download)
     cached = KannadaMNIST(split="test", **kwargs)
     assert [ds["train"][i]["label"] for i in range(2)] == [3, 9]
     assert [ds["test"][i]["label"] for i in range(2)] == [1, 2]

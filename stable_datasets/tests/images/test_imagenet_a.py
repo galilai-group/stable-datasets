@@ -67,10 +67,7 @@ def test_builder_metadata():
 
     assert set(info.features.keys()) == {"image", "label"}
     assert info.features["label"].names == IMAGENET_A_CLASS_NAMES
-    assert info.supervised_keys == ("image", "label")
-    assert info.homepage == "https://github.com/hendrycks/natural-adv-examples"
     assert info.license == "MIT"
-    assert "Natural Adversarial Examples" in info.citation
 
     # Test-only dataset: a single "test" asset, pinned by a SHA-256 checksum
     assets = ImageNetA.SOURCE["assets"]

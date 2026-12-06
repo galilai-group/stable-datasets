@@ -1,14 +1,6 @@
 Kather Colorectal Histology
 ===========================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Tissue%20Classification-blue" alt="Task: Tissue Classification">
-   <img src="https://img.shields.io/badge/Classes-8-green" alt="Classes: 8">
-   <img src="https://img.shields.io/badge/Size-150x150-orange" alt="Image Size: 150x150">
-   </p>
-
 Overview
 --------
 

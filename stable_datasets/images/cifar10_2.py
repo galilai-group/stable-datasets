@@ -8,7 +8,7 @@ import numpy as np
 
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
 from stable_datasets.core.utils import BaseDatasetBuilder
-from stable_datasets.images._cifar10 import CIFAR10_LABELS, validate_cifar10_arrays
+from stable_datasets.images._cifar import CIFAR10_LABELS, validate_cifar10_arrays
 
 
 class CIFAR10_2(BaseDatasetBuilder):

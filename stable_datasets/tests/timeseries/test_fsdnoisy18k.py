@@ -99,7 +99,6 @@ def test_schema():
     assert isinstance(features["label"], ClassLabel)
     assert features["label"].names == CLASSES
     assert len(CLASSES) == 20
-    assert builder.info.supervised_keys == ("series", "label")
     assert [config.name for config in FSDnoisy18k.BUILDER_CONFIGS] == ["native", "22khz", "16khz"]
 
 

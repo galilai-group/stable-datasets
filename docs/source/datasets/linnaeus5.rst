@@ -1,14 +1,6 @@
 Linnaeus 5
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-5-green" alt="Classes: 5">
-   <img src="https://img.shields.io/badge/Size-256x256-orange" alt="Image Size: 256x256">
-   </p>
-
 Overview
 --------
 
@@ -49,11 +41,11 @@ Usage Example
 
     from stable_datasets.images.linnaeus5 import Linnaeus5
 
-    # First run will download + prepare cache, then return the split as a HF Dataset
+    # First run will download + prepare cache, then return the split as a StableDataset
     ds_train = Linnaeus5(split="train")
     ds_test = Linnaeus5(split="test")
 
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
+    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
     ds_all = Linnaeus5(split=None)
 
     sample = ds_train[0]

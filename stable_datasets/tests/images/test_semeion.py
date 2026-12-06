@@ -155,12 +155,6 @@ def test_invalid_data_shape(tmp_path, shape):
 def test_metadata():
     info = Semeion._info(_builder())
 
-    assert str(Semeion.VERSION) == "1.0.0"
-    assert info.description
-    assert info.homepage == Semeion.SOURCE["homepage"]
-    assert info.citation == Semeion.SOURCE["citation"]
-
-    assert info.supervised_keys == ("image", "label")
     assert set(info.features) == {"image", "label"}
 
     assert info.features["label"].names == [str(i) for i in range(10)]

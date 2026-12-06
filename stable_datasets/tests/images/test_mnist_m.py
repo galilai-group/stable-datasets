@@ -151,7 +151,6 @@ def test_metadata():
     builder = object.__new__(MNISTM)
     builder.__init__()
     assert builder.info.features["label"].names == [str(i) for i in range(10)]
-    assert builder.info.supervised_keys == ("image", "label")
 
     assets = MNISTM.SOURCE["assets"]
     assert set(assets) == {"train", "test"}

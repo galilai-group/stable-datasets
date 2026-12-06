@@ -1,15 +1,6 @@
 CAMELYON16
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Whole--slide%20Classification%20%2F%20Segmentation-blue" alt="Task: WSI classification and segmentation">
-   <img src="https://img.shields.io/badge/Classes-2-green" alt="Classes: 2">
-   <img src="https://img.shields.io/badge/Slides-399-orange" alt="Slides: 399">
-   <img src="https://img.shields.io/badge/License-CC0%201.0-lightgrey" alt="License: CC0 1.0">
-   </p>
-
 Overview
 --------
 

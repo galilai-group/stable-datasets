@@ -1,15 +1,6 @@
 COIL-100 (Columbia Object Image Library)
 =========================================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Objects-100-green" alt="Objects: 100">
-   <img src="https://img.shields.io/badge/Size-128x128-orange" alt="Image Size: 128x128">
-   <img src="https://img.shields.io/badge/Format-RGB-lightgrey" alt="Format: RGB">
-   </p>
-
 Overview
 --------
 

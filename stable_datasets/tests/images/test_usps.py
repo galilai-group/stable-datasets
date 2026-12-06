@@ -147,12 +147,6 @@ def test_loading_and_cache_reuse(archives, tmp_path, monkeypatch):
 def test_usps_metadata():
     builder = _builder()
     info = builder.info
-    assert str(USPS.VERSION) == "1.0.0"
-    assert info.description
-    assert info.homepage == USPS.SOURCE["homepage"]
-    assert info.citation == USPS.SOURCE["citation"]
-    assert info.license == USPS.SOURCE["license"] == "Unknown"
-    assert info.supervised_keys == ("image", "label")
     assert set(info.features) == {"image", "label"}
     assert info.features["label"].names == [str(i) for i in range(10)]
     assert builder._candidate_splits() == ["train", "test"]

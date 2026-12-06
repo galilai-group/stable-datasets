@@ -1,14 +1,6 @@
 dSprites
 ========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disentangled%20Representation-blue" alt="Task: Disentangled Representation Learning">
-   <img src="https://img.shields.io/badge/Factors-6-green" alt="Latent Factors: 6">
-   <img src="https://img.shields.io/badge/Size-64x64-orange" alt="Image Size: 64x64">
-   </p>
-
 Overview
 --------
 
@@ -93,10 +85,10 @@ Usage Example
 
     from stable_datasets.images.dsprites import DSprites
 
-    # First run will download + prepare cache, then return the split as a HF Dataset
+    # First run will download + prepare cache, then return the split as a StableDataset
     ds = DSprites(split="train")
 
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
+    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
     ds_all = DSprites(split=None)
 
     sample = ds[0]
@@ -109,7 +101,6 @@ Usage Example
     # Optional: make it PyTorch-friendly
     ds_torch = ds.with_format("torch")
 
-
 Why No Train/Test Split?
 ------------------------
 
@@ -121,13 +112,6 @@ Because the dataset is a complete Cartesian product of all factor combinations, 
 - Factor-wise generalization
 - Metric-based disentanglement scores
 - Controlled interventions on latent variables
-
-Related Datasets
-----------------
-
-- **dSprites-Color**: Colored variant of dSprites
-- **dSprites-Noisy**: Noisy background variant
-- **dSprites-Scream**: Backgrounds replaced with natural images
 
 References
 ----------

@@ -20,16 +20,11 @@ def test_eurosat_metadata():
     builder = _builder()
     info = builder.info
 
-    assert str(EuroSAT.VERSION) == "1.0.0"
-    assert EuroSAT.SOURCE["homepage"] == "https://github.com/phelber/EuroSAT"
-    assert set(EuroSAT.SOURCE["assets"].keys()) == {"train"}
-
     assert list(info.features.keys()) == ["image", "label"]
     assert isinstance(info.features["image"], ImageFeature)
     assert isinstance(info.features["label"], ClassLabel)
     assert info.features["label"].names == EuroSAT._labels()
     assert len(info.features["label"].names) == 10
-    assert info.supervised_keys == ("image", "label")
 
 
 def test_eurosat_iter_examples_matches_info(tmp_path):

@@ -1,14 +1,6 @@
 Brain Tumor MRI
 ===============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-4-green" alt="Classes: 4">
-   <img src="https://img.shields.io/badge/Size-Varies-orange" alt="Image Size: Varies">
-   </p>
-
 Overview
 --------
 

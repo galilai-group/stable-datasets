@@ -15,6 +15,12 @@ from stable_datasets import Mask, StableDataset, StableDatasetDict
 from stable_datasets.core import utils
 from stable_datasets.images import FMD, fmd
 from stable_datasets.images.fmd import FMD_CLASS_NAMES
+from stable_datasets.tests.images._contract import (
+    SPLIT_KWARGS,
+    UNKNOWN_SPLITS,
+    assert_single_train_split_contract,
+    assert_unknown_split_rejected,
+)
 
 
 def _encoded(pixels, *, image_format="JPEG"):
@@ -122,17 +128,16 @@ def test_metadata_and_export_do_not_download(monkeypatch):
     assert builder.SOURCE.assets["train"].url == "https://people.csail.mit.edu/celiu/CVPR2010/FMD/FMD.zip"
 
 
-@pytest.mark.parametrize("kwargs", [{}, {"split": None}, {"split": "train"}])
+@pytest.mark.parametrize("kwargs", SPLIT_KWARGS)
 def test_constructor_split_contract(monkeypatch, tmp_path, release, kwargs):
     archive_path, _, expected = release
     _mock_download(monkeypatch, tmp_path, archive_path)
-    result = FMD(processed_cache_dir=tmp_path / "processed", download_dir=tmp_path / "downloads", **kwargs)
-    if kwargs.get("split") is None:
-        assert isinstance(result, StableDatasetDict)
-        assert set(result) == {"train"}
-        result = result["train"]
-    assert isinstance(result, StableDataset)
-    assert len(result) == len(expected)
+    assert_single_train_split_contract(
+        FMD,
+        {"processed_cache_dir": tmp_path / "processed", "download_dir": tmp_path / "downloads"},
+        len(expected),
+        kwargs,
+    )
 
 
 def test_native_cache_preserves_original_pixels_and_modes(monkeypatch, tmp_path, release):
@@ -198,12 +203,13 @@ def test_native_cache_preserves_original_pixels_and_modes(monkeypatch, tmp_path,
     assert cache_files == {p: (p.stat().st_mtime_ns, p.stat().st_size) for p in cache_files}
 
 
-@pytest.mark.parametrize("split", ["test", "validation", "archive"])
+@pytest.mark.parametrize("split", UNKNOWN_SPLITS)
 def test_unsupported_split_uses_base_error_with_warm_cache(monkeypatch, tmp_path, release, split):
     _load(monkeypatch, tmp_path, release[0])
     _forbid_raw_assets(monkeypatch)
-    with pytest.raises(ValueError, match=f"Split '{split}' not found. Available: \\['train'\\]"):
-        FMD(split=split, processed_cache_dir=tmp_path / "processed", download_dir=tmp_path / "downloads")
+    assert_unknown_split_rejected(
+        FMD, split, {"processed_cache_dir": tmp_path / "processed", "download_dir": tmp_path / "downloads"}
+    )
 
 
 @pytest.mark.parametrize(

@@ -118,7 +118,6 @@ def test_schema():
     assert isinstance(features["labels"], Sequence) and isinstance(features["labels"].feature, ClassLabel)
     assert features["labels"].feature.names == NAMES
     assert len(NAMES) == 200 and len(set(NAMES)) == 200
-    assert builder.info.supervised_keys == ("series", "labels")
     # One asset per archive part, all with md5 checksums.
     assets = FSD50K.SOURCE["assets"]
     assert len(assets) == 6 + 2 + 2

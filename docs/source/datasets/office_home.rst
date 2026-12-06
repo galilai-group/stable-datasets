@@ -1,15 +1,6 @@
 Office-Home
 ===========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Domain%20Generalization-blue" alt="Task: Domain Generalization">
-   <img src="https://img.shields.io/badge/Classes-65-green" alt="Classes: 65">
-   <img src="https://img.shields.io/badge/Domains-4-purple" alt="Domains: 4">
-   <img src="https://img.shields.io/badge/Size-Variable-orange" alt="Image Size: Variable">
-   </p>
-
 Overview
 --------
 

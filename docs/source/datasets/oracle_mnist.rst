@@ -1,14 +1,6 @@
 Oracle-MNIST
 ============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-28x28-orange" alt="Image Size: 28x28">
-   </p>
-
 Overview
 --------
 
@@ -113,13 +105,6 @@ Usage Example
 
     # Optional: make it PyTorch-friendly
     train_torch = train_ds.with_format("torch")
-
-Related Datasets
-----------------
-
-- **MNIST**: Original handwritten digit dataset with the same format and dimensions
-- **KMNIST**: Kuzushiji-MNIST, a drop-in replacement with cursive Japanese characters
-- **Fashion-MNIST**: Drop-in replacement with clothing images
 
 References
 ----------

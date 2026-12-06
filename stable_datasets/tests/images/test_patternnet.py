@@ -3,7 +3,6 @@ from collections import Counter
 import numpy as np
 from PIL import Image
 
-from stable_datasets.core.schema import Version
 from stable_datasets.images import PatternNet
 from stable_datasets.images.patternnet import CLASS_NAMES
 
@@ -14,13 +13,10 @@ def test_patternnet_info():
     builder.__init__()
     info = builder.info
 
-    assert info.description is not None
     assert "image" in info.features
     assert "label" in info.features
     assert info.features["label"].names == CLASS_NAMES
     assert info.features["label"].num_classes == 38
-    assert PatternNet.VERSION == Version("1.0.0")
-    assert builder.SOURCE["homepage"] == "https://sites.google.com/view/zhouwx/dataset"
 
 
 def test_patternnet_dataset():

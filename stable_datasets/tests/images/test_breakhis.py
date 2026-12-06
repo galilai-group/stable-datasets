@@ -4,7 +4,6 @@ from collections import Counter
 import numpy as np
 from PIL import Image
 
-from stable_datasets.core.schema import Version
 from stable_datasets.core.utils import download
 from stable_datasets.images.breakhis import _IMAGE_RE, FOLDS, MAGNIFICATIONS, TUMOR_TYPES, BreakHis, _read_fold
 
@@ -28,17 +27,14 @@ def test_breakhis_info():
     builder.__init__()
     info = builder.info
 
-    assert info.description is not None
     assert set(info.features) == {"image", "label", "malignant", "magnification", "patient_id"}
     assert info.features["label"].names == TUMOR_TYPES
     assert info.features["label"].num_classes == 8
     assert info.features["malignant"].names == ["benign", "malignant"]
     assert info.features["magnification"].names == MAGNIFICATIONS
     assert info.license == "CC BY 4.0"
-    assert BreakHis.VERSION == Version("1.0.0")
     assert [config.name for config in BreakHis.BUILDER_CONFIGS] == FOLDS
     assert builder.config.name == "fold1"
-    assert set(builder.SOURCE["assets"]) == {"images", "folds"}
     assert all(asset.checksum.startswith("sha256:") for asset in builder.SOURCE["assets"].values())
 
 

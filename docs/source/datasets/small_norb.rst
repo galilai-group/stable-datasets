@@ -1,14 +1,6 @@
 SmallNORB
 =========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disentangled%20Representation-blue" alt="Task: Disentangled Representation Learning">
-   <img src="https://img.shields.io/badge/Factors-5-green" alt="Latent Factors: 5">
-   <img src="https://img.shields.io/badge/Size-96x96-orange" alt="Image Size: 96x96">
-   </p>
-
 Overview
 --------
 

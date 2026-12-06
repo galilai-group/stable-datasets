@@ -1,14 +1,6 @@
 Scream dSprites
 ===============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disentangled%20Representation-blue" alt="Task: Disentangled Representation Learning">
-   <img src="https://img.shields.io/badge/Factors-6-green" alt="Latent Factors: 6">
-   <img src="https://img.shields.io/badge/Size-64x64x3-orange" alt="Image Size: 64x64x3">
-   </p>
-
 Overview
 --------
 
@@ -110,10 +102,10 @@ Usage Example
 
     from stable_datasets.images.dsprites_scream import DSpritesScream
 
-    # First run will download + prepare cache, then return the split as a HF Dataset
+    # First run will download + prepare cache, then return the split as a StableDataset
     ds = DSpritesScream(split="train")
 
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
+    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
     ds_all = DSpritesScream(split=None)
 
     sample = ds[0]
@@ -138,13 +130,6 @@ Because the dataset is a complete Cartesian product of all factor combinations, 
 - Metric-based disentanglement scores
 - Robustness to structured background textures
 - Controlled interventions on latent variables
-
-Related Datasets
-----------------
-
-- **dSprites**: Original grayscale version
-- **dSprites-Color**: Variant with random object color
-- **dSprites-Noisy**: Variant with random background noise
 
 References
 ----------

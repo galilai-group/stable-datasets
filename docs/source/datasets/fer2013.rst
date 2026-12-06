@@ -1,14 +1,6 @@
 FER2013
 =======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-7-green" alt="Classes: 7">
-   <img src="https://img.shields.io/badge/Size-48x48x1-orange" alt="Image Size: 48x48x1">
-   </p>
-
 Overview
 --------
 FER2013 (Facial Expression Recognition 2013) contains 48×48 grayscale face crops, each labelled with one of seven

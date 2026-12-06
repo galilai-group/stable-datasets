@@ -1,15 +1,6 @@
 NATOPS
 ======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Classification-blue" alt="Task: Classification">
-   <img src="https://img.shields.io/badge/Classes-6-green" alt="Classes: 6">
-   <img src="https://img.shields.io/badge/Channels-24-orange" alt="Channels: 24">
-   <img src="https://img.shields.io/badge/Length-51-purple" alt="Length: 51">
-   </p>
-
 Overview
 --------
 

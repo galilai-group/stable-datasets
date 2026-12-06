@@ -1,15 +1,6 @@
 MNIST-C
 =======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Robustness%20Evaluation-blue" alt="Task: Robustness Evaluation">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-28x28-orange" alt="Image Size: 28x28">
-   <img src="https://img.shields.io/badge/Corruptions-15-red" alt="Corruptions: 15">
-   </p>
-
 Overview
 --------
 
@@ -120,13 +111,6 @@ Usage Example
     for config in MNISTC.BUILDER_CONFIGS:
         test_data = MNISTC(config_name=config.name, split="test")
         # ... evaluate on corrupted images ...
-
-Related Datasets
-----------------
-
-- :doc:`cifar10_c`: Corrupted version of CIFAR-10 for robustness evaluation
-- :doc:`tiny_imagenet_c`: Corrupted version of Tiny ImageNet for robustness evaluation
-- :doc:`e_mnist`: Extended MNIST with handwritten letters and digits
 
 References
 ----------

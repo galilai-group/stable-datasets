@@ -1,14 +1,6 @@
 Arabic Characters
 =================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-28-green" alt="Classes: 28">
-   <img src="https://img.shields.io/badge/Size-32x32-orange" alt="Image Size: 32x32">
-   </p>
-
 Overview
 --------
 
@@ -49,11 +41,11 @@ Usage Example
 
     from stable_datasets.images.arabic_characters import ArabicCharacters
 
-    # First run will download + prepare cache, then return the split as a HF Dataset
+    # First run will download + prepare cache, then return the split as a StableDataset
     ds_train = ArabicCharacters(split="train")
     ds_test = ArabicCharacters(split="test")
 
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
+    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
     ds_all = ArabicCharacters(split=None)
 
     sample = ds_train[0]

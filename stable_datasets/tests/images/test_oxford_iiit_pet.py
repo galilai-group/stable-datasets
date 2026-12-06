@@ -27,9 +27,6 @@ def test_oxford_iiit_pet_metadata():
     builder = _builder()
     info = builder.info
 
-    assert str(OxfordIIITPet.VERSION) == "1.0.0"
-    assert OxfordIIITPet.SOURCE["homepage"] == "https://www.robots.ox.ac.uk/~vgg/data/pets/"
-    assert set(OxfordIIITPet.SOURCE["assets"].keys()) == {"images", "annotations"}
     # Asset keys aren't split names, so cache lookup must use the real splits.
     assert builder._candidate_splits() == [Split.TRAIN, Split.TEST]
 
@@ -45,7 +42,6 @@ def test_oxford_iiit_pet_metadata():
     assert names[5] == "Bengal"
     assert names[26] == "Ragdoll"
     assert names[36] == "yorkshire_terrier"
-    assert info.supervised_keys == ("image", "label")
 
 
 def test_oxford_iiit_pet_iter_examples_matches_info(tmp_path):

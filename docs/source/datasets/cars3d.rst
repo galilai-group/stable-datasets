@@ -1,14 +1,6 @@
 Cars3D
 ======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disentangled%20Representation-blue" alt="Task: Disentangled Representation Learning">
-   <img src="https://img.shields.io/badge/Factors-3-green" alt="Latent Factors: 3">
-   <img src="https://img.shields.io/badge/Size-128x128-orange" alt="Image Size: 128x128x3">
-   </p>
-
 Overview
 --------
 
@@ -104,13 +96,6 @@ It is designed for **representation learning and disentanglement research**, whe
 - Controlled generalization across latent variables
 
 Since the dataset enumerates all combinations of car identity and viewpoints, common protocols rely on post-hoc evaluation rather than predefined semantic splits.
-
-Related Datasets
-----------------
-
-- **Shapes3D**: 3D shapes with color, scale, and orientation factors
-- **MPI3D**: Real and simulated robotic scenes with known generative factors
-- **dSprites**: 2D shape-based disentanglement benchmark
 
 References
 ----------

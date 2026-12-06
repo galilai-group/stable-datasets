@@ -1,14 +1,6 @@
 Food-101
 ========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-101-green" alt="Classes: 101">
-   <img src="https://img.shields.io/badge/Size-Up%20to%20512px-orange" alt="Image Size: HxWx3">
-   </p>
-
 Overview
 --------
 

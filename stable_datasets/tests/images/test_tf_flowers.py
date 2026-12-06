@@ -15,6 +15,12 @@ from stable_datasets import StableDataset, StableDatasetDict
 from stable_datasets.core import utils
 from stable_datasets.images import tf_flowers
 from stable_datasets.images.tf_flowers import TFFLOWERS_CLASS_NAMES, TFFlowers
+from stable_datasets.tests.images._contract import (
+    SPLIT_KWARGS,
+    UNKNOWN_SPLITS,
+    assert_single_train_split_contract,
+    assert_unknown_split_rejected,
+)
 
 
 LICENSE_HEADER = (
@@ -135,17 +141,16 @@ def test_metadata_does_not_access_raw_assets(monkeypatch):
     assert asset.checksum == "sha256:" + ARCHIVE_SHA256
 
 
-@pytest.mark.parametrize("kwargs", [{}, {"split": None}, {"split": "train"}])
+@pytest.mark.parametrize("kwargs", SPLIT_KWARGS)
 def test_constructor_split_contract(monkeypatch, tmp_path, release, kwargs):
     archive_path, _, expected, _ = release
     _mock_download(monkeypatch, tmp_path, archive_path)
-    result = TFFlowers(processed_cache_dir=tmp_path / "processed", download_dir=tmp_path / "downloads", **kwargs)
-    if kwargs.get("split") is None:
-        assert isinstance(result, StableDatasetDict)
-        assert set(result) == {"train"}
-        result = result["train"]
-    assert isinstance(result, StableDataset)
-    assert len(result) == len(expected)
+    assert_single_train_split_contract(
+        TFFlowers,
+        {"processed_cache_dir": tmp_path / "processed", "download_dir": tmp_path / "downloads"},
+        len(expected),
+        kwargs,
+    )
 
 
 def test_pixels_attribution_original_labels_and_warm_cache(monkeypatch, tmp_path, release):
@@ -210,12 +215,13 @@ def test_single_optional_dot_archive_prefix(monkeypatch, tmp_path, release):
     assert [row["image_id"] for row in dataset] == list(expected)
 
 
-@pytest.mark.parametrize("split", ["test", "validation", "archive"])
+@pytest.mark.parametrize("split", UNKNOWN_SPLITS)
 def test_unknown_split_uses_base_error_with_warm_cache(monkeypatch, tmp_path, release, split):
     _load(monkeypatch, tmp_path, release[0])
     _forbid_raw_access(monkeypatch)
-    with pytest.raises(ValueError, match=f"Split '{split}' not found. Available: \\['train'\\]"):
-        TFFlowers(split=split, processed_cache_dir=tmp_path / "processed", download_dir=tmp_path / "downloads")
+    assert_unknown_split_rejected(
+        TFFlowers, split, {"processed_cache_dir": tmp_path / "processed", "download_dir": tmp_path / "downloads"}
+    )
 
 
 def test_completed_raw_file_is_rehashed_before_parsing(monkeypatch, tmp_path, release):

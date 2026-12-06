@@ -1,14 +1,6 @@
 BeeDataset
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Multi--Label%20Classification-blue" alt="Task: Multi-Label Classification">
-   <img src="https://img.shields.io/badge/Labels-4-green" alt="Labels: 4">
-   <img src="https://img.shields.io/badge/Size-300x150-orange" alt="Image Size: 300x150">
-   </p>
-
 Overview
 --------
 

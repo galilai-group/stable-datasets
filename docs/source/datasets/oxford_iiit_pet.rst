@@ -1,14 +1,6 @@
 Oxford-IIIT Pet
 ================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Fine--Grained%20Classification-blue" alt="Task: Fine-Grained Classification">
-   <img src="https://img.shields.io/badge/Classes-37-green" alt="Classes: 37">
-   <img src="https://img.shields.io/badge/Size-Variable-orange" alt="Image Size: Variable">
-   </p>
-
 Overview
 --------
 

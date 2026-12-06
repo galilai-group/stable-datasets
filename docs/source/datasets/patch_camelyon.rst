@@ -1,15 +1,6 @@
 PatchCamelyon
 =============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Binary%20Classification-blue" alt="Task: Binary Classification">
-   <img src="https://img.shields.io/badge/Classes-2-green" alt="Classes: 2">
-   <img src="https://img.shields.io/badge/Size-96x96-orange" alt="Image Size: 96x96">
-   <img src="https://img.shields.io/badge/License-CC0%201.0-lightgrey" alt="License: CC0 1.0">
-   </p>
-
 Overview
 --------
 

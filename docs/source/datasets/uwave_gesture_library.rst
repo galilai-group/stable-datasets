@@ -1,15 +1,6 @@
 UWaveGestureLibrary
 ===================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Classification-blue" alt="Task: Classification">
-   <img src="https://img.shields.io/badge/Classes-8-green" alt="Classes: 8">
-   <img src="https://img.shields.io/badge/Channels-3-orange" alt="Channels: 3">
-   <img src="https://img.shields.io/badge/Length-315-purple" alt="Length: 315">
-   </p>
-
 Overview
 --------
 

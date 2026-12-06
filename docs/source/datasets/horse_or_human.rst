@@ -2,14 +2,6 @@
 Horses vs. Humans
 =================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task">
-   <img src="https://img.shields.io/badge/Size-300x300-orange" alt="Size">
-   <img src="https://img.shields.io/badge/Color-RGB-green" alt="Color">
-   </p>
-
 Overview
 --------
 
@@ -168,14 +160,6 @@ images to 224x224 pixels.
 
 The loader uses a fixed class mapping to ensure consistent
 labels across the training and test splits.
-
-Related Datasets
-----------------
-
-- **Cats vs. Dogs**: Binary animal image classification.
-- **Rock Paper Scissors**: Three-class image classification.
-- **CIFAR-10**: General-purpose RGB image classification.
-- **ImageNet**: Large-scale object recognition.
 
 References
 ----------

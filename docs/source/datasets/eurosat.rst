@@ -1,14 +1,6 @@
 EuroSAT
 =======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Land%20Use%20Classification-blue" alt="Task: Land Use Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-64x64x3-orange" alt="Image Size: 64x64x3">
-   </p>
-
 Overview
 --------
 

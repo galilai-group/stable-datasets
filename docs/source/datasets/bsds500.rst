@@ -1,14 +1,6 @@
 BSDS500
 =======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Segmentation-blue" alt="Task: Image Segmentation">
-   <img src="https://img.shields.io/badge/Images-500-green" alt="Images: 500">
-   <img src="https://img.shields.io/badge/Size-481x321-orange" alt="Image Size: 481x321">
-   </p>
-
 Overview
 --------
 
