@@ -53,15 +53,7 @@ next to the download (about 7.3 GB for ``train``) and removed afterwards.
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import PatchCamelyon
-
-    ds_train = PatchCamelyon(split="train")
-    ds_test = PatchCamelyon(split="test")
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label", "wsi", "coord_x", "coord_y", "tumor_patch"}
+``PatchCamelyon`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

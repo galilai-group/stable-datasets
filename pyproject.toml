@@ -65,7 +65,7 @@ volumes = ["zstandard", "lz4", "nibabel", "pydicom"]
 # Remote object stores (S3, GCS, Azure, HTTP) through obstore: stable_datasets.storage.sources.ObjectSource
 remote = ["obstore>=0.8"]
 
-# Benchmark dependencies (profiling + SSL evaluation suite)
+# Benchmark dependencies (SSL evaluation suite)
 benchmarks = [
     "psutil",
     "datasets",

@@ -67,23 +67,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.cars3d import Cars3D
-
-    ds = Cars3D(split="train")
-
-    sample = ds[0]
-    print(sample.keys())
-
-    image = sample["image"]
-    label = sample["label"]
-
-    car_type, elevation, azimuth = label
-
-    ds_torch = ds.with_format("torch")
+``Cars3D`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Why No Train/Test Split?
 ------------------------

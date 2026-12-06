@@ -11,7 +11,7 @@ stable-datasets provides easy access to a wide variety of datasets for machine l
 - **Example Samples**: Visual examples or data snippets from the dataset
 - **Dataset Details**: Number of classes, target types, and data specifications
 - **Data Structure**: Keys and data types returned when accessing the dataset
-- **Usage Examples**: Code snippets showing how to load and use the dataset
+- **Usage Example**: Code for options specific to the dataset (configs, variants, storage); loading itself is covered in Getting Started below
 - **Citation**: The original paper to cite when using the dataset
 
 Getting Started

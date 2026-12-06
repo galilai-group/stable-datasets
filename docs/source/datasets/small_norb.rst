@@ -87,30 +87,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images import SmallNORB
-
-    # Load training split
-    ds = SmallNORB(split="train")
-    ds_test = SmallNORB(split="test")
-
-    # Load both splits
-    ds_all = SmallNORB(split=None)
-
-    sample = ds[0]
-    print(sample.keys())
-
-    left_image = sample["left_image"]
-    right_image = sample["right_image"]
-    label = sample["label"]
-
-    category, instance, elevation, azimuth, lighting = label
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``SmallNORB`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

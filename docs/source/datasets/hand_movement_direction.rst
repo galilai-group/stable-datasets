@@ -44,15 +44,7 @@ Data Structure
 Usage Example
 -------------
 
-.. code-block:: python
-
-    import numpy as np
-    from stable_datasets.timeseries import HandMovementDirection
-
-    train = HandMovementDirection(split="train")
-    sample = train[0]
-    x = np.asarray(sample["series"])  # (400, 10)
-    print(x.shape, train.features["label"].names[sample["label"]])
+``HandMovementDirection`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

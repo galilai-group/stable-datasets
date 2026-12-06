@@ -50,20 +50,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-   from stable_datasets.images.bee_dataset import BeeDataset
-
-   # Load the training split
-   ds = BeeDataset(split="train")
-
-   sample = ds[0]
-   print(sample.keys())
-
-   # Optional: make it PyTorch-friendly
-   ds_torch = ds.with_format("torch")
+``BeeDataset`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

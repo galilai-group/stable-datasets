@@ -37,15 +37,7 @@ Each example is a dictionary with these keys:
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import COIL100
-
-    ds = COIL100(split="train")
-    print(len(ds))  # 7200
-    sample = ds[0]
-    print(sample.keys())  # dict_keys(['image', 'label', 'angle'])
-    print(sample["label"], sample["angle"])  # 0 0
+``COIL100`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

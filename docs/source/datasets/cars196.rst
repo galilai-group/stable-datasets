@@ -35,23 +35,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.cars196 import Cars196
-
-    # First run will download + prepare cache, then return the split as a StableDataset
-    ds = Cars196(split="train")
-
-    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
-    ds_all = Cars196(split=None)
-
-    sample = ds[0]
-    print(sample.keys())  # {"image", "label"}
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``Cars196`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

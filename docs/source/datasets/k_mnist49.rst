@@ -39,26 +39,7 @@ Class names are romanized readings in the order of the official class map (``k49
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.k_mnist49 import KMNIST49
-
-    # First run will download + prepare cache, then return the split as a StableDataset
-    ds = KMNIST49(split="train")
-
-    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
-    ds_all = KMNIST49(split=None)
-
-    sample = ds[0]
-    print(sample.keys())  # {"image", "label"}
-
-    # Map a label back to its class name
-    print(ds.info.features["label"].names[sample["label"]])
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``KMNIST49`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

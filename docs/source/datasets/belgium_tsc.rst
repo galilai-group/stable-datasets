@@ -38,25 +38,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.belgium_tsc import BelgiumTSC
-
-    # First run will download + prepare cache, then return the split as a StableDataset
-    ds_train = BelgiumTSC(split="train")
-    ds_test = BelgiumTSC(split="test")
-
-    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
-    ds_all = BelgiumTSC(split=None)
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label"}
-    print(sample["image"].size)  # varies per image, e.g. (142, 141)
-
-    # Optional: make it PyTorch-friendly
-    ds_train_torch = ds_train.with_format("torch")
+``BelgiumTSC`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

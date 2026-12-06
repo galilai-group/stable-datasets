@@ -42,15 +42,7 @@ Data Structure
 Usage Example
 -------------
 
-.. code-block:: python
-
-    import numpy as np
-    from stable_datasets.timeseries import Epilepsy
-
-    train = Epilepsy(split="train")
-    sample = train[0]
-    x = np.asarray(sample["series"])  # (206, 3)
-    print(x.shape, train.features["label"].names[sample["label"]])
+``Epilepsy`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

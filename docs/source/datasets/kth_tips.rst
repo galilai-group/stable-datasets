@@ -44,15 +44,7 @@ Each ``ds[i]`` returns:
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import KTHTIPS
-
-    ds = KTHTIPS(split="train")
-    print(len(ds))  # 810
-
-    sample = ds[0]
-    print(sample["image"].size, sample["label"], sample["scale"])
+``KTHTIPS`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 License and Terms of Use
 ------------------------

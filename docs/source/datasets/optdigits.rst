@@ -42,19 +42,7 @@ Each example contains the following fields:
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import Optdigits
-
-    train_ds = Optdigits(split="train")
-    test_ds = Optdigits(split="test")
-
-    sample = train_ds[0]
-
-    print("Training samples:", len(train_ds))
-    print("Testing samples:", len(test_ds))
-    print("Image size:", sample["image"].size)
-    print("Digit label:", sample["label"])
+``Optdigits`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Dataset Details
 ---------------

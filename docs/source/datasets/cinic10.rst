@@ -39,15 +39,7 @@ About 0.1% of the ImageNet-derived images are grayscale in the release; the load
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import CINIC10
-
-    ds_train = CINIC10(split="train")
-    ds_test = CINIC10(split="test")
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label", "origin"}
+``CINIC10`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

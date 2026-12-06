@@ -97,5 +97,4 @@ Clip loaders
 - The reference RGB conversion is ``yuv420_to_rgb`` (BT.601, limited range, centered bilinear chroma).
 - Not in the planner path yet: NVDEC / torchcodec decode. The Triton decode kernels need a GPU: CI covers the data
   movement kernels (escape-byte removal, the RGB canvas, the buffer pool) with Triton's interpreter, and the
-  ``@pytest.mark.gpu`` tests cover the decode against ffmpeg. ``profiling/video_h264_microbench.py`` times the loader
-  per stage against a plain PyAV loop (``--device cuda`` adds the GPU rows).
+  ``@pytest.mark.gpu`` tests cover the decode against ffmpeg.

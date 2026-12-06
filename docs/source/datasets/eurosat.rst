@@ -45,22 +45,9 @@ AnnualCrop, Forest, HerbaceousVegetation, Highway, Industrial, Pasture,
 PermanentCrop, Residential, River, SeaLake
 
 Usage Example
---------------
+-------------
 
-.. code-block:: python
-
-    from stable_datasets.images.eurosat import EuroSAT
-
-    ds = EuroSAT(split="train")
-
-    sample = ds[0]
-    print(sample.keys())  # {"image", "label"}
-
-    class_names = ds.info.features["label"].names
-    print(class_names[sample["label"]])
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``EuroSAT`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

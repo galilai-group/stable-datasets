@@ -44,23 +44,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.food101 import Food101
-
-    # Load training split
-    ds = Food101(split="train")
-
-    # Load all splits as a DatasetDict
-    ds_all = Food101(split=None)
-
-    sample = ds[0]
-    print(sample.keys())  # {"image", "label"}
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``Food101`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

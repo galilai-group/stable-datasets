@@ -50,22 +50,7 @@ The source ``.mat`` file stores each image as a flattened binary vector in colum
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.caltech101_silhouettes import Caltech101Silhouettes
-
-    ds_train = Caltech101Silhouettes(split="train")
-    ds_val = Caltech101Silhouettes(split="validation")
-    ds_test = Caltech101Silhouettes(split="test")
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label"}
-    print(ds_train.info.features["label"].names[sample["label"]])  # "lamp"
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds_train.with_format("torch")
+``Caltech101Silhouettes`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

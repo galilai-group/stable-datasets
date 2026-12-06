@@ -90,28 +90,7 @@ The actual object color is provided exclusively via ``colorRGB``.
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.dsprites_color import DSpritesColor
-
-    # First run will download + prepare cache, then return the split as a StableDataset
-    ds = DSpritesColor(split="train")
-
-    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
-    ds_all = DSpritesColor(split=None)
-
-    sample = ds[0]
-    print(sample.keys())
-
-    image = sample["image"]
-    factors = sample["label"]
-    factor_values = sample["label_values"]
-    color_rgb = sample["colorRGB"]
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``DSpritesColor`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Why No Train/Test Split?
 ------------------------

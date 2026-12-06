@@ -40,7 +40,7 @@ FULL_RUN_FILES = {
     ".github/scripts/dataset_files.py",
 }
 # Changing these can't affect any test.
-NO_TEST_PREFIXES = ("docs/", "examples/", "profiling/", ".github/")
+NO_TEST_PREFIXES = ("docs/", "examples/", ".github/")
 NO_TEST_FILES = {
     ".gitignore",
     ".gitattributes",
