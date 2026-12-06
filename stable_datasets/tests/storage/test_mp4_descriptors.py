@@ -42,7 +42,7 @@ def fake_store(tmp_path, monkeypatch):
             return []
 
     class Frames:
-        def __init__(self, path, index=False, column=None):
+        def __init__(self, path, column=None):
             self.bufs = [np.zeros(64, np.uint8)] * len(files)
             self.index = {"fid": np.zeros(2, np.int64), "pos": np.zeros(2, np.int64), "size": np.full(2, 64)}
 

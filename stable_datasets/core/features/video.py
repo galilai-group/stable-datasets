@@ -285,7 +285,7 @@ def _open_store(uri: str, fmt: str):
         else:
             from ...storage._frame_store import FrameStore
 
-            _STORES[key] = FrameStore(uri, index=True)
+            _STORES[key] = FrameStore(uri)
     return _STORES[key]
 
 

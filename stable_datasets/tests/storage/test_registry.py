@@ -8,7 +8,7 @@ import pytest
 
 from stable_datasets.core.cache import _METADATA_FILE, CacheOpenResult, LanceCacheMeta, cache_fingerprint, open_cache
 from stable_datasets.core.dataset import StableDataset
-from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value, Version, Video
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Value, Version, Video
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.storage import (
@@ -101,7 +101,7 @@ def test_loader_needs_a_layout_with_one():
     loader = ds.loader(4)
     assert isinstance(loader, PlanLoader)
 
-    ds_custom = ds._shallow_copy(storage=JsonRows())
+    ds_custom = ds._derive(storage=JsonRows())
     with pytest.raises(NotImplementedError, match="JsonRows has no batch loader"):
         ds_custom.loader(4)
 
@@ -168,7 +168,7 @@ def _layout_dir(cache_dir):
 
 class _Tiny(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
 
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))

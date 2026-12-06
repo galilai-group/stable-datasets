@@ -13,7 +13,7 @@ processes. Two modes:
 * ``mode="fragment"``: the unit is a whole file (a Lance fragment, a pack). A read of a file that is not local yet is
   served straight from the upstream, so training never waits for a download, while a background thread copies the whole
   file; once it is local every later read is a hit. Use it for progressive warm-up of 50 GB-1 TB datasets with
-  ``warm()`` or ``prefetch``, and with a locality-aware order (``shuffle="windowed"``) that reads each shard in turn.
+  ``prefetch``, and with a locality-aware order (``shuffle="windowed"``) that reads each shard in turn.
 
 Every block is a file ``<dir>/<file key>/<block>.blk`` with one of three states, kept on the cache's own file system:
 
@@ -57,11 +57,11 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 import numpy as np
 
 from ...core.fallbacks import warn_once
+from ._util import MiB, fmt_bytes, forget_runtime_after_fork
 from .ranges import as_ranges
 from .stats import CacheStats
 
 
-MiB = 1 << 20
 MARKER = ".sds-block-cache"
 FORMAT = 1
 MIN_BLOCK_SIZE = 4096
@@ -85,13 +85,6 @@ def parse_bytes(value: int | float | str) -> int:
         except (KeyError, ValueError):
             raise ValueError(f"cannot read {value!r} as a number of bytes (try '500GB' or '64GiB')") from None
     return int(value)
-
-
-def _fmt(n: int) -> str:
-    for unit, size in (("TiB", 1 << 40), ("GiB", 1 << 30), ("MiB", MiB), ("KiB", 1 << 10)):
-        if n >= size:
-            return f"{n / size:g} {unit}"
-    return f"{n} B"
 
 
 def _atomic_write(path: str, data: bytes) -> None:
@@ -147,13 +140,7 @@ class _Counters:
 _instances: weakref.WeakSet[CachedSource] = weakref.WeakSet()
 
 
-def _after_fork_in_child() -> None:
-    for src in list(_instances):
-        src._forget_runtime()
-
-
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_after_fork_in_child)
+forget_runtime_after_fork(_instances)
 
 
 class CachedSource:
@@ -231,8 +218,8 @@ class CachedSource:
         self.cache_limit = self._resolve_limit(cache_limit)
         if self.cache_limit < self.unit_size:
             raise ValueError(
-                f"cache_limit {_fmt(self.cache_limit)} cannot hold one {'block' if mode == 'block' else 'fragment'} "
-                f"({_fmt(self.unit_size)})"
+                f"cache_limit {fmt_bytes(self.cache_limit)} cannot hold one {'block' if mode == 'block' else 'fragment'} "
+                f"({fmt_bytes(self.unit_size)})"
             )
         self.rebuild_report: dict[str, int] | None = None
         self._open_live_lock()
@@ -1027,10 +1014,10 @@ class CachedSource:
                     self._executor = ThreadPoolExecutor(self.prefetch_threads, thread_name_prefix="sds-cache")
         return self._executor
 
-    def _schedule(self, keys: Iterable[tuple[int, int]], *, evict: bool, limit: int | None = None) -> int:
+    def _schedule(self, keys: Iterable[tuple[int, int]], *, evict: bool) -> int:
         """Fetch units in the background. Returns how many were scheduled (not LOCAL, not already scheduled, within
-        ``limit`` bytes of scheduled work; default ``prefetch_bytes``)."""
-        limit = self.prefetch_bytes if limit is None else limit
+        ``prefetch_bytes`` of scheduled work)."""
+        limit = self.prefetch_bytes
         pool = self._pool()
         started = 0
         for key in keys:
@@ -1091,23 +1078,6 @@ class CachedSource:
         _, not_done = wait(list(self._pending.values()), timeout=timeout)
         return not not_done
 
-    def warm(self, fids: Iterable[int] | None = None, *, wait: bool = True) -> int:
-        """Copy whole files into the cache ahead of reads, up to the budget (it never evicts: warming a dataset bigger
-        than the cache fills it and stops). ``fids``: file ids (default every file). Returns the units fetched or
-        scheduled. With ``wait=False`` the copy runs in background threads (see :meth:`wait_prefetch`)."""
-        fids = range(len(self.files)) if fids is None else [int(f) for f in fids]
-        keys: list[tuple[int, int]] = []
-        for f in fids:
-            if self.mode == "fragment":
-                keys.append((f, FULL))
-            else:
-                n = -(-self.file_size(f) // self.block_size)
-                keys.extend((f, b) for b in range(n))
-        started = self._schedule(keys, evict=False, limit=1 << 62)
-        if wait:
-            self.wait_prefetch()
-        return started
-
     # ---- metrics, description ----------------------------------------------------------------------------------
 
     def stats(self) -> CacheStats:
@@ -1127,11 +1097,11 @@ class CachedSource:
             reset()
 
     def describe(self) -> str:
-        unit = f"{_fmt(self.block_size)} blocks" if self.mode == "block" else "whole-file fragments"
+        unit = f"{fmt_bytes(self.block_size)} blocks" if self.mode == "block" else "whole-file fragments"
         inner = getattr(self.upstream, "describe", None)
         below = inner() if callable(inner) else type(self.upstream).__name__
         return (
-            f"CachedSource({self.mode} mode, {unit}, limit {_fmt(self.cache_limit)} in {self.cache_dir}; "
+            f"CachedSource({self.mode} mode, {unit}, limit {fmt_bytes(self.cache_limit)} in {self.cache_dir}; "
             f"upstream: {below})"
         )
 

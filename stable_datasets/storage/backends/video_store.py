@@ -26,8 +26,6 @@ class VideoStoreBackend(ArrowReads):
     "stride"}), decoded by the Video feature or by a dataset's video decode. Each video with a window is one shard.
     """
 
-    prefer_batched_take: bool = True
-
     def __init__(
         self,
         *,

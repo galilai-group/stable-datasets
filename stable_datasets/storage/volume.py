@@ -135,7 +135,6 @@ class VolumeStorage(RowStorage):
         shuffle_options: dict | None = None,
         columns=None,
         label: str | None = "label",
-        gpu_decode: bool = False,
         **kwargs,
     ):
         """A :class:`~stable_datasets.loading.PlanLoader` over the Volume ``columns`` (default: all of them, aligned:
@@ -150,9 +149,7 @@ class VolumeStorage(RowStorage):
         launch per array: raw chunks directly, zstd chunks through ``nvcomp`` when it is installed (else the workers
         decode on the CPU). That holds for ``workers=0`` with raw or zstd volumes, but with ``workers > 0`` only when a
         column is compressed: all-raw volumes stay on the CPU workers' native gather, which ships just the crop or the
-        kept cubelets instead of whole chunks. ``gpu_decode=True`` is no longer needed for that; it only
-        makes a ``workers=0`` loader that still decodes in the main process use ``nvcomp`` there. The rest are
-        :class:`PlanLoader` arguments."""
+        kept cubelets instead of whole chunks. The rest are :class:`PlanLoader` arguments."""
         from ..codecs.volume import VolumeChunks
         from ..loading import Foreground, PlanLoader, Planner, SamplingIndex, coerce_sampler
         from ..loading.engine import _V2_TRANSFORM_TYPES
@@ -168,7 +165,6 @@ class VolumeStorage(RowStorage):
         bad = [c for c in columns if c not in available]
         if bad or not columns:
             raise ValueError(f"VolumeStorage.loader needs Volume columns; {bad or 'none given'} are not: {available}")
-        gpu_decode = bool(gpu_decode) and not kwargs.get("workers", 0)
         records = _packed_records(dataset, columns)
         record = np.arange(len(records)) if dataset._indices is None else dataset._indices
         chain = dataset._transform if transforms is None else transforms
@@ -201,7 +197,7 @@ class VolumeStorage(RowStorage):
             dataset_bytes=lambda: source_bytes(source),
             **options,
         )
-        planner = Planner(VolumeChunks(columns, gpu=gpu_decode), records, chain, index=index, sampler=resolved)
+        planner = Planner(VolumeChunks(columns), records, chain, index=index, sampler=resolved)
         return PlanLoader(
             planner,
             source,

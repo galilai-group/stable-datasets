@@ -347,12 +347,7 @@ def test_video_prep_encodes_a_clip(tmp_path):
     pytest.importorskip("numba")
     if shutil.which("ffmpeg") is None:
         pytest.skip("needs ffmpeg")
-    from stable_datasets.storage._video_build import video_decoder
-
-    try:
-        video_decoder()
-    except ImportError:
-        pytest.skip("needs torchcodec or decord")
+    pytest.importorskip("torchcodec")
     import subprocess
 
     clip = tmp_path / "clip.mp4"

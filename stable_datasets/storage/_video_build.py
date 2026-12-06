@@ -20,9 +20,8 @@ whole videos (--commit-gb); at most a few videos per worker are in flight, so me
 dataset. An interrupted build resumes where it stopped: run the same command again (the build's settings are kept
 in the store and must match).
 
-Decoding: decord where it is installed, resizing inside the decoder (ffmpeg's swscale), which is much faster than
-resizing decoded frames; else torchcodec on the CPU, resizing inside the decoder where its version can, else with
-Pillow (bilinear). Frames are sampled every round(native fps / fps) frames. Workers: --cpu of the CPUs the container
+Decoding: torchcodec on the CPU, resizing inside the decoder (ffmpeg's swscale) where its version can, which is much
+faster than resizing decoded frames, else with Pillow (bilinear). Frames are sampled every round(native fps / fps) frames. Workers: --cpu of the CPUs the container
 may use (resources.job_cpus, two always left free), at lower priority (--nice).
 """
 
@@ -61,21 +60,6 @@ def steps(n, native_fps, fps):
     return list(range(0, n, every))
 
 
-class Decord:
-    def __init__(self, path, short_edge):
-        from decord import VideoReader, cpu
-
-        vr = VideoReader(path, ctx=cpu(0), num_threads=1)
-        h, w = vr[0].shape[:2]
-        self.size = target(h, w, short_edge)
-        if self.size != (h, w):  # resized in the decoder
-            vr = VideoReader(path, ctx=cpu(0), num_threads=1, width=self.size[1], height=self.size[0])
-        self.vr, self.n, self.fps = vr, len(vr), vr.get_avg_fps()
-
-    def frames(self, idx):
-        return self.vr.get_batch(idx).asnumpy()
-
-
 class TorchCodec:
     def __init__(self, path, short_edge):
         from torchcodec.decoders import VideoDecoder
@@ -103,29 +87,13 @@ class TorchCodec:
         return np.stack([np.asarray(Image.fromarray(f).resize((w, h), Image.BILINEAR)) for f in x])
 
 
-DECODERS = {"decord": Decord, "torchcodec": TorchCodec}
-
-
-def video_decoder(name="auto"):
-    """The decoder class for name ("auto": decord if installed, else torchcodec)."""
-    if name != "auto":
-        return DECODERS[name]
-    for name in ("decord", "torchcodec"):
-        try:
-            __import__(name)
-            return DECODERS[name]
-        except ImportError:
-            pass
-    raise ImportError("video store build needs a video decoder: pip install torchcodec (or decord)")
-
-
 def encode_video(task):
-    """(i, path, short_edge, fps, quality, decoder, min_frames, mp4) -> (i, frames or None, error or None); frames:
+    """(i, path, short_edge, fps, quality, min_frames, mp4) -> (i, frames or None, error or None); frames:
     buf, off, seg (uint16 per MCU, all frames), seg_off, h, w; with mp4 = {"crf", "keyint"}: ("mp4", bytes, frames,
     kept fps, h, w, transposed, slice index): h, w the valid region of mp4["canvas"] (_mp4_store.fit), if one."""
-    i, path, short_edge, fps, quality, decoder, min_frames, mp4 = task
+    i, path, short_edge, fps, quality, min_frames, mp4 = task
     try:
-        v = video_decoder(decoder)(path, short_edge)
+        v = TorchCodec(path, short_edge)
         idx = steps(v.n, v.fps, fps)
         if len(idx) < min_frames:
             return i, None, f"{len(idx)} frames, fewer than {min_frames}"
@@ -256,7 +224,6 @@ def build_store(
     canvas="auto",
     columns=None,
     cpu=0.8,
-    decoder="auto",
     min_frames=1,
     commit_gb=1.0,
     nice=10,
@@ -275,7 +242,8 @@ def build_store(
     for k, v in columns.items():
         if len(v) != len(videos):
             raise ValueError(f"column {k!r} has {len(v)} values for {len(videos)} videos")
-    video_decoder(decoder)  # fail now, not in every worker
+    import torchcodec  # noqa: F401  (fail now, not in every worker)
+
     paths = hashlib.sha1("\n".join(videos).encode()).hexdigest()[:16]  # episode_idx is a position in this list
     settings = {"short_edge": short_edge, "fps": fps, "quality": quality, "videos": len(videos), "paths": paths}
     mp4 = None
@@ -318,7 +286,7 @@ def build_store(
         def submit():
             for i in todo:
                 slots.acquire()
-                task = (i, videos[i], short_edge, fps, quality, decoder, min_frames, mp4)
+                task = (i, videos[i], short_edge, fps, quality, min_frames, mp4)
                 pool.apply_async(encode_video, (task,), callback=results.put, error_callback=results.put)
 
         threading.Thread(target=submit, daemon=True).start()
@@ -408,7 +376,6 @@ def parser():
                    'short edge; "none": each its own)')  # fmt: skip
     p.add_argument("--label-from-parent", action="store_true", help="a label column: the parent directory's index")
     p.add_argument("--min-frames", type=int, default=1, help="skip videos with fewer kept frames")
-    p.add_argument("--decoder", default="auto", choices=["auto", *DECODERS])
     p.add_argument("--cpu", default="0.8", help="share (0.8) or count (12) of the usable CPUs (two always left free)")
     p.add_argument("--commit-gb", type=float, default=1.0, help="append to the store every this many GB")
     p.add_argument("--nice", type=int, default=10)
@@ -439,7 +406,6 @@ def main(argv=None):
         else tuple(map(int, a.canvas.split("x"))),
         columns=columns,
         cpu=cpu,
-        decoder=a.decoder,
         min_frames=a.min_frames,
         commit_gb=a.commit_gb,
         nice=a.nice,

@@ -5,14 +5,13 @@ through the same protocol as :class:`TableBackend`, so :class:`StableDataset` co
 operations (``rename_column``, ``add_column``, ``map``, derived subsets) always produce a fresh :class:`TableBackend`.
 
 * **Shards are fragments.** ``num_shards`` is the fragment count and ``iter_batches(shard_indices=...)`` iterates only
-  those fragments, which is how ``StableIterableDataset`` shards work across workers.
+  those fragments.
 * **Plain reads.** Rows are read with ``take`` / ``to_batches``, which work whether or not a column is blob-encoded.
 * **Pickling is URI-based.** Only the dataset URI, storage options, Lance version and cached row/shard counts are
   pickled; unpickling reopens by URI (a local path or e.g. ``s3://bucket/prefix``; ``storage_options`` go to
   ``lance.dataset``).
 * **Versions are pinned.** The backend reads one Lance version: the ``version`` argument, else the version it opens
-  first, so pickled copies in DataLoader workers read the same version as the parent. :meth:`LanceBackend.refresh`
-  moves to the latest.
+  first, so pickled copies in DataLoader workers read the same version as the parent.
 """
 
 from __future__ import annotations
@@ -29,11 +28,6 @@ from ._arrow import ArrowReads
 
 
 class LanceBackend(ArrowReads):
-    #: Hint to :class:`StableDataset.__getitems__` that this backend's
-    #: batched ``take(indices)`` path should be used for random index
-    #: reads. Batching amortizes Lance's Python/Rust call boundary.
-    prefer_batched_take: bool = True
-
     def __init__(
         self,
         *,
@@ -95,18 +89,6 @@ class LanceBackend(ArrowReads):
     def version(self) -> int:
         """Lance version that this backend reads."""
         return self._dataset.version
-
-    def refresh(self) -> None:
-        """Check out the latest Lance version and reset the cached counts.
-
-        A ``StableDataset`` keeps its row count. Make a new dataset from
-        this backend to get the new count.
-        """
-        self._ds = None
-        self._version = None
-        self._shard_row_counts = None
-        self._cached_num_rows = None
-        self._cached_num_shards = None
 
     # -- Shape ----------------------------------------------------------------
 
@@ -188,9 +170,7 @@ class LanceBackend(ArrowReads):
     ) -> Iterator[pa.RecordBatch]:
         """Yield record batches from Lance fragments.
 
-        ``shard`` maps to Lance ``Fragment``. Worker partitioning in
-        :class:`StableIterableDataset` gives each worker a disjoint
-        set of fragment indices and iterates only those.
+        ``shard`` maps to Lance ``Fragment``: ``shard_indices`` iterates only those fragments.
 
         With ``shuffle=True``, shuffle the fragment order. A ``seed`` of
         ``None`` gives a different order on each call.

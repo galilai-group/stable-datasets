@@ -140,18 +140,7 @@ class ImagePrep(Prep):
         from . import jpeg_restart
 
         buf = np.frombuffer(data, np.uint8)
-        try:
-            out, off, status = jpeg_restart.to_restart(buf, np.array([0, len(buf)], np.int64), self.restart_interval)
-        except OSError:  # nothing here can re-code this frame losslessly: the caller encodes it with Pillow
-            from ..core.fallbacks import warn_once
-
-            warn_once(
-                "imageprep:lossy-recode",
-                "ImagePrep re-encoded a JPEG that needs libjpeg to re-code losslessly (progressive or non-standard "
-                "tables) with Pillow, which is lossy",
-                fix=jpeg_restart.install_hint(jpegtran=True),
-            )
-            return None
+        out, off, status = jpeg_restart.to_restart(buf, np.array([0, len(buf)], np.int64), self.restart_interval)
         return out[: off[1]].tobytes() if status[0] >= 0 else None
 
     def _encode(self, img) -> bytes:

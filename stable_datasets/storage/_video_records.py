@@ -120,7 +120,7 @@ def _pack_jpeg(store: str, blob: Path, index: Path) -> None:
     from ..codecs import jpeg_restart as jr
     from ._frame_store import FrameStore
 
-    fs = FrameStore(store, index=True)
+    fs = FrameStore(store)
     tmp = blob.with_name(blob.name + ".tmp")
     cols: dict[str, list] = {k: [] for k in ("h", "w", "mcu_h", "mcu_w", "sos_end", "size", "seg", "nseg")}
     try:

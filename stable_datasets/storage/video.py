@@ -24,10 +24,10 @@ class VideoStorage(Storage):
         ds = Kinetics400(split="train", storage=VideoStorage(fps=7.5, short_edge=384))
         loader = ds.loader(64, frames=16, stride=1, transforms=Compose(RandomResizedCrop(224), Flip()), workers=8)
 
-    ``codec="h264"`` (alias ``"mp4"``, the default) keeps one H.264 MP4 per video, re-encoded so that every
+    ``codec="h264"`` (the default) keeps one H.264 MP4 per video, re-encoded so that every
     ``keyint``-th frame is a keyframe a clip can start on with no earlier frame decoded, every video coded at one
     size (``canvas``; portrait videos transposed, readers return each video as it was) and decodable on the GPU
-    (``codecs.gpu_h264``) as well as by ffmpeg or NVDEC. ``codec="jpeg"`` (alias ``"restart-jpeg"``) keeps every frame
+    (``codecs.gpu_h264``) as well as by ffmpeg or NVDEC. ``codec="jpeg"`` keeps every frame
     as a JPEG with a restart marker after each MCU, so any part of a frame decodes alone: a sparse spatial and
     temporal region (a tubelet ``PatchMask``) decodes only the frames and blocks it touches.
 
@@ -53,7 +53,6 @@ class VideoStorage(Storage):
         "mp4": {"codec": "h264"},
         "h264": {"codec": "h264"},
         "jpeg": {"codec": "jpeg"},
-        "restart-jpeg": {"codec": "jpeg"},
     }
 
     codec: str = "h264"
@@ -65,9 +64,9 @@ class VideoStorage(Storage):
     quality: int = 90
 
     def __post_init__(self):
-        from ..codecs.video import normalize_codec
+        from ..codecs.video import check_codec
 
-        object.__setattr__(self, "codec", normalize_codec(self.codec))
+        check_codec(self.codec)
         if self.keyint < 1 or self.crf < 0:
             raise ValueError("VideoStorage needs keyint >= 1 and crf >= 0.")
         if isinstance(self.canvas, list):

@@ -6,27 +6,18 @@ processed-cache helpers in this module.
 """
 
 import hashlib
-import multiprocessing
 import os
 import time
-from collections.abc import Iterable, Mapping
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlparse
 
 import numpy as np
 import requests
-import rich.progress
 from filelock import FileLock
 from loguru import logger as logging
-from rich.progress import (
-    BarColumn,
-    MofNCompleteColumn,
-    TextColumn,
-    TimeElapsedColumn,
-    TimeRemainingColumn,
-)
 from tqdm import tqdm
 
 from ..storage.base import Storage, storage_of
@@ -78,7 +69,7 @@ class BaseDatasetBuilder:
     # - define a class attribute SOURCE (static), or
     # - override _source(self) to compute it at runtime (e.g. from self.config)
     VERSION: Version
-    SOURCE: DatasetSource | Mapping
+    SOURCE: DatasetSource
 
     # Optional: multi-variant datasets define BUILDER_CONFIGS and optionally DEFAULT_CONFIG_NAME.
     BUILDER_CONFIGS: list = []
@@ -88,44 +79,11 @@ class BaseDatasetBuilder:
     # e.g. "mp4"); None keeps the storage the features declare. The storage= load argument overrides it.
     STORAGE = None
 
-    @staticmethod
-    def _freeze(obj):
-        """
-        Recursively freeze basic Python containers to make SOURCE effectively immutable.
-
-        - dict / Mapping -> MappingProxyType(dict(...)) (shallowly immutable mapping)
-        - list / tuple -> tuple(...)
-        - set -> frozenset(...)
-        """
-        if isinstance(obj, MappingProxyType):
-            return obj
-        if isinstance(obj, DatasetSource):
-            return obj
-        if isinstance(obj, DownloadInfo):
-            return DownloadInfo(
-                url=obj.url,
-                fallbacks=list(obj.fallbacks),
-                checksum=obj.checksum,
-                filename=obj.filename,
-            )
-        if isinstance(obj, Mapping):
-            # Create a fresh dict so callers can't retain a handle to the mutable original.
-            return MappingProxyType({k: BaseDatasetBuilder._freeze(v) for k, v in dict(obj).items()})
-        if isinstance(obj, list | tuple):
-            return tuple(BaseDatasetBuilder._freeze(v) for v in obj)
-        if isinstance(obj, set):
-            return frozenset(BaseDatasetBuilder._freeze(v) for v in obj)
-        return obj
-
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
 
         # Don't validate the base class itself
         if cls is BaseDatasetBuilder:
-            return
-
-        # Allow tests / internal helpers to opt out if needed
-        if getattr(cls, "_SKIP_SOURCE_VALIDATION", False):
             return
 
         # VERSION must exist and be a schema.Version
@@ -142,20 +100,8 @@ class BaseDatasetBuilder:
                 f"{cls.__name__} must define SOURCE = {{...}} or override _source(self) to compute it at runtime."
             )
 
-        # Freeze static SOURCE at class creation time.
-        if has_static_source:
-            cls.SOURCE = cls._normalize_dataset_source(getattr(cls, "SOURCE"))
-
-        # If subclass overrides _source(), wrap it so the returned mapping is frozen/immutable.
-        if has_dynamic_source and not getattr(cls._source, "_stable_datasets_freezes_source", False):
-            original = cls._source
-
-            def _wrapped_source(self):
-                source = original(self)
-                return BaseDatasetBuilder._normalize_dataset_source(source)
-
-            _wrapped_source._stable_datasets_freezes_source = True  # type: ignore[attr-defined]
-            cls._source = _wrapped_source  # type: ignore[method-assign]
+        if has_static_source and not isinstance(cls.SOURCE, DatasetSource):
+            raise TypeError(f"{cls.__name__}.SOURCE must be a DatasetSource, got {type(cls.SOURCE).__name__}.")
 
     def __init__(self, config_name: str | None = None, **kwargs):
         """Initialize builder, selecting a BuilderConfig if applicable."""
@@ -182,37 +128,18 @@ class BaseDatasetBuilder:
         """
         Return dataset provenance / download configuration.
 
-        Default: uses a class attribute SOURCE (frozen into an immutable Mapping).
+        Default: the class attribute SOURCE.
         Override in subclasses when the source depends on runtime config (e.g. self.config.variant).
         """
         if not hasattr(self.__class__, "SOURCE"):
             raise TypeError(f"{self.__class__.__name__} does not define SOURCE and did not override _source().")
-        return self._normalize_dataset_source(getattr(self.__class__, "SOURCE"))
+        return self.__class__.SOURCE
 
     @staticmethod
-    def _normalize_dataset_source(source) -> DatasetSource:
-        """Normalize a builder source object to DatasetSource."""
-        if isinstance(source, DatasetSource):
-            return source
-        if isinstance(source, Mapping):
-            homepage = source.get("homepage")
-            citation = source.get("citation")
-            license = source.get("license", "")
-            assets = source.get("assets")
-            checksums = source.get("checksums")
-            return DatasetSource(
-                homepage=homepage,
-                assets=assets,
-                citation=citation,
-                license=license,
-                checksums=checksums,
-            )
-        raise TypeError(f"SOURCE must be a DatasetSource or mapping, got {type(source).__name__}.")
-
-    @staticmethod
-    def _validate_source(source: DatasetSource | Mapping) -> None:
-        source = BaseDatasetBuilder._normalize_dataset_source(source)
-        for asset_name, spec in source["assets"].items():
+    def _validate_source(source: DatasetSource) -> None:
+        if not isinstance(source, DatasetSource):
+            raise TypeError(f"SOURCE must be a DatasetSource, got {type(source).__name__}.")
+        for asset_name, spec in source.assets.items():
             BaseDatasetBuilder._normalize_download_info(spec, asset_name=asset_name)
 
     @staticmethod
@@ -235,59 +162,20 @@ class BaseDatasetBuilder:
         Most stable-datasets follow the pattern "one downloadable file per split", expressed
         via `SOURCE["assets"]`. Datasets with different layouts can override this method.
         """
-        source = self._source()
-        self._validate_source(source)
-
-        assets = source["assets"]
+        assets = self._source().assets
         if len(assets) == 0:
             raise ValueError(f"{self.__class__.__name__}.SOURCE['assets'] is empty; cannot infer splits.")
 
-        split_names = list(assets.keys())
-        download_infos = {
-            split_name: self._normalize_download_info(assets[split_name], asset_name=split_name)
-            for split_name in split_names
-        }
+        split_names = list(assets)
+        infos = [self._normalize_download_info(assets[name], asset_name=name) for name in split_names]
+        download_dir = getattr(self, "_raw_download_dir", None) or _default_dest_folder()
 
-        # Build primary URL -> checksum mapping from SOURCE["checksums"] if present
-        checksums_by_split = source.get("checksums") or {}
-        download_specs = []
-        for split_name in split_names:
-            cs = checksums_by_split.get(split_name) if checksums_by_split else None
-            info = download_infos[split_name]
-            if cs and info.checksum is None:
-                info = DownloadInfo(
-                    url=info.url,
-                    fallbacks=list(info.fallbacks),
-                    checksum=cs,
-                    filename=info.filename,
-                )
-            download_specs.append(info)
+        def key(info):
+            return info.url, tuple(info.fallbacks), info.checksum, info.filename
 
-        # Deduplicate assets by their full candidate URL set so shared mirrors only download once.
-        unique_specs = list(
-            dict.fromkeys((info.url, tuple(info.fallbacks), info.checksum, info.filename) for info in download_specs)
-        )
-        download_dir = getattr(self, "_raw_download_dir", None)
-        if download_dir is None:
-            download_dir = _default_dest_folder()
-        unique_paths = bulk_download(
-            [
-                DownloadInfo(
-                    url=primary,
-                    fallbacks=list(fallbacks),
-                    checksum=checksum,
-                    filename=filename,
-                )
-                for primary, fallbacks, checksum, filename in unique_specs
-            ],
-            dest_folder=download_dir,
-        )
-        spec_to_path = dict(zip(unique_specs, unique_paths))
-        local_paths = [
-            spec_to_path[(info.url, tuple(info.fallbacks), info.checksum, info.filename)] for info in download_specs
-        ]
-
-        split_to_path = dict(zip(split_names, local_paths))
+        unique = {key(info): info for info in infos}  # shared mirrors download once
+        paths = dict(zip(unique, bulk_download(list(unique.values()), dest_folder=download_dir)))
+        split_to_path = {name: paths[key(info)] for name, info in zip(split_names, infos)}
 
         return [
             SplitGenerator(
@@ -369,8 +257,6 @@ class BaseDatasetBuilder:
             Union[StableDataset, StableDatasetDict]: The loaded dataset (single split)
                 or a StableDatasetDict (all splits).
         """
-        if "storage_format" in kwargs:
-            raise TypeError("storage_format was removed: every cache is a Lance dataset")
         backend_kwargs = dict(backend_kwargs or {})
 
         instance = object.__new__(cls)
@@ -490,117 +376,33 @@ def _is_network_error(error: Exception) -> bool:
     if isinstance(error, requests.HTTPError):
         status = error.response.status_code if error.response is not None else None
         return status is not None and (status >= 500 or status == 429)
-    return isinstance(error, (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError))
+    return isinstance(error, requests.ConnectionError | requests.Timeout | requests.exceptions.ChunkedEncodingError)
 
 
-def bulk_download(
-    urls: Iterable[str | DownloadInfo],
-    dest_folder: str | Path,
-    checksums: dict[str, str] | None = None,
-) -> list[Path]:
-    """
-    Download multiple files concurrently and return their local paths.
-
-    Args:
-        urls: Iterable of URL strings or DownloadInfo specs to download.
-        dest_folder: Destination folder for downloads.
-        checksums: Optional dict mapping primary URL -> checksum string.
-
-    Returns:
-        list[Path]: Local file paths in the same order as the input URLs.
-    """
-    checksums = checksums or {}
-    download_infos = []
-    for asset_spec in urls:
-        info = BaseDatasetBuilder._normalize_download_info(asset_spec)
-        if info.checksum is None and checksums.get(info.url):
-            info = DownloadInfo(
-                url=info.url,
-                fallbacks=list(info.fallbacks),
-                checksum=checksums[info.url],
-                filename=info.filename,
-            )
-        download_infos.append(info)
-    num_workers = min(len(download_infos), os.cpu_count() or 4, 8)
-    if num_workers == 0:
+def bulk_download(urls: Iterable[str | DownloadInfo], dest_folder: str | Path) -> list[Path]:
+    """Download several files concurrently, with one progress bar, and return their local paths in the order of ``urls``."""
+    infos = [BaseDatasetBuilder._normalize_download_info(spec) for spec in urls]
+    if not infos:
         return []
-
     dest_folder = Path(dest_folder)
     dest_folder.mkdir(parents=True, exist_ok=True)
-
-    filenames = [
-        info.filename or os.path.basename(urlparse(info.url).path) or f"download_{idx}"
-        for idx, info in enumerate(download_infos)
-    ]
-    results: list[Path] = [None] * len(download_infos)
-
-    with rich.progress.Progress(
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        MofNCompleteColumn(),
-        TextColumn("•"),
-        TimeElapsedColumn(),
-        TextColumn("•"),
-        TimeRemainingColumn(),
-        refresh_per_second=5,
-    ) as progress:
-        futures = []
-        with multiprocessing.Manager() as manager:
-            _progress = manager.dict()  # shared between worker processes
-
-            with ProcessPoolExecutor(max_workers=num_workers) as executor:
-                # submit one download task per URL
-                for i in range(len(download_infos)):
-                    task_id = f"{i}:{filenames[i]}"
-                    info = download_infos[i]
-                    future = executor.submit(
-                        download,
-                        info.url,
-                        dest_folder,
-                        False,  # disable per-file tqdm; Rich handles progress
-                        _progress,
-                        task_id,
-                        info.checksum,
-                        info.fallbacks,
-                        info.filename,
-                        info.url,
-                    )
-                    futures.append((i, future))
-
-                rich_tasks = {}
-
-                # update Rich progress while downloads are running
-                while not all(future.done() for _, future in futures):
-                    for task_id, prog in list(_progress.items()):
-                        if task_id not in rich_tasks:
-                            rich_tasks[task_id] = progress.add_task(
-                                f"[green]{task_id}",
-                                total=prog["total"],
-                                visible=True,
-                            )
-                        progress.update(
-                            rich_tasks[task_id],
-                            completed=prog["progress"],
-                        )
-                    time.sleep(0.01)
-
-            # collect results in the same order as urls
-            for i, future in futures:
-                results[i] = future.result()
-
-    return results
+    with (
+        tqdm(total=0, desc="Downloading", unit="B", unit_scale=True, unit_divisor=1024) as bar,
+        ThreadPoolExecutor(max_workers=min(len(infos), os.cpu_count() or 4, 8)) as pool,
+    ):
+        futures = [pool.submit(download, info, dest_folder, bar=bar) for info in infos]
+        return [future.result() for future in futures]
 
 
 def download(
     url: str | DownloadInfo,
     dest_folder: str | Path | None = None,
     progress_bar: bool = True,
-    _progress_dict=None,
-    _task_id=None,
     checksum: str | None = None,
     fallbacks: list[str] | None = None,
     filename: str | None = None,
-    cache_key_url: str | None = None,
+    *,
+    bar: tqdm | None = None,
 ) -> Path:
     """Download a file to *dest_folder*, returning the local path.
 
@@ -618,6 +420,9 @@ def download(
     *checksum*, when provided, is an ``"algorithm:hex"`` string (e.g.
     ``"sha256:a3f8..."``).  The downloaded file is verified after
     completion and deleted on mismatch.
+
+    ``bar`` is a byte-count tqdm bar to report to (``bulk_download`` shares one among its threads); without one,
+    ``progress_bar`` makes a bar for this file.
     """
     info = BaseDatasetBuilder._normalize_download_info(url)
     if checksum is None:
@@ -626,8 +431,6 @@ def download(
         fallbacks = list(info.fallbacks)
     if filename is None:
         filename = info.filename
-    if cache_key_url is None:
-        cache_key_url = info.url
     url = info.url
 
     if dest_folder is None:
@@ -635,11 +438,9 @@ def download(
     dest_folder = Path(dest_folder)
     dest_folder.mkdir(parents=True, exist_ok=True)
 
-    source_url = cache_key_url or url
-    candidate_urls = [url, *(fallbacks or [])]
-    resolved_filename = filename or os.path.basename(urlparse(source_url).path)
-    p = Path(resolved_filename)
-    h = hashlib.sha256(source_url.encode("utf-8")).hexdigest()[:10]
+    candidate_urls = [url, *fallbacks]
+    p = Path(filename or os.path.basename(urlparse(url).path))
+    h = hashlib.sha256(url.encode("utf-8")).hexdigest()[:10]
     # Keep original extension at the end: e.g. cars196_test.0275d128da.zip
     dest = dest_folder / f"{p.stem}.{h}{p.suffix}"
     lock = dest.with_suffix(dest.suffix + ".lock")
@@ -650,18 +451,16 @@ def download(
         if dest.exists():
             return dest
 
+        if bar is None and progress_bar:
+            bar = tqdm(desc=dest.name, total=0, unit="B", unit_scale=True, unit_divisor=1024)
+            own_bar = bar
+        else:
+            own_bar = None
         try:
             errors = []
             for candidate_url in candidate_urls:
                 try:
-                    _fetch_with_retries(
-                        candidate_url,
-                        tmp,
-                        desc=dest.name,
-                        progress_bar=progress_bar,
-                        progress_dict=_progress_dict,
-                        task_id=_task_id,
-                    )
+                    _fetch_with_retries(candidate_url, tmp, bar=bar)
                     break
                 except Exception as candidate_error:
                     errors.append((candidate_url, candidate_error))
@@ -702,6 +501,9 @@ def download(
                     pass
             logging.error(f"Error downloading {url}: {e}")
             raise
+        finally:
+            if own_bar is not None:
+                own_bar.close()
 
 
 _DOWNLOAD_ATTEMPTS = 3
@@ -714,16 +516,7 @@ class _IncompleteDownloadError(RuntimeError):
 
 def _is_transient(error: Exception) -> bool:
     """Return True if a new attempt can succeed after ``error``."""
-    if isinstance(error, requests.HTTPError):
-        status = error.response.status_code if error.response is not None else None
-        return status is not None and (status >= 500 or status == 429)
-    return isinstance(
-        error,
-        requests.ConnectionError
-        | requests.Timeout
-        | requests.exceptions.ChunkedEncodingError
-        | _IncompleteDownloadError,
-    )
+    return _is_network_error(error) or isinstance(error, _IncompleteDownloadError)
 
 
 def _content_range_total(headers) -> int | None:
@@ -732,11 +525,11 @@ def _content_range_total(headers) -> int | None:
     return int(total) if total.isdigit() else None
 
 
-def _fetch_with_retries(url: str, tmp: Path, **kwargs) -> None:
+def _fetch_with_retries(url: str, tmp: Path, *, bar: tqdm | None) -> None:
     """Call ``_fetch`` until it succeeds, with exponential backoff for transient errors."""
     for attempt in range(_DOWNLOAD_ATTEMPTS):
         try:
-            _fetch(url, tmp, **kwargs)
+            _fetch(url, tmp, bar=bar)
             return
         except Exception as error:
             if attempt + 1 == _DOWNLOAD_ATTEMPTS or not _is_transient(error):
@@ -746,7 +539,7 @@ def _fetch_with_retries(url: str, tmp: Path, **kwargs) -> None:
             time.sleep(delay)
 
 
-def _fetch(url: str, tmp: Path, *, desc: str, progress_bar: bool, progress_dict, task_id) -> None:
+def _fetch(url: str, tmp: Path, *, bar: tqdm | None) -> None:
     """Fetch ``url`` into ``tmp``. Resume after the bytes that ``tmp`` already holds."""
     existing_size = tmp.stat().st_size if tmp.exists() else 0
     req_headers = {}
@@ -788,34 +581,18 @@ def _fetch(url: str, tmp: Path, *, desc: str, progress_bar: bool, progress_dict,
                 total_size = int(response.headers.get("content-length", 0) or 0)
 
             logging.info(f"Total size: {total_size} bytes")
+            if bar is not None:
+                bar.total = (bar.total or 0) + total_size
+                bar.update(existing_size)
 
-            downloaded = existing_size
-            with (
-                open(tmp, mode) as f,
-                tqdm(
-                    desc=desc,
-                    total=total_size or None,
-                    initial=existing_size,
-                    unit="B",
-                    unit_scale=True,
-                    unit_divisor=1024,
-                    disable=not progress_bar,
-                ) as bar,
-            ):
+            with open(tmp, mode) as f:
                 # Save the bytes as sent: some hosts label a .tgz "Content-Encoding: gzip",
                 # and decoding it would store a .tar that fails the size check.
                 for chunk in response.raw.stream(8192, decode_content=False):
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    bar.update(len(chunk))
-
-                    if progress_dict is not None and task_id is not None:
-                        progress_dict[task_id] = {
-                            "progress": downloaded,
-                            "total": total_size,
-                        }
+                    if chunk:
+                        f.write(chunk)
+                        if bar is not None:
+                            bar.update(len(chunk))
 
     if total_size and tmp.stat().st_size != total_size:
         raise _IncompleteDownloadError(
@@ -823,524 +600,44 @@ def _fetch(url: str, tmp: Path, *, desc: str, progress_bar: bool, progress_dict,
         )
 
 
-def load_from_tsfile_to_dataframe(
-    full_file_path_and_name,
-    return_separate_X_and_y=True,
-    replace_missing_vals_with="NaN",
-):
-    """Load data from a .ts file into a Pandas DataFrame.
+def load_from_tsfile_to_dataframe(path):
+    """Read an equal- or variable-length UEA ``.ts`` file (``@timestamps false``, with class labels).
 
-    Credit to https://github.com/sktime/sktime/blob/7d572796ec519c35d30f482f2020c3e0256dd451/sktime/datasets/_data_io.py#L379
-
-    Parameters
-    ----------
-    full_file_path_and_name : str
-        The full pathname of the .ts file to read.
-    return_separate_X_and_y : bool
-        True to return the time series (a DataFrame, X) and the class values
-        (a numpy array, y) separately, False to return them in one DataFrame.
-        Only relevant when the file has class labels.
-    replace_missing_vals_with : str
-        The value that missing values in the text file should be replaced
-        with prior to parsing.
-
-    Returns
-    -------
-    tuple of (DataFrame, ndarray), or DataFrame
-        If the file has class labels and *return_separate_X_and_y* is True, a
-        DataFrame of the time series and a numpy array of the class values.
-        Otherwise a single DataFrame of all time series, with a "class_vals"
-        column holding the class values if the file has them.
+    Returns ``(X, y)``: a DataFrame with a ``dim_<i>`` column per channel and one ``pandas.Series`` per case in each
+    cell (empty channels give empty series), and the class labels as a numpy array. The file is lower-cased, labels
+    included, and ``?`` is read as NaN.
     """
     import pandas as pd
 
-    # Initialize flags and variables used when parsing the file
-    metadata_started = False
-    data_started = False
-
-    has_problem_name_tag = False
-    has_timestamps_tag = False
-    has_univariate_tag = False
-    has_class_labels_tag = False
-    has_data_tag = False
-
-    previous_timestamp_was_int = None
-    prev_timestamp_was_timestamp = None
-    num_dimensions = None
-    is_first_case = True
-    instance_list = []
-    class_val_list = []
-    line_num = 0
-    # Parse the file
-    with open(full_file_path_and_name, encoding="utf-8") as file:
-        for line in file:
-            # Strip white space from start/end of line and change to
-            # lowercase for use below
-            line = line.strip().lower()
-            # Empty lines are valid at any point in a file
-            if line:
-                # Check if this line contains metadata
-                # Please note that even though metadata is stored in this
-                # function it is not currently published externally
-                if line.startswith("@problemname"):
-                    # Check that the data has not started
-                    if data_started:
-                        raise OSError("metadata must come before data")
-                    # Check that the associated value is valid
-                    tokens = line.split(" ")
-                    token_len = len(tokens)
-                    if token_len == 1:
-                        raise OSError("problemname tag requires an associated value")
-                    has_problem_name_tag = True
-                    metadata_started = True
-                elif line.startswith("@timestamps"):
-                    # Check that the data has not started
-                    if data_started:
-                        raise OSError("metadata must come before data")
-                    # Check that the associated value is valid
-                    tokens = line.split(" ")
-                    token_len = len(tokens)
-                    if token_len != 2:
-                        raise OSError("timestamps tag requires an associated Boolean value")
-                    elif tokens[1] == "true":
-                        timestamps = True
-                    elif tokens[1] == "false":
-                        timestamps = False
-                    else:
-                        raise OSError("invalid timestamps value")
-                    has_timestamps_tag = True
-                    metadata_started = True
-                elif line.startswith("@univariate"):
-                    # Check that the data has not started
-                    if data_started:
-                        raise OSError("metadata must come before data")
-                    # Check that the associated value is valid
-                    tokens = line.split(" ")
-                    token_len = len(tokens)
-                    if token_len != 2:
-                        raise OSError("univariate tag requires an associated Boolean  value")
-                    elif tokens[1] == "true":
-                        pass
-                    elif tokens[1] == "false":
-                        pass
-                    else:
-                        raise OSError("invalid univariate value")
-                    has_univariate_tag = True
-                    metadata_started = True
-                elif line.startswith("@classlabel"):
-                    # Check that the data has not started
-                    if data_started:
-                        raise OSError("metadata must come before data")
-                    # Check that the associated value is valid
-                    tokens = line.split(" ")
-                    token_len = len(tokens)
-                    if token_len == 1:
-                        raise OSError("classlabel tag requires an associated Boolean  value")
-                    if tokens[1] == "true":
-                        class_labels = True
-                    elif tokens[1] == "false":
-                        class_labels = False
-                    else:
-                        raise OSError("invalid classLabel value")
-                    # Check if we have any associated class values
-                    if token_len == 2 and class_labels:
-                        raise OSError("if the classlabel tag is true then class values must be supplied")
-                    has_class_labels_tag = True
-                    class_label_list = [token.strip() for token in tokens[2:]]
-                    metadata_started = True
-                elif line.startswith("@targetlabel"):
-                    if data_started:
-                        raise OSError("metadata must come before data")
-                    tokens = line.split(" ")
-                    token_len = len(tokens)
-                    if token_len == 1:
-                        raise OSError("targetlabel tag requires an associated Boolean value")
-                    if tokens[1] == "true":
-                        class_labels = True
-                    elif tokens[1] == "false":
-                        class_labels = False
-                    else:
-                        raise OSError("invalid targetlabel value")
-                    if token_len > 2:
-                        raise OSError(
-                            "targetlabel tag should not be accompanied with info "
-                            "apart from true/false, but found "
-                            f"{tokens}"
-                        )
-                    has_class_labels_tag = True
-                    metadata_started = True
-                # Check if this line contains the start of data
-                elif line.startswith("@data"):
-                    if line != "@data":
-                        raise OSError("data tag should not have an associated value")
-                    if data_started and not metadata_started:
-                        raise OSError("metadata must come before data")
-                    else:
-                        has_data_tag = True
-                        data_started = True
-                # If the 'data tag has been found then metadata has been
-                # parsed and data can be loaded
-                elif data_started:
-                    # Check that a full set of metadata has been provided
-                    if (
-                        not has_problem_name_tag
-                        or not has_timestamps_tag
-                        or not has_univariate_tag
-                        or not has_class_labels_tag
-                        or not has_data_tag
-                    ):
-                        raise OSError("a full set of metadata has not been provided before the data")
-                    # Replace any missing values with the value specified
-                    line = line.replace("?", replace_missing_vals_with)
-                    # Check if we are dealing with data that has timestamps
-                    if timestamps:
-                        # We're dealing with timestamps so cannot just split
-                        # line on ':' as timestamps may contain one
-                        has_another_value = False
-                        has_another_dimension = False
-                        timestamp_for_dim = []
-                        values_for_dimension = []
-                        this_line_num_dim = 0
-                        line_len = len(line)
-                        char_num = 0
-                        while char_num < line_len:
-                            # Move through any spaces
-                            while char_num < line_len and str.isspace(line[char_num]):
-                                char_num += 1
-                            # See if there is any more data to read in or if
-                            # we should validate that read thus far
-                            if char_num < line_len:
-                                # See if we have an empty dimension (i.e. no
-                                # values)
-                                if line[char_num] == ":":
-                                    if len(instance_list) < (this_line_num_dim + 1):
-                                        instance_list.append([])
-                                    instance_list[this_line_num_dim].append(pd.Series(dtype="object"))
-                                    this_line_num_dim += 1
-                                    has_another_value = False
-                                    has_another_dimension = True
-                                    timestamp_for_dim = []
-                                    values_for_dimension = []
-                                    char_num += 1
-                                else:
-                                    # Check if we have reached a class label
-                                    if line[char_num] != "(" and class_labels:
-                                        class_val = line[char_num:].strip()
-                                        if class_val not in class_label_list:
-                                            raise OSError(
-                                                "the class value '"
-                                                + class_val
-                                                + "' on line "
-                                                + str(line_num + 1)
-                                                + " is not "
-                                                "valid"
-                                            )
-                                        class_val_list.append(class_val)
-                                        char_num = line_len
-                                        has_another_value = False
-                                        has_another_dimension = False
-                                        timestamp_for_dim = []
-                                        values_for_dimension = []
-                                    else:
-                                        # Read in the data contained within
-                                        # the next tuple
-                                        if line[char_num] != "(" and not class_labels:
-                                            raise OSError(
-                                                "dimension "
-                                                + str(this_line_num_dim + 1)
-                                                + " on line "
-                                                + str(line_num + 1)
-                                                + " does "
-                                                "not "
-                                                "start "
-                                                "with a "
-                                                "'('"
-                                            )
-                                        char_num += 1
-                                        tuple_data = ""
-                                        while char_num < line_len and line[char_num] != ")":
-                                            tuple_data += line[char_num]
-                                            char_num += 1
-                                        if char_num >= line_len or line[char_num] != ")":
-                                            raise OSError(
-                                                "dimension "
-                                                + str(this_line_num_dim + 1)
-                                                + " on line "
-                                                + str(line_num + 1)
-                                                + " does "
-                                                "not end"
-                                                " with a "
-                                                "')'"
-                                            )
-                                        # Read in any spaces immediately
-                                        # after the current tuple
-                                        char_num += 1
-                                        while char_num < line_len and str.isspace(line[char_num]):
-                                            char_num += 1
-
-                                        # Check if there is another value or
-                                        # dimension to process after this tuple
-                                        if char_num >= line_len:
-                                            has_another_value = False
-                                            has_another_dimension = False
-                                        elif line[char_num] == ",":
-                                            has_another_value = True
-                                            has_another_dimension = False
-                                        elif line[char_num] == ":":
-                                            has_another_value = False
-                                            has_another_dimension = True
-                                        char_num += 1
-                                        # Get the numeric value for the
-                                        # tuple by reading from the end of
-                                        # the tuple data backwards to the
-                                        # last comma
-                                        last_comma_index = tuple_data.rfind(",")
-                                        if last_comma_index == -1:
-                                            raise OSError(
-                                                "dimension "
-                                                + str(this_line_num_dim + 1)
-                                                + " on line "
-                                                + str(line_num + 1)
-                                                + " contains a tuple that has "
-                                                "no comma inside of it"
-                                            )
-                                        try:
-                                            value = tuple_data[last_comma_index + 1 :]
-                                            value = float(value)
-                                        except ValueError:
-                                            raise OSError(
-                                                "dimension "
-                                                + str(this_line_num_dim + 1)
-                                                + " on line "
-                                                + str(line_num + 1)
-                                                + " contains a tuple that does "
-                                                "not have a valid numeric "
-                                                "value"
-                                            )
-                                        # Check the type of timestamp that
-                                        # we have
-                                        timestamp = tuple_data[0:last_comma_index]
-                                        try:
-                                            timestamp = int(timestamp)
-                                            timestamp_is_int = True
-                                            timestamp_is_timestamp = False
-                                        except ValueError:
-                                            timestamp_is_int = False
-                                        if not timestamp_is_int:
-                                            try:
-                                                timestamp = timestamp.strip()
-                                                timestamp_is_timestamp = True
-                                            except ValueError:
-                                                timestamp_is_timestamp = False
-                                        # Make sure that the timestamps in
-                                        # the file (not just this dimension
-                                        # or case) are consistent
-                                        if not timestamp_is_timestamp and not timestamp_is_int:
-                                            raise OSError(
-                                                "dimension "
-                                                + str(this_line_num_dim + 1)
-                                                + " on line "
-                                                + str(line_num + 1)
-                                                + " contains a tuple that "
-                                                "has an invalid timestamp '" + timestamp + "'"
-                                            )
-                                        if (
-                                            previous_timestamp_was_int is not None
-                                            and previous_timestamp_was_int
-                                            and not timestamp_is_int
-                                        ):
-                                            raise OSError(
-                                                "dimension "
-                                                + str(this_line_num_dim + 1)
-                                                + " on line "
-                                                + str(line_num + 1)
-                                                + " contains tuples where the "
-                                                "timestamp format is "
-                                                "inconsistent"
-                                            )
-                                        if (
-                                            prev_timestamp_was_timestamp is not None
-                                            and prev_timestamp_was_timestamp
-                                            and not timestamp_is_timestamp
-                                        ):
-                                            raise OSError(
-                                                "dimension "
-                                                + str(this_line_num_dim + 1)
-                                                + " on line "
-                                                + str(line_num + 1)
-                                                + " contains tuples where the "
-                                                "timestamp format is "
-                                                "inconsistent"
-                                            )
-                                        # Store the values
-                                        timestamp_for_dim += [timestamp]
-                                        values_for_dimension += [value]
-                                        #  If this was our first tuple then
-                                        #  we store the type of timestamp we
-                                        #  had
-                                        if prev_timestamp_was_timestamp is None and timestamp_is_timestamp:
-                                            prev_timestamp_was_timestamp = True
-                                            previous_timestamp_was_int = False
-
-                                        if previous_timestamp_was_int is None and timestamp_is_int:
-                                            prev_timestamp_was_timestamp = False
-                                            previous_timestamp_was_int = True
-                                        # See if we should add the data for
-                                        # this dimension
-                                        if not has_another_value:
-                                            if len(instance_list) < (this_line_num_dim + 1):
-                                                instance_list.append([])
-
-                                            if timestamp_is_timestamp:
-                                                timestamp_for_dim = pd.DatetimeIndex(timestamp_for_dim)
-
-                                            instance_list[this_line_num_dim].append(
-                                                pd.Series(
-                                                    index=timestamp_for_dim,
-                                                    data=values_for_dimension,
-                                                )
-                                            )
-                                            this_line_num_dim += 1
-                                            timestamp_for_dim = []
-                                            values_for_dimension = []
-                            elif has_another_value:
-                                raise OSError(
-                                    "dimension " + str(this_line_num_dim + 1) + " on "
-                                    "line " + str(line_num + 1) + " ends with a ',' that "
-                                    "is not followed by "
-                                    "another tuple"
-                                )
-                            elif has_another_dimension and class_labels:
-                                raise OSError(
-                                    "dimension " + str(this_line_num_dim + 1) + " on "
-                                    "line " + str(line_num + 1) + " ends with a ':' while "
-                                    "it should list a class "
-                                    "value"
-                                )
-                            elif has_another_dimension and not class_labels:
-                                if len(instance_list) < (this_line_num_dim + 1):
-                                    instance_list.append([])
-                                instance_list[this_line_num_dim].append(pd.Series(dtype=np.float32))
-                                this_line_num_dim += 1
-                                num_dimensions = this_line_num_dim
-                            # If this is the 1st line of data we have seen
-                            # then note the dimensions
-                            if not has_another_value and not has_another_dimension:
-                                if num_dimensions is None:
-                                    num_dimensions = this_line_num_dim
-                                if num_dimensions != this_line_num_dim:
-                                    raise OSError(
-                                        "line " + str(line_num + 1) + " does not have the "
-                                        "same number of "
-                                        "dimensions as the "
-                                        "previous line of "
-                                        "data"
-                                    )
-                        # Check that we are not expecting some more data,
-                        # and if not, store that processed above
-                        if has_another_value:
-                            raise OSError(
-                                "dimension "
-                                + str(this_line_num_dim + 1)
-                                + " on line "
-                                + str(line_num + 1)
-                                + " ends with a ',' that is "
-                                "not followed by another "
-                                "tuple"
-                            )
-                        elif has_another_dimension and class_labels:
-                            raise OSError(
-                                "dimension "
-                                + str(this_line_num_dim + 1)
-                                + " on line "
-                                + str(line_num + 1)
-                                + " ends with a ':' while it "
-                                "should list a class value"
-                            )
-                        elif has_another_dimension and not class_labels:
-                            if len(instance_list) < (this_line_num_dim + 1):
-                                instance_list.append([])
-                            instance_list[this_line_num_dim].append(pd.Series(dtype="object"))
-                            this_line_num_dim += 1
-                            num_dimensions = this_line_num_dim
-                        # If this is the 1st line of data we have seen then
-                        # note the dimensions
-                        if not has_another_value and num_dimensions != this_line_num_dim:
-                            raise OSError(
-                                "line " + str(line_num + 1) + " does not have the same "
-                                "number of dimensions as the "
-                                "previous line of data"
-                            )
-                        # Check if we should have class values, and if so
-                        # that they are contained in those listed in the
-                        # metadata
-                        if class_labels and len(class_val_list) == 0:
-                            raise OSError("the cases have no associated class values")
-                    else:
-                        dimensions = line.split(":")
-                        # If first row then note the number of dimensions (
-                        # that must be the same for all cases)
-                        if is_first_case:
-                            num_dimensions = len(dimensions)
-                            if class_labels:
-                                num_dimensions -= 1
-                            for _dim in range(0, num_dimensions):
-                                instance_list.append([])
-                            is_first_case = False
-                        # See how many dimensions that the case whose data
-                        # in represented in this line has
-                        this_line_num_dim = len(dimensions)
-                        if class_labels:
-                            this_line_num_dim -= 1
-                        # All dimensions should be included for all series,
-                        # even if they are empty
-                        if this_line_num_dim != num_dimensions:
-                            raise OSError(
-                                "inconsistent number of dimensions. "
-                                "Expecting " + str(num_dimensions) + " but have read " + str(this_line_num_dim)
-                            )
-                        # Process the data for each dimension
-                        for dim in range(0, num_dimensions):
-                            dimension = dimensions[dim].strip()
-
-                            if dimension:
-                                data_series = dimension.split(",")
-                                data_series = [float(i) for i in data_series]
-                                instance_list[dim].append(pd.Series(data_series))
-                            else:
-                                instance_list[dim].append(pd.Series(dtype="object"))
-                        if class_labels:
-                            class_val_list.append(dimensions[num_dimensions].strip())
-            line_num += 1
-    # Check that the file was not empty
-    if line_num:
-        # Check that the file contained both metadata and data
-        if metadata_started and not (
-            has_problem_name_tag
-            and has_timestamps_tag
-            and has_univariate_tag
-            and has_class_labels_tag
-            and has_data_tag
-        ):
-            raise OSError("metadata incomplete")
-
-        elif metadata_started and not data_started:
-            raise OSError("file contained metadata but no data")
-
-        elif metadata_started and data_started and len(instance_list) == 0:
-            raise OSError("file contained metadata but no data")
-        # Create a DataFrame from the data parsed above
-        data = pd.DataFrame(dtype=np.float32)
-        for dim in range(0, num_dimensions):
-            data["dim_" + str(dim)] = instance_list[dim]
-        # Check if we should return any associated class labels separately
-        if class_labels:
-            if return_separate_X_and_y:
-                return data, np.asarray(class_val_list)
-            else:
-                data["class_vals"] = pd.Series(class_val_list)
-                return data
-        else:
-            return data
-    else:
-        raise OSError("empty file")
+    classes, cases, labels, in_data = None, [], [], False
+    with open(path, encoding="utf-8") as f:
+        for line in (raw.strip().lower() for raw in f):
+            if not line:
+                continue
+            if in_data:
+                *channels, label = line.replace("?", "nan").split(":")
+                cases.append(
+                    [
+                        pd.Series([float(v) for v in c.split(",")]) if c.strip() else pd.Series(dtype="float64")
+                        for c in channels
+                    ]
+                )
+                labels.append(label.strip())
+            elif line == "@data":
+                in_data = True
+            elif line.startswith("@timestamps") and line.split()[-1] != "false":
+                raise OSError(f"{path}: timestamped series are not supported")
+            elif line.startswith("@classlabel"):
+                classes = line.split()[2:] if line.split()[1] == "true" else None
+    if not in_data or not cases:
+        raise OSError(f"{path}: no @data section with cases")
+    if classes is None:
+        raise OSError(f"{path}: expected '@classLabel true <labels>'")
+    if unknown := sorted(set(labels) - set(classes)):
+        raise OSError(f"{path}: class values {unknown} are not in the @classLabel list")
+    if len({len(case) for case in cases}) != 1:
+        raise OSError(f"{path}: cases have different numbers of channels")
+    data = pd.DataFrame()
+    for i in range(len(cases[0])):
+        data[f"dim_{i}"] = [case[i] for case in cases]
+    return data, np.asarray(labels)

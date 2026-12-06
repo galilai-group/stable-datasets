@@ -26,7 +26,6 @@ from stable_datasets.codecs.gpu_jpeg import (
     decode_mcus_np,
     frames_from_mcus,
     header,
-    idct_matrix_np,
     idct_np,
     mcu_offsets,
     pixels_np,
@@ -117,14 +116,13 @@ def test_frames_decode_to_libjpeg_turbos_pixels(case):
 
 @pytest.mark.parametrize("case", CASES)
 def test_fused_formulation_is_exact(case):
-    """The IDCT as integer matrices (IDCT_M), and chroma upsampled through row/column-selected matrices (the fused
-    kernel's formulation), equal the butterfly IDCT and the gathered upsampling bit for bit."""
+    """Chroma upsampled through row/column-selected IDCT matrices (the fused kernel's formulation) equals the butterfly
+    IDCT and the gathered upsampling bit for bit."""
     save = dict(CASES[case])
     gray = save.pop("gray", False)
     for j, seg in restart_coded(frames(), gray=gray, **save):
         hdr = header(j.tobytes())
         c = decode_mcus_np(j, mcu_offsets(j, seg, hdr["sos_end"]), hdr)
-        assert np.array_equal(idct_matrix_np(c, hdr), idct_np(c, hdr))
         assert np.array_equal(pixels_np(c, hdr), color_np(idct_np(c, hdr), hdr))
 
 

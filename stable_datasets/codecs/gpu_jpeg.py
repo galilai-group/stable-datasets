@@ -1,6 +1,6 @@
 """Decoding restart-coded JPEGs on the GPU, one lane per MCU for the entropy decode.
 
-A converted frame store (storage._video_convert or storage._video_build) has a restart marker after every MCU: each MCU's
+A converted frame store (storage._video_build) has a restart marker after every MCU: each MCU's
 entropy-coded bits start at a known byte, with every DC predictor reset. So MCUs decode independently, with no
 search for where a code starts (what general-purpose parallel Huffman decoders have to solve), and one lane per MCU
 decodes its blocks' quantized DCT coefficients -- on the CUDA cores, where a GPU without JPEG engines leaves this to a
@@ -220,15 +220,6 @@ def _idct_matrix():
 
 
 IDCT_M = None  # set below, once _idct_1d is defined
-
-
-def idct_matrix_np(coefs, hdr):
-    """idct_np through IDCT_M (the fused kernel's formulation): equal to it bit for bit."""
-    q = hdr["quant"][block_quant(hdr)].astype(np.int64)
-    x = (coefs.astype(np.int64) * q).reshape(*coefs.shape[:2], 8, 8)  # [..., k (row), c]
-    ws = _descale(np.einsum("jk,...kc->...jc", IDCT_M, x), CONST_BITS - PASS1_BITS)  # columns
-    out = _descale(np.einsum("...rc,jc->...rj", ws, IDCT_M), CONST_BITS + PASS1_BITS + 3)  # rows
-    return _range_limit(out).astype(np.uint8).reshape(coefs.shape)
 
 
 def fusable(hdr):
@@ -1024,25 +1015,6 @@ def pixels_scaled_into(
     )
 
 
-def decode_rgb_scaled(data, mcu_off, hdr, scale: int = 1):
-    """Every MCU's pixels on the GPU at DCT scale ``1/scale``: ``(n, mcu_h // scale, mcu_w // scale, ch)`` uint8."""
-    import torch
-
-    if scale == 1:
-        return decode_rgb(data, mcu_off, hdr)
-    coefs = decode_mcus(data, mcu_off, hdr)
-    comps = hdr["comps"]
-    hmax, vmax = max(c[0] for c in comps), max(c[1] for c in comps)
-    n_out = 8 // scale
-    mh, mw, ch = n_out * vmax, n_out * hmax, 1 if len(comps) == 1 else 3
-    if not fusable(hdr):
-        return torch.from_numpy(pixels_scaled_np(coefs.cpu().numpy(), hdr, scale=scale)).to(coefs.device)
-    tiles = torch.empty(coefs.shape[0], mh, mw, ch, dtype=torch.uint8, device=coefs.device)
-    off = torch.arange(coefs.shape[0], device=coefs.device, dtype=torch.int64) * (mh * mw * ch)
-    pixels_scaled_into(coefs, hdr, tiles, off, mw * ch, ch, 1, scale=scale)
-    return tiles
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # whole frames: the loaders' entry point
 # ---------------------------------------------------------------------------------------------------------------
@@ -1647,44 +1619,14 @@ def register_jpeg_fast_paths() -> None:
     from ..transforms.kernels.registry import cuda_triton_available, register_fast
 
     scale_specs = [
-        (
-            "1/1",
-            "canvas",
-            False,
-            {"exact": True},
-            "Selective multi-box MCU decode into padded canvas (exact 8x8 IDCT)",
-        ),
-        (
-            "1/2",
-            "canvas_dct_1_2",
-            True,
-            {"min_psnr_db": 28.0},
-            "Selective multi-box MCU decode with 4x4 (1/2) IDCT into padded canvas",
-        ),
-        (
-            "1/4",
-            "canvas_dct_1_4",
-            True,
-            {"min_psnr_db": 24.0},
-            "Selective multi-box MCU decode with 2x2 (1/4) IDCT into padded canvas",
-        ),
-        (
-            "1/8",
-            "canvas_dct_1_8",
-            True,
-            {"min_psnr_db": 20.0},
-            "Selective multi-box MCU decode with 1x1 DC-only (1/8) IDCT into padded canvas",
-        ),
-        (
-            "auto",
-            "canvas_dct_auto",
-            True,
-            {"min_psnr_db": 24.0},
-            "Selective multi-box MCU decode with auto target-safe DCT scale into padded canvas",
-        ),
+        ("1/1", "canvas", False),
+        ("1/2", "canvas_dct_1_2", True),
+        ("1/4", "canvas_dct_1_4", True),
+        ("1/8", "canvas_dct_1_8", True),
+        ("auto", "canvas_dct_auto", True),
     ]
 
-    for mode, suffix, approx, tol, desc in scale_specs:
+    for mode, suffix, approx in scale_specs:
         register_fast(
             "decode",
             "jpeg-restart",
@@ -1694,8 +1636,6 @@ def register_jpeg_fast_paths() -> None:
             fn=_make_jpeg_fast_fn(mode, "cpu"),
             prepare=_make_jpeg_prepare_fn(mode),
             approximate=approx,
-            tolerance=tol,
-            description=desc,
             overwrite=True,
         )
         register_fast(
@@ -1707,8 +1647,6 @@ def register_jpeg_fast_paths() -> None:
             fn=_make_jpeg_fast_fn(mode, "cuda"),
             prepare=_make_jpeg_prepare_fn(mode),
             approximate=approx,
-            tolerance=tol,
-            description=f"GPU Triton {desc}",
             available=cuda_triton_available,
             overwrite=True,
         )

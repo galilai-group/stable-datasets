@@ -88,8 +88,6 @@ class LanceVideoFramesBackend(ArrowReads):
     at least one window is one shard.
     """
 
-    prefer_batched_take: bool = True
-
     def __init__(
         self,
         *,

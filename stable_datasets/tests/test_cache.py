@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from stable_datasets.core.cache import DEFAULT_SHARD_SIZE_BYTES, open_cache, read_lance_cache_meta
+from stable_datasets.core.cache import DEFAULT_SHARD_SIZE_BYTES, open_cache
 from stable_datasets.core.dataset import StableDataset
-from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value, Version
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Image, Value, Version
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.storage.rows import write_lance_cache, write_lance_table
@@ -139,19 +139,9 @@ class TestImageEncoding:
         assert Image().encode(None) is None
 
 
-class TestCacheMetadata:
-    def test_read_meta_valid(self, tmp_path):
-        write_lance_cache(_simple_gen(20), _simple_features(), tmp_path / "c")
-        assert read_lance_cache_meta(tmp_path / "c").num_rows == 20
-
-    def test_read_meta_missing_dir(self, tmp_path):
-        with pytest.raises(FileNotFoundError):
-            read_lance_cache_meta(tmp_path / "nonexistent")
-
-
 class _TinyBuilder(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
 
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -185,7 +175,7 @@ class TestBuilderIntegration:
 
 class _SchemaBuilder(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
     names = [f"class_{i}" for i in range(6)]
 
     def _info(self):
@@ -246,15 +236,6 @@ class TestSchemaChanges:
         meta_path.write_text(json.dumps({**json.loads(meta_path.read_text()), "cache_format_version": 1}))
         with pytest.raises(ValueError, match="Unsupported cache format version 1"):
             open_cache(tmp_path / "frames", written)
-
-    def test_flatten_indices_output_opens_with_open_cache(self, tmp_path):
-        from stable_datasets.core.cache import open_cache
-
-        ds = cached_dataset(_simple_gen(10), _simple_features(), tmp_path / "cache")
-        flat = ds.select([4, 2, 0]).flatten_indices(cache_dir=tmp_path / "flat")
-        opened = open_cache(tmp_path / "flat", flat.features)
-        assert opened.num_rows == 3
-        assert opened.backend.get_row(0)["x"] == ds[4]["x"]
 
 
 class TestLocking:

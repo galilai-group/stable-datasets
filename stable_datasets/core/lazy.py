@@ -16,7 +16,7 @@ from __future__ import annotations
 import threading
 
 from .dataset import StableDataset
-from .formatting import get_formatter
+from .formatting import Formatter
 
 
 class Binding:
@@ -86,7 +86,7 @@ class LazyStableDataset(StableDataset):
             _storage=base._storage,
             _cache_dir=base._cache_dir,
         )
-        self._formatter = get_formatter(
+        self._formatter = Formatter(
             self._format_type, self._features, decode_images=self._decode_images, cache_dir=self._cache_dir
         )
 
@@ -119,14 +119,14 @@ class LazyStableDataset(StableDataset):
         binding = self._binding
         return binding.recipe.materialize(binding.split, spec, path=path, overwrite=overwrite, workers=workers)
 
-    def _shallow_copy(self, **overrides) -> StableDataset:
+    def _derive(self, **overrides) -> StableDataset:
         if "_backend" in self.__dict__ or set(overrides) - {
             "_format_type",
             "_decode_images",
             "_transform",
             "_video_decode_config",
         }:
-            return super()._shallow_copy(**overrides)
+            return super()._derive(**overrides)
         kw = {
             "_format_type": self._format_type,
             "_decode_images": self._decode_images,

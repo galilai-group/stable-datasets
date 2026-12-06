@@ -509,20 +509,6 @@ def test_fragment_mode_blocking_waits_for_the_copy(files, blobs, tmp_path, log):
     assert source.stats().passthrough_bytes == 0
 
 
-def test_warm_copies_files_up_to_the_budget_and_never_evicts(files, blobs, tmp_path, log):
-    limit = sum(SIZES[:2]) + 1000  # file 0 and 1 fit; the 3 * BS file does not on top of them
-    source = make(files, tmp_path, log, mode="fragment", cache_limit=limit)
-    source.warm()
-    local = blk_files(source)
-    assert source.stats().evictions == 0 and source.scan()[1] <= limit
-    assert 2 <= len(local) < len(files), "warming stops at the budget"
-    kept = {p: os.path.getsize(p) for p in local}
-    source.warm()
-    assert {p: os.path.getsize(p) for p in blk_files(source)} == kept, "a second warm-up changes nothing"
-    buf, start = source.read_ranges(np.arange(len(files)), np.zeros(len(files), np.int64), np.minimum(SIZES, 50))
-    check(buf, start, np.arange(len(files)), np.zeros(len(files), np.int64), np.minimum(SIZES, 50), blobs)
-
-
 def test_a_file_bigger_than_the_budget_is_never_copied(files, blobs, tmp_path, log):
     source = make(files, tmp_path, log, mode="fragment", cache_limit=20_000)
     calls = []
@@ -533,17 +519,6 @@ def test_a_file_bigger_than_the_budget_is_never_copied(files, blobs, tmp_path, l
         assert buf.tobytes() == blobs[0][:100].tobytes()
     source.wait_prefetch(30)
     assert not blk_files(source) and sum(calls) == 300, "only the bytes asked for, never the 100 KB file"
-
-
-def test_block_mode_warm_fills_every_block_of_the_files(files, tmp_path, log):
-    source = make(files, tmp_path, log)
-    assert source.warm([1]) == 3
-    calls = upstream_calls(log)
-    source.read_ranges([1], [0], [SIZES[1]])
-    assert upstream_calls(log) == calls
-
-
-# ---- prefetch -----------------------------------------------------------------------------------------------------
 
 
 def test_prefetch_fetches_in_the_background_and_the_read_finds_it_local(files, blobs, tmp_path, log):

@@ -1,4 +1,4 @@
-"""stable_datasets.codecs.h264, the reference decoder of the MP4 stores' H.264 subset, against ffmpeg: every frame's Y, U and V
+"""_h264_reference, the reference decoder of the MP4 stores' H.264 subset, against ffmpeg: every frame's Y, U and V
 equal, for intra and predicted frames, one slice per frame, per macroblock row and per macroblock, odd (cropped)
 sizes, and a range of qualities.
 
@@ -8,10 +8,9 @@ sizes, and a range of qualities.
 import shutil
 import subprocess
 
+import _h264_reference as h264
 import numpy as np
 import pytest
-
-from stable_datasets.codecs import h264
 
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")

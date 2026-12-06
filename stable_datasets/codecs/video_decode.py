@@ -6,7 +6,7 @@ read directly.
 
     h264, cpu:   PyAV (libavcodec) decodes the planned GOPs from their raw packets; planes are bit-exact with the
                  reference decoder and become RGB by ``yuv420_to_rgb_into`` (``yuv420_to_rgb``'s pixels, one pass over
-                 the clip's box). Without PyAV: the reference decoder.
+                 the clip's box). PyAV is required (``ImportError`` says so).
     h264, cuda:  ``gpu_h264`` (Triton) decodes the GOPs of the whole batch at once from the store's slice records (no
                  host parse of the bytes: a CPU worker builds the slice table, the main process copies the batch's bytes
                  and runs the kernels), and one kernel writes the RGB canvas.
@@ -73,43 +73,6 @@ def _canvas_shape(plan, planner):
     return n, frames, int((boxes[:, 2] - boxes[:, 0]).max(initial=0)), int((boxes[:, 3] - boxes[:, 1]).max(initial=0))
 
 
-def _have_av() -> bool:
-    try:
-        import av  # noqa: F401
-
-        return True
-    except ImportError:
-        return False
-
-
-def _planes_av(header, pieces, ids, want):
-    """``{frame: (Y, U, V)}`` of the frames in ``want``, decoded by libavcodec from the frames' packets."""
-    import av
-
-    sps, pps, nal_len = h264.mp4_config(bytes(np.asarray(header, np.uint8)))
-    ctx = av.CodecContext.create("h264", "r")
-    ctx.options = {"flags": "low_delay"}
-    ctx.thread_count = 1
-    keep = {int(f) for f in want}
-    out = {}
-    for fid, piece in zip(ids, pieces):
-        data = np.asarray(piece, np.uint8).tobytes()
-        nals = h264.sample_nals(data, 0, len(data), nal_len)
-        lead = [sps, pps] if any(x[0] & 31 == 5 for x in nals) else []
-        packet = av.Packet(b"".join(b"\x00\x00\x00\x01" + x for x in lead + list(nals)))
-        for frame in ctx.decode(packet):
-            if int(fid) not in keep:
-                continue
-            planes = [np.frombuffer(p, np.uint8).reshape(-1, p.line_size) for p in frame.planes]
-            h, w = frame.height, frame.width
-            out[int(fid)] = (
-                planes[0][:h, :w],
-                planes[1][: (h + 1) // 2, : (w + 1) // 2],
-                planes[2][: (h + 1) // 2, : (w + 1) // 2],
-            )
-    return out
-
-
 def _fill(canvas_i, planes, frames, meta_row, spatial):
     y0, x0, y1, x1 = spatial
     h, w, turned = int(meta_row["h"]), int(meta_row["w"]), bool(meta_row["transposed"])
@@ -126,22 +89,13 @@ def _fill(canvas_i, planes, frames, meta_row, spatial):
 
 
 def fast_decode_h264_cpu(plan, planner, buf, piece_start, *, device: str | None = None) -> DecodedCanvas:
-    """Clips of ``H264`` units on the CPU: libavcodec (PyAV) planes (the reference decoder without PyAV), shared RGB
-    conversion."""
+    """Clips of ``H264`` units on the CPU: libavcodec (PyAV) planes, shared RGB conversion."""
     n, frames, ch, cw = _canvas_shape(plan, planner)
     canvas = np.zeros((n, frames, ch, cw, 3), np.uint8)
-    have_av = _have_av()
-    if not have_av:
-        warn_once(
-            "pyav:missing",
-            "H.264 clips decode with the pure-Python reference decoder because PyAV is not installed",
-            fix="pip install av (a prebuilt wheel with libavcodec: no compiler or system ffmpeg needed)",
-            stacklevel=3,
-        )
     for i, (header, ids, pieces) in enumerate(_clips(plan, buf, piece_start)):
         if not len(ids):
             continue
-        planes = (_planes_av if have_av else decode_gops)(header, pieces, ids, plan.clip[i])
+        planes = decode_gops(header, pieces, ids, plan.clip[i])
         _fill(canvas[i], planes, plan.clip[i], planner.records.row(int(plan.record[i])), plan.spatial_boxes[i])
     return _canvas_of(plan, planner, canvas)
 
@@ -386,15 +340,13 @@ def register_video_fast_paths() -> None:
     """Register the decode-stage ``decode`` entries of the video codecs (``h264`` and ``video-jpeg``, signature ``clips``)."""
     from ..transforms.kernels.registry import cuda_triton_available, register_fast
 
-    for codec, cpu, cuda, cpu_name, cuda_name, cpu_desc, cuda_desc, approx, prepare in (
+    for codec, cpu, cuda, cpu_name, cuda_name, approx, prepare in (
         (
             H264.name,
             fast_decode_h264_cpu,
             fast_decode_h264_cuda,
             "video.h264_cpu_av",
             "video.h264_gpu_triton",
-            "libavcodec (PyAV) decode of the planned GOPs, BT.601 RGB of each clip's box in one pass",
-            "Triton H.264 decode of the batch's GOPs from the store's slice records, BT.601 RGB canvas in one kernel",
             True,
             _prepare_h264,
         ),
@@ -404,8 +356,6 @@ def register_video_fast_paths() -> None:
             fast_decode_jpeg_frames_cuda,
             "video.jpeg_cpu_canvas",
             "video.jpeg_gpu_canvas",
-            "Selective MCU decode of the touched frames into a clip canvas (numpy)",
-            "Selective MCU decode of the touched frames into a clip canvas (Triton)",
             False,
             _prepare_jpeg_frames,
         ),
@@ -417,8 +367,6 @@ def register_video_fast_paths() -> None:
             "cpu",
             name=cpu_name,
             fn=cpu,
-            tolerance={"exact": True},
-            description=cpu_desc,
             overwrite=True,
         )
         register_fast(
@@ -430,8 +378,6 @@ def register_video_fast_paths() -> None:
             fn=cuda,
             prepare=prepare,
             approximate=approx,
-            tolerance={"max_abs_err": 1} if approx else {"exact": True},
-            description=cuda_desc,
             available=cuda_triton_available,
             overwrite=True,
         )

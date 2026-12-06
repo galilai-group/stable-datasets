@@ -21,7 +21,7 @@ Image = pytest.importorskip("PIL.Image")
 
 from stable_datasets.codecs import jpeg_restart as codec
 from stable_datasets.storage._frame_store import FrameStore
-from stable_datasets.storage._video_build import build_store, video_decoder
+from stable_datasets.storage._video_build import build_store
 
 
 def test_encode_matches_pillow():
@@ -42,10 +42,7 @@ def test_encode_matches_pillow():
 def videos(tmp_path_factory):
     if shutil.which("ffmpeg") is None:
         pytest.skip("needs ffmpeg")
-    try:
-        video_decoder()
-    except ImportError:
-        pytest.skip("needs torchcodec or decord")
+    pytest.importorskip("torchcodec")
     d = tmp_path_factory.mktemp("videos")
     out = []
     for i, (size, secs) in enumerate([("320x240", 2), ("320x240", 3), ("240x320", 2)]):
@@ -73,8 +70,17 @@ def test_build_reads_back(videos, tmp_path):
     assert np.bincount(ep).tolist() == [30, 45, 30]
     assert (h[first[0]], w[first[0]]) == (96, 128) and (h[first[2]], w[first[2]]) == (128, 96)
     assert label[first].tolist() == [0, 0, 1]
-    store = FrameStore(out, index=True)
+    store = FrameStore(out)
     assert store.format is not None and sorted(store.ep_len) == [30, 30, 45]
+    rows = np.array([0, 1, 29, 30, 70])
+    fid, pos, size, _, _ = store.descriptors(rows)
+    buf = np.empty(int(size.sum()) + 8, np.uint8)
+    off, _, _ = store.copy_frames(rows, buf)
+    meta = store.take_meta(rows)
+    for i in range(len(rows)):
+        assert buf[off[i] : off[i + 1]].tobytes() == store.frame(fid[i], pos[i], size[i]).tobytes()
+        assert meta["nseg"][i] > 0 and meta["size"][i] == size[i]
+    assert meta["seg"].sum() <= size.sum()
 
 
 def test_build_resumes_and_refuses_other_settings(videos, tmp_path):

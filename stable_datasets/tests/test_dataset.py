@@ -7,7 +7,7 @@ import pytest
 from PIL import Image as PILImage
 
 from stable_datasets.core.dataset import StableDataset
-from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value, Version
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Image, Value, Version
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.tests._caches import cached_dataset
@@ -29,7 +29,7 @@ def _make_ds(tmp_path, name="cache", n=10, rows_per_fragment=5):
 
 class _TinyBuilder(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
 
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -138,12 +138,6 @@ class TestIteration:
         assert len(rows) == 10
         assert [r["x"] for r in rows] == list(range(10))
 
-    def test_iter_epoch_shuffled(self, tmp_path):
-        ds = _make_ds(tmp_path, n=10)
-        sequential = [r["x"] for r in ds]
-        shuffled = [r["x"] for r in ds.iter_epoch(shuffle_shards=True, seed=42)]
-        assert sorted(shuffled) == sorted(sequential)
-
 
 # ── Integration: end-to-end through BaseDatasetBuilder ───────────────────────
 
@@ -216,13 +210,6 @@ class TestSelect:
         assert sub2[0]["x"] == 3
         assert sub2[1]["x"] == 1
         assert sub2[2]["x"] == 4
-
-    def test_iter_epoch_with_indices(self, tmp_path):
-        ds = _make_ds(tmp_path, n=10)
-        sub = ds.select([3, 1, 4])
-        rows = list(sub.iter_epoch(shuffle_shards=False))
-        assert len(rows) == 3
-        assert sorted(r["x"] for r in rows) == [1, 3, 4]
 
     def test_slice_returns_indexed_not_materialized(self, tmp_path):
         ds = _make_ds(tmp_path, n=10)

@@ -4,8 +4,7 @@
     VideoPrep.prepare("clip.mkv", codec="jpeg", short_edge=256)          # one restart-coded JPEG per frame
 
 The options are those of :class:`~stable_datasets.storage.VideoStorage`, which builds a whole dataset's video store
-the same way (``storage()``); ``__call__`` runs one video through that builder's encoder. Needs a video decoder
-(``torchcodec`` or ``decord``) and, for MP4, ``ffmpeg``.
+the same way (``storage()``); ``__call__`` runs one video through that builder's encoder. Needs ``torchcodec`` and, for MP4, ``ffmpeg``; reading MP4 clips on the CPU needs ``av``.
 
 ``H264`` and ``JpegFrames`` are the codecs of those stores. A record is a whole video and a sampled region is a clip:
 a codec with ``lead_dims = 1`` has shapes ``(frames, height, width)`` and units that are frames (``H264``: each frame
@@ -22,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import h264
 from .base import Units, cover_grid_or_regions, grid_cover_regions, ragged_unit_ranges
 from .prepare import Prep
 
@@ -32,12 +32,12 @@ except ImportError:
     numba = None
 
 
-CODECS = {"h264": "h264", "mp4": "h264", "jpeg": "jpeg", "restart-jpeg": "jpeg", "jpeg-frames": "jpeg"}
+CODECS = ("h264", "jpeg")
 
 
 @dataclass(frozen=True)
 class VideoPrep(Prep):
-    """codec: ``"h264"`` (or ``"mp4"``) or ``"jpeg"`` (or ``"restart-jpeg"``). fps: frames kept per second. short_edge: the short edge in pixels. keyint:
+    """codec: ``"h264"`` or ``"jpeg"``. fps: frames kept per second. short_edge: the short edge in pixels. keyint:
     frames between MP4 keyframes. crf: libx264 quality (MP4). quality: JPEG quality (``"jpeg"``). canvas: the MP4's
     coded size (``"auto"``: 16:9 at the short edge; (H, W); None: each video's own)."""
 
@@ -53,7 +53,7 @@ class VideoPrep(Prep):
     canvas: str | tuple[int, int] | None = "auto"
 
     def __post_init__(self):
-        object.__setattr__(self, "codec", normalize_codec(self.codec))
+        check_codec(self.codec)
         if isinstance(self.canvas, list):
             object.__setattr__(self, "canvas", tuple(self.canvas))
         if self.fps is not None and not self.fps > 0:
@@ -96,14 +96,9 @@ class VideoPrep(Prep):
         return [buf[off[i] : off[i + 1]].tobytes() for i in range(len(off) - 1)]
 
 
-def normalize_codec(codec: str) -> str:
-    """``"h264"`` or ``"jpeg"`` from any of their spellings (``"mp4"``, ``"restart-jpeg"``)."""
-    try:
-        return CODECS[str(codec).lower()]
-    except KeyError:
-        raise ValueError(
-            f"video codec must be 'h264' (or 'mp4') or 'jpeg' (or 'restart-jpeg'), got {codec!r}"
-        ) from None
+def check_codec(codec: str) -> None:
+    if codec not in CODECS:
+        raise ValueError(f"video codec must be 'h264' or 'jpeg', got {codec!r}")
 
 
 def _write(tmp: str, data: bytes) -> str:
@@ -235,30 +230,36 @@ def yuv420_to_rgb_into(out: np.ndarray, y: np.ndarray, u: np.ndarray, v: np.ndar
 
 
 def decode_gops(header, pieces, ids, want=None):
-    """The (Y, U, V) planes (cropped to the display size) of the frames ``ids`` of an MP4, from its header bytes and
-    each frame's coded bytes, as ``{frame: (Y, U, V)}`` of the frames in ``want`` (default: all). ``ids`` ascend and
-    every run of consecutive ids starts on a keyframe (what ``H264.cover`` returns); pure-Python decoder."""
-    from . import h264
-
-    sps_nal, pps_nal, nal_len = h264.mp4_config(bytes(np.asarray(header, np.uint8)))
-    sps, pps = h264.parse_sps(h264.unescape(sps_nal)), h264.parse_pps(h264.unescape(pps_nal))
-    cl, cr, ct, cb = sps["crop"]
+    """``{frame: (Y, U, V)}`` (cropped to the display size) of the frames ``ids`` of an MP4 that are in ``want``
+    (default: all), decoded by libavcodec (PyAV) from the MP4's header bytes and each frame's coded bytes. ``ids``
+    ascend and every run of consecutive ids starts on a keyframe (what ``H264.cover`` returns)."""
+    try:
+        import av
+    except ImportError as e:
+        raise ImportError(
+            "decoding H.264 video on the CPU needs PyAV: pip install av (a prebuilt wheel with libavcodec: "
+            "no compiler or system ffmpeg needed)"
+        ) from e
+    sps, pps, nal_len = h264.mp4_config(bytes(np.asarray(header, np.uint8)))
+    ctx = av.CodecContext.create("h264", "r")
+    ctx.options = {"flags": "low_delay"}
+    ctx.thread_count = 1
     keep = None if want is None else {int(f) for f in want}
-    out, ref, last = {}, None, -2
+    out = {}
     for fid, piece in zip(ids, pieces):
         data = np.asarray(piece, np.uint8).tobytes()
-        nals = [h264.unescape(n) for n in h264.sample_nals(data, 0, len(data), nal_len) if n[0] & 31 in (1, 5)]
-        if nals[0][0] & 31 == 5 or int(fid) != last + 1:
-            ref = None
-        ref = h264.decode_frame(nals, sps, pps, ref)
-        last = int(fid)
-        if keep is None or last in keep:
-            Y, U, V = ref
-            h, w = Y.shape
-            out[last] = (
-                Y[2 * ct : h - 2 * cb, 2 * cl : w - 2 * cr].astype(np.uint8),
-                U[ct : h // 2 - cb, cl : w // 2 - cr].astype(np.uint8),
-                V[ct : h // 2 - cb, cl : w // 2 - cr].astype(np.uint8),
+        nals = h264.sample_nals(data, 0, len(data), nal_len)
+        lead = [sps, pps] if any(x[0] & 31 == 5 for x in nals) else []
+        packet = av.Packet(b"".join(b"\x00\x00\x00\x01" + x for x in lead + list(nals)))
+        for frame in ctx.decode(packet):
+            if keep is not None and int(fid) not in keep:
+                continue
+            planes = [np.frombuffer(p, np.uint8).reshape(-1, p.line_size) for p in frame.planes]
+            h, w = frame.height, frame.width
+            out[int(fid)] = (
+                planes[0][:h, :w],
+                planes[1][: (h + 1) // 2, : (w + 1) // 2],
+                planes[2][: (h + 1) // 2, : (w + 1) // 2],
             )
     return out
 
@@ -321,7 +322,7 @@ class H264:
     @staticmethod
     def decode_units(header, pieces, ids, meta_row, box, *, frames=None) -> np.ndarray:
         """``frames`` (default: the box's frame range) of a record cropped to the spatial part of ``box``, from its
-        header and the frames ``ids`` names: ``(len(frames), y1 - y0, x1 - x0, 3)`` uint8, the reference decode.
+        header and the frames ``ids`` names: ``(len(frames), y1 - y0, x1 - x0, 3)`` uint8, decoded by PyAV.
         Frames none of whose bytes were read are zeros."""
         frames, (y0, x0, y1, x1) = _clip_box(box, frames)
         planes = decode_gops(header, pieces, ids, frames)

@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=70.1", "setuptools-scm"]  # 70.1: setuptools.command.bdist_wheel (setup.py)
+requires = ["setuptools>=70.1"]  # 70.1: setuptools.command.bdist_wheel (setup.py)
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "stable-datasets"
-description = "All dataset utilities in Numpy"
+description = "Datasets as Lance-backed arrays: fast random access, video, volumes and GPU decoding"
 authors = [
     {name = "Randall Balestriero"},
 ]
@@ -19,10 +19,8 @@ dependencies = [
     "tqdm",
     "pillow",
     "pandas",
-    "rich",
     "filelock",
     "requests",
-    "gdown",
     "scipy",
     "rarfile",
     "h5py",
@@ -48,8 +46,8 @@ torch = ["torch"]
 # Optional JAX backend (backend="jax")
 jax = ["jax"]
 
-# Video decoding and Video(storage="frames") caches
-video = ["opencv-python-headless", "torch", "torchcodec"]
+# Video decoding, Video(storage="frames") caches and the CPU H.264 decoder of video stores (av)
+video = ["av", "opencv-python-headless", "torch", "torchcodec"]
 
 # Fast JPEG/H.264 codecs and GPU view kernels (stable_datasets.codecs, stable_datasets.transforms.kernels)
 fast = ["numba", "simplejpeg", "torchvision"]
@@ -83,9 +81,6 @@ benchmarks = [
 # Development tools. The tests also need every optional runtime extra.
 dev = [
     "stable-datasets[all]",
-    "stable-datasets[slides]",
-    "stable-datasets[volumes]",
-    "stable-datasets[remote]",
     "pytest",
     "coverage",
     "pytest-cov",
@@ -113,7 +108,7 @@ docs = [
 ]
 
 all = [
-    "stable-datasets[torch,video,chunks]",
+    "stable-datasets[torch,jax,video,fast,chunks,slides,volumes,remote]",
 ]
 
 # =======================
@@ -156,9 +151,6 @@ exclude_lines = [
     "pragma: no cover",
     "@runtime_checkable",
     "class .*Protocol",
-    "raise",
-    "except",
-    "register_parameter"
 ]
 
 #################
@@ -204,10 +196,6 @@ extend-safe-fixes = ["UP006"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "pyarrow".msg = "Arrow stays inside the storage layer; return numpy arrays or storage.backends.Columns"
-
-# old: config
-# select = ["E4", "E7", "E9", "F", "D"]
-# ignore = ["D100", "D102", "D103", "D104", "D105", "D107"]
 
 [tool.ruff.lint.isort]
 lines-after-imports = 2

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from stable_datasets.core.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video, VideoStorage
 from stable_datasets.core.splits import SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.loading import ClipWindows
@@ -16,7 +16,7 @@ from stable_datasets.transforms import Compose, PatchMask, RandomResizedCrop
 
 class Toy(BaseDatasetBuilder):
     VERSION = Version("0.1.0")
-    SOURCE = {"homepage": "https://example.com", "assets": {}, "citation": "synthetic"}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="synthetic")
     PATHS: list[Path] = []
 
     def _info(self):

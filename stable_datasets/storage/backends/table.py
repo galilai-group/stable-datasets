@@ -14,19 +14,14 @@ import numpy as np
 import pyarrow as pa
 
 from ._arrow import ArrowReads
-from ._indexed_arrow_table import IndexedArrowTable
 
 
 class TableBackend(ArrowReads):
-    """A ``pa.Table`` in memory, read through an index of its record batches."""
-
-    # DataLoader ``__getitems__`` uses batched gather.
-    prefer_batched_take: bool = True
+    """A ``pa.Table`` in memory."""
 
     def __init__(self, table: pa.Table, schema: pa.Schema | None = None):
         self._table = table
         self._schema = schema
-        self._indexed_table = IndexedArrowTable(table)
 
     @staticmethod
     def from_columns(data, features) -> TableBackend:
@@ -92,17 +87,16 @@ class TableBackend(ArrowReads):
         return {k: v[0] for k, v in row_slice.items()}
 
     def _arrow_take(self, indices: np.ndarray | list[int]) -> pa.Table:
-        """Batched row access without using ``pa.Table.take``."""
         index_array = np.asarray(indices, dtype=np.int64)
         if index_array.size == 0:
-            return pa.Table.from_batches([], schema=self.schema)
+            return self._table.slice(0, 0)
         contiguous = _as_contiguous_slice(index_array)
         if contiguous is not None:
-            return self._indexed_table.fast_slice(*contiguous)
-        return self._indexed_table.fast_gather(index_array)
+            return self._table.slice(*contiguous)
+        return self._table.take(pa.array(index_array))
 
     def _arrow_slice(self, start: int, length: int) -> pa.Table:
-        return self._indexed_table.fast_slice(start, length)
+        return self._table.slice(start, length)
 
     def _arrow_batches(
         self,

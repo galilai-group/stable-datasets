@@ -447,7 +447,7 @@ def _separate(ds, storage: Storage, into):
         made = recipe.materialize(split, storage.spec(ds.features), path=None if into is None else Path(into))
     else:
         made = ds.materialize(into, storage=storage)
-    return made._shallow_copy(
+    return made._derive(
         _transform=ds._transform,
         _format_type=ds._format_type,
         _decode_images=ds._decode_images,

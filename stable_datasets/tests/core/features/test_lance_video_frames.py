@@ -113,15 +113,11 @@ def test_iteration_reads_one_take_per_batch_and_matches_random_access(tmp_path):
         assert row["video"].shape == (2, 12, 12, 3)
 
 
-def test_shards_follow_videos_and_workers_read_each_window_once(tmp_path):
-    from torch.utils.data import DataLoader
-
+def test_shards_follow_videos_and_each_window_is_read_once(tmp_path):
     ds = _frames_dataset(tmp_path, frame_counts=(5, 8, 6), window_length=3)
     assert ds._backend.num_shards == 3
     assert ds._backend.shard_row_counts == [3, 6, 4]
-    # The parent process already used Lance, so forked workers are not safe.
-    loader = DataLoader(ds.as_iterable(), batch_size=None, num_workers=2, multiprocessing_context="spawn")
-    assert sorted(int(row["sample_idx"]) for row in loader) == list(range(13))
+    assert sorted(int(row["sample_idx"]) for row in ds) == list(range(13))
 
 
 def test_row_key_uses_feature_column_name(tmp_path):

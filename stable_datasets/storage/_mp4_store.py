@@ -201,11 +201,11 @@ class Mp4Store:
         self.read = read or os.environ.get("SDS_READ", "mmap")
         if self.read not in ("mmap", "pread"):
             raise ValueError(f"read={self.read!r}: an MP4 store reads with mmap or pread")
-        fs = FrameStore(path, index=True, column="video")  # blob descriptors of every video, the files mapped
+        fs = FrameStore(path, column="video")  # blob descriptors of every video, the files mapped
         self.bufs, self.loc = fs.bufs, fs.index
         self.sloc = None  # the slice index's descriptors (stores built for the GPU decoder)
         if "slices" in ds.schema.names:
-            si = FrameStore(path, index=True, column="slices")
+            si = FrameStore(path, column="slices")
             self.sbufs, self.sloc = si.bufs, si.index
         cols = ["frames", "fps"] + (["transposed"] if "transposed" in ds.schema.names else [])
         t = ds.to_table(columns=cols)

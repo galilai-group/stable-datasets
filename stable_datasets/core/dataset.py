@@ -33,7 +33,7 @@ from ..storage.backends.protocol import StorageBackend
 from ..storage.backends.table import TableBackend
 from ..storage.base import Storage, storage_of
 from .features.video import decode_frame_blobs, decode_store_window
-from .formatting import get_formatter
+from .formatting import Formatter
 from .quarantine import QuarantineReport
 from .quarantine import report as quarantine_report
 from .quarantine import retry as retry_quarantined
@@ -103,7 +103,7 @@ class StableDataset:
         self._video_decode_config = _video_decode_config
         self._transform = _transform
         self._cache_dir = Path(_cache_dir) if _cache_dir is not None else self._infer_cache_dir()
-        self._formatter = get_formatter(
+        self._formatter = Formatter(
             _format_type,
             features,
             decode_images=_decode_images,
@@ -136,19 +136,7 @@ class StableDataset:
         }
 
     def __setstate__(self, state):
-        self.__init__(
-            features=state["features"],
-            info=state["info"],
-            backend=state["backend"],
-            num_rows=state["num_rows"],
-            storage=state.get("storage"),
-            _indices=state.get("_indices"),
-            _format_type=state.get("_format_type"),
-            _decode_images=state.get("_decode_images", True),
-            _video_decode_config=state.get("_video_decode_config"),
-            _transform=state.get("_transform"),
-            _cache_dir=state.get("_cache_dir"),
-        )
+        self.__init__(**state)
 
     # -- Public API -----------------------------------------------------------
 
@@ -225,15 +213,6 @@ class StableDataset:
             yield from self._iter_batches_formatted(self._backend.iter_batches())
         else:
             yield from self._iter_positions(range(len(self)))
-
-    def iter_epoch(self, *, shuffle_shards: bool = True, seed: int | None = None):
-        """Iterate with optional shard-level shuffling."""
-        if self._indices is not None:
-            yield from self._iter_positions(range(len(self)))
-        elif self._backend.is_file_backed:
-            yield from self._iter_batches_formatted(self._backend.iter_batches(shuffle=shuffle_shards, seed=seed))
-        else:
-            yield from self
 
     def _iter_batches_formatted(self, batch_iter):
         """Format batches of columns in bulk and yield individual rows."""
@@ -442,16 +421,8 @@ class StableDataset:
         )
 
         opened = open_cache(cache_dir, features)
-        return StableDataset(
-            features=features,
-            info=self._info,
-            backend=opened.backend,
-            num_rows=opened.num_rows,
-            _format_type=self._format_type,
-            _decode_images=self._decode_images,
-            _video_decode_config=self._video_decode_config,
-            _transform=self._transform,
-            _cache_dir=self._cache_dir,
+        return self._derive(
+            features=features, backend=opened.backend, num_rows=opened.num_rows, storage=None, _indices=None
         )
 
     # -- Materializing a task's copy ------------------------------------------
@@ -570,18 +541,7 @@ class StableDataset:
         if retry_quarantined(self, fetch) == 0:
             return self
         opened = open_cache(self._cache_dir, self._features)
-        return StableDataset(
-            features=self._features,
-            info=self._info,
-            backend=opened.backend,
-            num_rows=opened.num_rows,
-            storage=opened.storage,
-            _format_type=self._format_type,
-            _decode_images=self._decode_images,
-            _video_decode_config=self._video_decode_config,
-            _transform=self._transform,
-            _cache_dir=self._cache_dir,
-        )
+        return self._derive(backend=opened.backend, num_rows=opened.num_rows, storage=opened.storage, _indices=None)
 
     # -- Column mutations -----------------------------------------------------
 
@@ -620,15 +580,15 @@ class StableDataset:
 
         Supported: ``None`` (PIL/numpy/Python), ``"torch"``, ``"numpy"``, ``"raw"``.
         """
-        return self._shallow_copy(_format_type=format_type)
+        return self._derive(_format_type=format_type)
 
     def with_transform(self, fn: Callable | None) -> StableDataset:
         """Return a view with a transform applied after format conversion."""
-        return self._shallow_copy(_transform=fn)
+        return self._derive(_transform=fn)
 
     def set_decode(self, decode: bool) -> StableDataset:
         """Control whether Image columns are decoded or left as raw bytes."""
-        return self._shallow_copy(_decode_images=decode)
+        return self._derive(_decode_images=decode)
 
     def set_video_decode(
         self,
@@ -648,7 +608,7 @@ class StableDataset:
         current window.
         """
         if config is None and not kwargs:
-            return self._shallow_copy(_video_decode_config=None)
+            return self._derive(_video_decode_config=None)
         if config is None:
             next_config = VideoDecodeConfig(**kwargs)
         elif isinstance(config, VideoDecodeConfig):
@@ -664,14 +624,14 @@ class StableDataset:
             )
         self._validate_video_decode_config(next_config)
         if self._features[next_config.column].storage not in ("frames", *Video.STORES):
-            return self._shallow_copy(_video_decode_config=next_config)
+            return self._derive(_video_decode_config=next_config)
         if self._indices is not None:
             raise ValueError("Set the video decode of a windowed video dataset before you select rows.")
         backend = self._backend.with_window(
             window_length=next_config.num_frames,
             frame_skip=next_config.frame_stride - 1,
         )
-        return self._shallow_copy(_video_decode_config=next_config, backend=backend, num_rows=backend.num_rows)
+        return self._derive(_video_decode_config=next_config, backend=backend, num_rows=backend.num_rows)
 
     @property
     def is_built(self) -> bool:
@@ -694,7 +654,7 @@ class StableDataset:
             _cache_dir=other._cache_dir,
             _indices=None,
         )
-        self._formatter = get_formatter(
+        self._formatter = Formatter(
             self._format_type, self._features, decode_images=self._decode_images, cache_dir=self._cache_dir
         )
 
@@ -730,136 +690,19 @@ class StableDataset:
         loader._plan = plan
         return loader
 
-    def make_sampler(self, kind: str = "shard_shuffle", **kwargs):
-        """Return a backend-aware ``torch.utils.data.Sampler`` for this dataset.
-
-        Convenience wrapper around the classes in
-        :mod:`stable_datasets.loading.samplers`. Use as::
-
-            sampler = ds.make_sampler("shard_shuffle", seed=42)
-            loader = DataLoader(ds, batch_size=128, sampler=sampler, ...)
-
-        ``DataLoader(ds, shuffle=True)`` (full-random via
-        :class:`~torch.utils.data.RandomSampler`) continues to work
-        unchanged; this is strictly opt-in for users who want an
-        iteration order matched to the backend's I/O layout.
-
-        Parameters
-        ----------
-        kind : str, default ``"shard_shuffle"``
-            Currently the only supported kind.
-        **kwargs :
-            Forwarded to the underlying sampler class (e.g.
-            ``seed``, ``within_shard``).
-        """
-        from stable_datasets.loading.samplers import ShardShuffleSampler
-
-        if kind == "shard_shuffle":
-            return ShardShuffleSampler(self, **kwargs)
-        raise ValueError(f"Unknown sampler kind: {kind!r}")
-
-    def as_iterable(
-        self,
-        *,
-        shuffle: bool = False,
-        seed: int = 0,
-        buffer_size: int = 10_000,
-        transform: Callable | None = None,
-        rank: int | None = None,
-        world_size: int | None = None,
-    ):
-        """Return a ``StableIterableDataset`` wrapping this dataset."""
-        from ..loading.iterable import StableIterableDataset
-
-        return StableIterableDataset(
-            self,
-            shuffle=shuffle,
-            seed=seed,
-            buffer_size=buffer_size,
-            transform=transform,
-            rank=rank,
-            world_size=world_size,
-        )
-
-    def flatten_indices(self, cache_dir: Path | None = None) -> StableDataset:
-        """Materialize an indexed view into a new contiguous Lance cache."""
-        if self._indices is None:
-            return self
-        from ..storage.rows import write_lance_table
-        from .cache import open_cache
-
-        if cache_dir is None:
-            cache_dir = Path(tempfile.mkdtemp(prefix=".flatten_"))
-        write_lance_table(
-            self._backend.materialize(self._indices),
-            self._features,
-            cache_dir,
-            lineage={"operation": "flatten_indices", "source_num_rows": len(self)},
-        )
-        opened = open_cache(cache_dir, self._features)
-        return StableDataset(
-            features=self._features,
-            info=self._info,
-            backend=opened.backend,
-            num_rows=opened.num_rows,
-            _format_type=self._format_type,
-            _decode_images=self._decode_images,
-            _video_decode_config=self._video_decode_config,
-            _transform=self._transform,
-            _cache_dir=self._cache_dir,
-        )
-
     # -- Internal helpers -----------------------------------------------------
 
+    def _derive(self, **changes) -> StableDataset:
+        """A new dataset in this one's state (the constructor arguments of ``__getstate__``) except ``changes``."""
+        return StableDataset(**{**self.__getstate__(), **changes})
+
     def _view_with_indices(self, indices: np.ndarray) -> StableDataset:
-        """Return a new StableDataset sharing the same backend."""
-        return StableDataset(
-            features=self._features,
-            info=self._info,
-            backend=self._backend,
-            storage=self._storage,
-            _indices=np.asarray(indices, dtype=np.int64),
-            _format_type=self._format_type,
-            _decode_images=self._decode_images,
-            _video_decode_config=self._video_decode_config,
-            _transform=self._transform,
-            _cache_dir=self._cache_dir,
-        )
-
-    def _shallow_copy(self, **overrides) -> StableDataset:
-        """Return a shallow copy with optional attribute overrides.
-
-        ``num_rows`` is forwarded from the current instance. Backends
-        with process-local lazy state, such as :class:`LanceBackend`,
-        can keep dataset handles unopened until the copy is used.
-        """
-        kw = {
-            "features": self._features,
-            "info": self._info,
-            "backend": self._backend,
-            "num_rows": self._num_rows,
-            "storage": self._storage,
-            "_indices": self._indices,
-            "_format_type": self._format_type,
-            "_decode_images": self._decode_images,
-            "_video_decode_config": self._video_decode_config,
-            "_transform": self._transform,
-            "_cache_dir": self._cache_dir,
-        }
-        kw.update(overrides)
-        return StableDataset(**kw)
+        return self._derive(_indices=indices)
 
     def _with_backend(self, backend: TableBackend, features: Features) -> StableDataset:
-        """Return a new in-memory dataset over modified rows."""
-        return StableDataset(
-            features=features,
-            info=self._info,
-            backend=backend.typed(features),
-            _format_type=self._format_type,
-            _decode_images=self._decode_images,
-            _video_decode_config=self._video_decode_config,
-            _transform=self._transform,
-            _cache_dir=self._cache_dir,
+        """A new in-memory dataset over modified rows."""
+        return self._derive(
+            features=features, backend=backend.typed(features), num_rows=None, storage=None, _indices=None
         )
 
     def _normalize_index(self, idx: int) -> int:
@@ -974,8 +817,6 @@ def _decode_video_builtin(
 ):
     if config.decoder == "cv2":
         frames = _decode_video_cv2(ref, config, sample_index=sample_index)
-    elif config.decoder == "decord":
-        frames = _decode_video_decord(ref, config, sample_index=sample_index)
     elif config.decoder == "torchcodec":
         frames = _decode_video_torchcodec(ref, config, sample_index=sample_index)
     else:  # pragma: no cover - VideoDecodeConfig validates this.
@@ -1025,24 +866,6 @@ def _decode_video_cv2(
         return np.stack(decoded, axis=0)
     finally:
         cap.release()
-
-
-def _decode_video_decord(
-    ref: VideoRef,
-    config: VideoDecodeConfig,
-    *,
-    sample_index: int | None,
-) -> np.ndarray:
-    try:
-        from decord import VideoReader, cpu
-    except ImportError as exc:
-        raise ImportError("VideoDecodeConfig(decoder='decord') requires decord.") from exc
-    path = ref.path
-    if path is None:
-        raise ValueError("decord video decoding requires a filesystem path.")
-    reader = VideoReader(str(path), ctx=cpu(0))
-    indices = _sample_video_indices(len(reader), config, sample_index=sample_index)
-    return reader.get_batch(indices.astype(np.int64).tolist()).asnumpy()
 
 
 def _decode_video_torchcodec(

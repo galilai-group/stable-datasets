@@ -237,3 +237,11 @@ def test_grid_cover_and_ragged_unit_ranges_edge_cases():
     starts, sizes = ragged_unit_ranges(ragged, ragged_off, np.array([1, 1]), u, stride_pad=2)
     assert starts.tolist() == [0, 13, 13]
     assert sizes.tolist() == [11, 13, 13]
+
+
+def test_decoder_spec():
+    from stable_datasets.codecs.decoders import decoders
+
+    assert decoders("nvjpeg:2,cpu") == {"nvjpeg": 2, "cpu": None}
+    with pytest.raises(ValueError, match="unknown decoder"):
+        decoders("nvjpeg:2,hw:1")

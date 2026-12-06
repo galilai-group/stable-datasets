@@ -30,9 +30,9 @@ from pathlib import Path
 from typing import Any
 
 from ._store import ObStore, is_remote_uri, open_store, split_uri, wrap_store
+from ._util import MiB
 
 
-MiB = 1 << 20
 TAR_SUFFIXES = (".tar", ".tar.gz", ".tgz", ".tar.zst", ".tar.zstd", ".tar.bz2", ".tar.xz")
 PARQUET_SUFFIXES = (".parquet", ".pq")
 _BRACES = re.compile(r"\{(\d+)\.\.(\d+)\}")

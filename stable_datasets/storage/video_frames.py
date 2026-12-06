@@ -106,7 +106,7 @@ class VideoFramesStorage(Storage):
                 if ds._indices is None:
                     ds = ds.set_video_decode(cfg)
                 else:
-                    ds = ds._shallow_copy(_video_decode_config=cfg)
+                    ds = ds._derive(_video_decode_config=cfg)
         return PlanLoader.from_dataset(ds, batch_size, **kwargs)
 
 

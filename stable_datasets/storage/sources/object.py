@@ -39,18 +39,9 @@ from typing import Any
 import numpy as np
 
 from ._store import is_remote_uri, open_store, split_uri, wrap_store
+from ._util import MiB, fmt_bytes, forget_runtime_after_fork
 from .ranges import Coalesced, as_ranges, coalesce, coalesce_capped
 from .stats import SourceStats
-
-
-MiB = 1 << 20
-
-
-def _fmt(n: int) -> str:
-    for unit, size in (("GiB", 1 << 30), ("MiB", MiB), ("KiB", 1 << 10)):
-        if n >= size:
-            return f"{n / size:g} {unit}"
-    return f"{n} B"
 
 
 # obstore raises these for conditions a retry cannot fix.
@@ -160,13 +151,7 @@ class _Runtime:
 _instances: weakref.WeakSet[ObjectSource] = weakref.WeakSet()
 
 
-def _after_fork_in_child() -> None:
-    for src in list(_instances):
-        src._forget_runtime()
-
-
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_after_fork_in_child)
+forget_runtime_after_fork(_instances)
 
 
 class ObjectSource:
@@ -562,8 +547,8 @@ class ObjectSource:
         arg = self._store_arg
         where = "the files' own URIs" if arg is None else arg if isinstance(arg, str) else repr(arg)
         return (
-            f"ObjectSource({len(self.files)} object(s) in {where}; coalesce_gap={_fmt(self.coalesce_gap)}, "
-            f"max_merged_size={_fmt(self.max_merged_size)}, max_concurrency={self.max_concurrency}, "
+            f"ObjectSource({len(self.files)} object(s) in {where}; coalesce_gap={fmt_bytes(self.coalesce_gap)}, "
+            f"max_merged_size={fmt_bytes(self.max_merged_size)}, max_concurrency={self.max_concurrency}, "
             f"retries={self.retries}, prefetch_batches={self.prefetch_batches})"
         )
 

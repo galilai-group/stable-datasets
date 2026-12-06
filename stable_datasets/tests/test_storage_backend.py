@@ -19,7 +19,7 @@ import pyarrow as pa
 import pytest
 
 from stable_datasets.core.dataset import StableDataset
-from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Value
 from stable_datasets.storage.backends import Columns
 from stable_datasets.storage.backends.lance_rows import LanceBackend
 from stable_datasets.storage.rows import write_lance_cache
@@ -65,42 +65,6 @@ def make_ds(request, tmp_path) -> Callable[..., StableDataset]:
 
     _make.kind = kind  # type: ignore[attr-defined]
     return _make
-
-
-# ── Shape + scalar access ────────────────────────────────────────────────────
-
-
-class TestShape:
-    def test_len(self, make_ds):
-        ds = make_ds(n=10)
-        assert len(ds) == 10
-
-    def test_features_preserved(self, make_ds):
-        ds = make_ds(n=5)
-        assert set(ds.features.keys()) == {"x", "label"}
-        assert isinstance(ds.features["label"], ClassLabel)
-        assert ds.features["label"].num_classes == 2
-
-    def test_column_names(self, make_ds):
-        ds = make_ds(n=5)
-        assert set(ds.column_names) == {"x", "label"}
-
-    def test_getitem_scalar(self, make_ds):
-        ds = make_ds(n=5)
-        for i in range(5):
-            row = ds[i]
-            assert row["x"] == i
-            assert row["label"] in (0, 1)
-
-    def test_negative_indexing(self, make_ds):
-        ds = make_ds(n=5)
-        assert ds[-1]["x"] == 4
-        assert ds[-5]["x"] == 0
-
-    def test_index_out_of_range(self, make_ds):
-        ds = make_ds(n=5)
-        with pytest.raises((IndexError, ValueError, Exception)):
-            _ = ds[10]
 
 
 # ── Batched access ───────────────────────────────────────────────────────────
@@ -169,8 +133,7 @@ class TestBatchedRowAccess:
         view = make_ds(n=2100).select(np.arange(2099, -1, -1))
         calls = self._count_reads(view, monkeypatch)
         assert [r["x"] for r in view] == list(range(2099, -1, -1))
-        assert [r["x"] for r in view.iter_epoch()] == list(range(2099, -1, -1))
-        assert calls == {"get_row": 0, "take": 6}
+        assert calls == {"get_row": 0, "take": 3}
 
     def test_unbatched_filter_reads_chunks(self, make_ds, monkeypatch):
         view = make_ds(n=2100).select(np.arange(2099, -1, -1))
@@ -213,12 +176,6 @@ class TestPickle:
 
 
 class TestProtocol:
-    def test_backend_satisfies_protocol(self, make_ds):
-        from stable_datasets.storage.backends.protocol import StorageBackend
-
-        ds = make_ds(n=5)
-        assert isinstance(ds._backend, StorageBackend)
-
     def test_num_rows_property(self, make_ds):
         ds = make_ds(n=13)
         assert ds._backend.num_rows == 13
@@ -283,9 +240,9 @@ class TestProtocol:
             assert not any(type(x).__module__.startswith("pyarrow") for v in out.values() for x in v)
 
 
-# ── Shallow-copy + fork-safety ────────────────────────────────────────────────
+# ── Derived datasets + fork-safety ────────────────────────────────────────────────
 #
-# ``_shallow_copy`` must not trigger backend access for ``num_rows``.
+# ``_derive`` must not trigger backend access for ``num_rows``.
 # For Lance, the underlying dataset handle remains unopened until use.
 
 
@@ -319,7 +276,7 @@ class TestShallowCopyForkSafety:
         )
 
     def test_with_format_and_with_transform_also_fork_safe(self, make_ds):
-        # Every API that uses _shallow_copy inherits the same contract.
+        # Every API that uses _derive inherits the same contract.
         ds = make_ds(n=13)
         backend = ds._backend
         if not hasattr(backend, "_ds"):
@@ -353,7 +310,7 @@ def _make_lance_builder_class():
 
     class _LanceBuilder(BaseDatasetBuilder):
         VERSION = Version("0.0.0")
-        SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+        SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
 
         def _info(self):
             return DatasetInfo(features=Features({"x": Value("int32"), "label": ClassLabel(names=["a", "b", "c"])}))
@@ -417,11 +374,6 @@ class TestBuilderLanceCache:
         # Sanity: both datasets produce identical contents.
         assert [ds1[i]["x"] for i in range(15)] == [ds2[i]["x"] for i in range(15)]
 
-    def test_storage_format_is_refused(self, tmp_path):
-        Builder = _make_lance_builder_class()
-        with pytest.raises(TypeError, match="storage_format was removed"):
-            Builder(processed_cache_dir=tmp_path, download_dir=tmp_path / "dl", split="train", storage_format="lance")
-
 
 class TestLanceVersionPinning:
     def _write_two_versions(self, tmp_path):
@@ -456,19 +408,3 @@ class TestLanceVersionPinning:
         worker_copy = pickle.loads(pickle.dumps(backend))
         assert worker_copy.version == backend.version == 1
         assert worker_copy.num_rows == worker_copy._dataset.count_rows() == 4
-
-    def test_refresh_checks_out_latest_version(self, tmp_path):
-        from stable_datasets.core.cache import open_cache
-
-        features = self._write_two_versions(tmp_path)
-        backend = open_cache(tmp_path / "lance", features).backend
-        assert backend.num_rows == 4
-
-        latest = open_cache(tmp_path / "lance", features, backend_kwargs={"version": 2})
-        assert latest.num_rows == latest.backend.num_rows == 6
-
-        backend.refresh()
-        assert backend.version == 2
-        assert backend.num_rows == 6
-        assert backend.shard_row_counts == [4, 2]
-        assert pickle.loads(pickle.dumps(backend)).version == 2

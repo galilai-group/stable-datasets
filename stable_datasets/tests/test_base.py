@@ -16,7 +16,6 @@ from stable_datasets.core.schema import (
     Version,
     Video,
     VideoDecodeConfig,
-    collect_dataset_citations,
 )
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
@@ -26,7 +25,7 @@ class _TinyLocalBuilder(BaseDatasetBuilder):
     """A tiny local builder used to validate BaseDatasetBuilder return types."""
 
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
 
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -49,7 +48,7 @@ class _TinyDynamicSourceBuilder(BaseDatasetBuilder):
 
     def _source(self):
         # In real datasets this might depend on self.config; here it's static but computed at runtime.
-        return {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+        return DatasetSource(homepage="https://example.com", citation="TBD", assets={})
 
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -71,7 +70,7 @@ class _TinyDynamicSourceBuilder(BaseDatasetBuilder):
 
 class _TinyVideoBuilder(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
 
     def __init__(self, video_path, config_name: str | None = None, **kwargs):
         self.video_path = Path(video_path)
@@ -94,11 +93,11 @@ class _TinyBaseSplitBuilder(BaseDatasetBuilder):
     """Uses BaseDatasetBuilder's default _split_generators (SOURCE['assets'] + bulk_download)."""
 
     VERSION = Version("0.0.0")
-    SOURCE = {
-        "homepage": "https://example.com",
-        "citation": "TBD",
-        "assets": {"train": "https://example.com/train.bin", "test": "https://example.com/test.bin"},
-    }
+    SOURCE = DatasetSource(
+        homepage="https://example.com",
+        citation="TBD",
+        assets={"train": "https://example.com/train.bin", "test": "https://example.com/test.bin"},
+    )
 
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -159,7 +158,9 @@ class _TinyArchiveBuilder(BaseDatasetBuilder):
     """One archive asset holds several splits, so asset keys are not split names."""
 
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {"archive": "https://example.com/a.zip"}}
+    SOURCE = DatasetSource(
+        homepage="https://example.com", citation="TBD", assets={"archive": "https://example.com/a.zip"}
+    )
     split_generator_calls = 0
 
     def _info(self):
@@ -290,34 +291,15 @@ def test_normalize_download_info_preserves_explicit_downloadinfo():
     assert normalized is explicit
 
 
-def test_normalize_dataset_source_from_dict():
-    source = BaseDatasetBuilder._normalize_dataset_source(
-        {"homepage": "https://example.com", "citation": "TBD", "assets": {"train": "https://example.com/train.bin"}}
-    )
-    assert isinstance(source, DatasetSource)
-    assert isinstance(source.assets["train"], DownloadInfo)
-
-
-def test_collect_dataset_citations_deduplicates_in_order():
-    citations = collect_dataset_citations(
-        [
-            DatasetSource(homepage="https://a.example", citation="cite-a", assets={}),
-            DatasetSource(homepage="https://b.example", citation="cite-b", assets={}),
-            DatasetSource(homepage="https://c.example", citation="cite-a", assets={}),
-        ]
-    )
-    assert citations == ["cite-a", "cite-b"]
-
-
 def test_base_builder_requires_version():
     with pytest.raises(TypeError):
 
         class _MissingVersion(BaseDatasetBuilder):
-            SOURCE = {
-                "homepage": "https://example.com",
-                "citation": "TBD",
-                "assets": {"train": "https://example.com/train.bin"},
-            }
+            SOURCE = DatasetSource(
+                homepage="https://example.com",
+                citation="TBD",
+                assets={"train": "https://example.com/train.bin"},
+            )
 
             def _info(self):
                 return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -339,12 +321,36 @@ def test_base_builder_requires_source_or_source_override():
                 yield 0, {"x": 0}
 
 
-def test_base_builder_source_override_must_return_mapping(tmp_path):
+def test_dataset_source_validates_its_fields():
+    good = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    DatasetSource(**good)
+    for bad in (
+        {"homepage": ""},
+        {"citation": ""},
+        {"homepage": 123},
+        {"assets": "not-a-dict"},
+        {"assets": {"train": 5}},
+    ):
+        with pytest.raises(TypeError):
+            DatasetSource(**{**good, **bad})
+    with pytest.raises(TypeError):
+        DatasetSource(homepage="https://example.com", assets={})
+
+
+def test_base_builder_rejects_a_dict_source():
+    with pytest.raises(TypeError, match="DatasetSource"):
+
+        class _DictSource(BaseDatasetBuilder):
+            VERSION = Version("0.0.0")
+            SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+
+
+def test_base_builder_source_override_must_return_a_dataset_source(tmp_path):
     class _BadSource(BaseDatasetBuilder):
         VERSION = Version("0.0.0")
 
         def _source(self):
-            return "not-a-dict"
+            return {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
 
         def _info(self):
             return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -356,83 +362,10 @@ def test_base_builder_source_override_must_return_mapping(tmp_path):
         _BadSource(split="train", processed_cache_dir=str(tmp_path))
 
 
-def test_source_is_frozen_for_static_source():
-    with pytest.raises(TypeError):
-        _TinyLocalBuilder.SOURCE["homepage"] = "https://mutate.example.com"
-
-
-def test_base_builder_requires_source_homepage(tmp_path):
-    with pytest.raises(TypeError):
-
-        class _MissingHomepage(BaseDatasetBuilder):
-            VERSION = Version("0.0.0")
-            SOURCE = {"citation": "TBD", "assets": {}}
-
-            def _info(self):
-                return DatasetInfo(features=Features({"x": Value("int32")}))
-
-            def _split_generators(self):
-                return [SplitGenerator(name=Split.TRAIN, gen_kwargs={"n": 1})]
-
-            def _iter_examples(self, n):
-                yield 0, {"x": 0}
-
-
-def test_base_builder_requires_source_citation(tmp_path):
-    with pytest.raises(TypeError):
-
-        class _MissingCitation(BaseDatasetBuilder):
-            VERSION = Version("0.0.0")
-            SOURCE = {"homepage": "https://example.com", "assets": {}}
-
-            def _info(self):
-                return DatasetInfo(features=Features({"x": Value("int32")}))
-
-            def _split_generators(self):
-                return [SplitGenerator(name=Split.TRAIN, gen_kwargs={"n": 1})]
-
-            def _iter_examples(self, n):
-                yield 0, {"x": 0}
-
-
-def test_base_builder_requires_source_assets(tmp_path):
-    with pytest.raises(TypeError):
-
-        class _MissingDownloadUrls(BaseDatasetBuilder):
-            VERSION = Version("0.0.0")
-            SOURCE = {"homepage": "https://example.com", "citation": "TBD"}
-
-            def _info(self):
-                return DatasetInfo(features=Features({"x": Value("int32")}))
-
-            def _split_generators(self):
-                return [SplitGenerator(name=Split.TRAIN, gen_kwargs={"n": 1})]
-
-            def _iter_examples(self, n):
-                yield 0, {"x": 0}
-
-
-def test_base_builder_validates_source_field_types(tmp_path):
-    with pytest.raises(TypeError):
-
-        class _BadTypes(BaseDatasetBuilder):
-            VERSION = Version("0.0.0")
-            SOURCE = {"homepage": 123, "citation": object(), "assets": "not-a-dict"}
-
-            def _info(self):
-                return DatasetInfo(features=Features({"x": Value("int32")}))
-
-            def _split_generators(self):
-                return [SplitGenerator(name=Split.TRAIN, gen_kwargs={"n": 1})]
-
-            def _iter_examples(self, n):
-                yield 0, {"x": 0}
-
-
 def test_base_builder_empty_urls_raises(tmp_path):
     class _EmptyUrls(BaseDatasetBuilder):
         VERSION = Version("0.0.0")
-        SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+        SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
 
         def _info(self):
             return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -449,11 +382,11 @@ def test_base_builder_maps_val_to_validation(monkeypatch, tmp_path):
 
     class _ValSplit(BaseDatasetBuilder):
         VERSION = Version("0.0.0")
-        SOURCE = {
-            "homepage": "https://example.com",
-            "citation": "TBD",
-            "assets": {"val": "https://example.com/all.bin"},
-        }
+        SOURCE = DatasetSource(
+            homepage="https://example.com",
+            citation="TBD",
+            assets={"val": "https://example.com/all.bin"},
+        )
 
         def _info(self):
             return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -480,11 +413,11 @@ def test_base_builder_deduplicates_urls(monkeypatch, tmp_path):
 
     class _SharedUrl(BaseDatasetBuilder):
         VERSION = Version("0.0.0")
-        SOURCE = {
-            "homepage": "https://example.com",
-            "citation": "TBD",
-            "assets": {"train": "https://example.com/file.bin", "test": "https://example.com/file.bin"},
-        }
+        SOURCE = DatasetSource(
+            homepage="https://example.com",
+            citation="TBD",
+            assets={"train": "https://example.com/file.bin", "test": "https://example.com/file.bin"},
+        )
 
         def _info(self):
             return DatasetInfo(features=Features({"x": Value("int32")}))
@@ -548,30 +481,6 @@ def test_base_builder_accepts_mixed_asset_specs(monkeypatch, tmp_path):
     inst.__init__()
     _ = inst._split_generators()
     assert [type(url).__name__ for url in seen["urls"]] == ["DownloadInfo", "DownloadInfo"]
-
-
-def test_stable_dataset_getitem(tmp_path):
-    """Verify StableDataset supports integer indexing and returns correct values."""
-    ds = _TinyLocalBuilder(split="train", processed_cache_dir=str(tmp_path))
-    assert ds[0] == {"x": 0}
-    assert ds[1] == {"x": 1}
-    assert ds[2] == {"x": 2}
-
-
-def test_stable_dataset_train_test_split(tmp_path):
-    """Verify StableDataset.train_test_split produces correct sizes."""
-    ds = _TinyLocalBuilder(split="train", processed_cache_dir=str(tmp_path))
-    splits = ds.train_test_split(test_size=0.34, seed=42)
-    assert "train" in splits
-    assert "test" in splits
-    assert len(splits["train"]) + len(splits["test"]) == 3
-
-
-def test_stable_dataset_features_property(tmp_path):
-    """Verify .features returns the Features dict."""
-    ds = _TinyLocalBuilder(split="train", processed_cache_dir=str(tmp_path))
-    assert "x" in ds.features
-    assert isinstance(ds.features["x"], Value)
 
 
 # STABLE_DATASETS_CACHE_DIR env variable tests
@@ -1292,17 +1201,3 @@ def test_download_does_not_retry_client_errors(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs"):
             download("https://example.com/f.bin", dest_folder=tmp_path, progress_bar=False)
     assert len(session.requests) == 1
-
-
-def test_builders_use_iter_examples_hook():
-    import stable_datasets  # noqa: F401  (loads every builder module)
-
-    def subclasses(cls):
-        for sub in cls.__subclasses__():
-            yield sub
-            yield from subclasses(sub)
-
-    builders = [cls for cls in subclasses(BaseDatasetBuilder) if ".tests" not in cls.__module__]
-    assert len(builders) > 50
-    assert not [cls.__name__ for cls in [BaseDatasetBuilder, *builders] if hasattr(cls, "_generate_examples")]
-    assert all(cls._iter_examples is not BaseDatasetBuilder._iter_examples for cls in builders)

@@ -212,19 +212,6 @@ def open_cache(
     return opened
 
 
-def read_lance_cache_meta(cache_dir: str | Path, storage_options: dict | None = None) -> LanceCacheMeta:
-    """Read metadata from a Lance-format cache directory.
-
-    Returns a :class:`LanceCacheMeta` with the cached row count and
-    schema fingerprint populated from ``_metadata.json``. Deliberately
-    does NOT open the underlying Lance dataset: that would initialize
-    Lance's tokio runtime in the caller's process, which is a
-    DataLoader-fork footgun. Row count comes from the metadata file,
-    not from ``ds.count_rows()``.
-    """
-    return lance_cache_meta(_read_metadata(cache_dir, storage_options), cache_dir)
-
-
 def lance_cache_meta(raw: dict, cache_dir: str | Path) -> LanceCacheMeta:
     """A :class:`LanceCacheMeta` from the ``_metadata.json`` of a Lance cache, after its format checks."""
     if raw.get("format") != "lance":

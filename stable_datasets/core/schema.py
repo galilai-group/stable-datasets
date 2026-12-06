@@ -6,11 +6,11 @@ Each feature type maps itself to a PyArrow type, the schema of its column in a L
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from collections.abc import Sequence as ABCSequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Literal, NewType, Protocol
+from typing import Any, Literal, Protocol
 
 import pyarrow as pa
 
@@ -51,7 +51,6 @@ __all__ = [
     "Series",
     "Text",
     "Tokens",
-    "URL",
     "Value",
     "Version",
     "Video",
@@ -61,7 +60,6 @@ __all__ = [
     "VideoRef",
     "VideoStorage",
     "Volume",
-    "collect_dataset_citations",
 ]
 
 
@@ -114,18 +112,14 @@ class DownloadInfo:
             raise TypeError("DownloadInfo.filename must be a string when provided.")
 
 
-URL = NewType("URL", str)
-
-
 @dataclass(frozen=True)
 class DatasetSource(Mapping[str, object]):
     """Typed source and download metadata for one dataset builder."""
 
-    homepage: URL | str
+    homepage: str
     assets: dict[str, DownloadInfo | str]
     citation: str
     license: str = ""
-    checksums: dict[str, str] | None = None
 
     def __post_init__(self):
         if not isinstance(self.homepage, str) or not self.homepage:
@@ -150,25 +144,8 @@ class DatasetSource(Mapping[str, object]):
                     f"DatasetSource.assets['{key}'] must be a URL string or DownloadInfo, got {type(value).__name__}."
                 )
 
-        normalized_checksums = None
-        if self.checksums is not None:
-            if not isinstance(self.checksums, Mapping):
-                raise TypeError("DatasetSource.checksums must be a mapping when provided.")
-            normalized_checksums = {}
-            for key, value in self.checksums.items():
-                if not isinstance(key, str) or not key:
-                    raise TypeError("DatasetSource.checksums keys must be non-empty strings.")
-                if not isinstance(value, str) or not value:
-                    raise TypeError("DatasetSource.checksums values must be non-empty strings.")
-                normalized_checksums[key] = value
-
         object.__setattr__(self, "homepage", str(self.homepage))
         object.__setattr__(self, "assets", MappingProxyType(normalized_assets))
-        object.__setattr__(
-            self,
-            "checksums",
-            None if normalized_checksums is None else MappingProxyType(normalized_checksums),
-        )
 
     def __getitem__(self, key: str) -> object:
         if key == "homepage":
@@ -179,8 +156,6 @@ class DatasetSource(Mapping[str, object]):
             return self.citation
         if key == "license":
             return self.license
-        if key == "checksums":
-            return self.checksums
         raise KeyError(key)
 
     def __iter__(self) -> Iterator[str]:
@@ -189,29 +164,15 @@ class DatasetSource(Mapping[str, object]):
         yield "citation"
         if self.license:
             yield "license"
-        if self.checksums is not None:
-            yield "checksums"
 
     def __len__(self) -> int:
-        return 3 + int(bool(self.license)) + int(self.checksums is not None)
+        return 3 + int(bool(self.license))
 
     def get(self, key: str, default=None):
         try:
             return self[key]
         except KeyError:
             return default
-
-
-def collect_dataset_citations(sources: Iterable[DatasetSource | Mapping[str, object]]) -> list[str]:
-    """Collect unique citation strings in stable first-seen order."""
-    citations = []
-    seen = set()
-    for source in sources:
-        citation = source["citation"] if isinstance(source, Mapping) else source.citation
-        if citation not in seen:
-            seen.add(citation)
-            citations.append(citation)
-    return citations
 
 
 class VideoDecodeFn(Protocol):
@@ -252,7 +213,7 @@ class VideoDecodeConfig:
     column: str = "video"
     sampling: Literal["uniform", "random", "center", "start"] = "uniform"
     frame_stride: int = 1
-    decoder: Literal["torchcodec", "decord", "cv2"] = "torchcodec"
+    decoder: Literal["torchcodec", "cv2"] = "torchcodec"
     output: Literal["torch", "numpy"] = "torch"
     layout: Literal["TCHW", "CTHW", "THWC"] = "TCHW"
     dtype: Literal["float32", "uint8"] = "float32"
@@ -280,7 +241,7 @@ class VideoDecodeConfig:
         if not isinstance(self.column, str) or not self.column:
             raise TypeError("column must be a non-empty string.")
         _validate_literal("sampling", self.sampling, {"uniform", "random", "center", "start"})
-        _validate_literal("decoder", self.decoder, {"torchcodec", "decord", "cv2"})
+        _validate_literal("decoder", self.decoder, {"torchcodec", "cv2"})
         _validate_literal("output", self.output, {"torch", "numpy"})
         _validate_literal("layout", self.layout, {"TCHW", "CTHW", "THWC"})
         _validate_literal("dtype", self.dtype, {"float32", "uint8"})

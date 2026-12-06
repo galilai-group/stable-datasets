@@ -26,7 +26,7 @@ class Decoder:
     ``"nvjpeg"``
         torchvision decode_jpeg on CUDA: nvJPEG's batched decode, on the NVJPG engines where the GPU has them, else on
         the CUDA cores with Huffman decoding on this process's CPU (per-MCU chroma upsampling, which the splice
-        needs); alias "tv"
+        needs)
     ``"triton"``
         stable_datasets.codecs.gpu_jpeg: the whole decode in Triton kernels on the CUDA cores, entropy decoding included
         (one lane per MCU), for restart-coded frames (converted stores); libjpeg-turbo's pixels with plain upsampling,
@@ -34,7 +34,7 @@ class Decoder:
     """
 
     def __init__(self, kind="nvjpeg", device="cuda", exact=False):
-        self.kind = {"tv": "nvjpeg"}.get(kind, kind)
+        self.kind = kind
         if self.kind not in ("nvjpeg", "triton", "cpu"):
             raise ValueError(f"unknown decoder {kind!r}: nvjpeg, triton or cpu")
         self.device, self.exact = device, exact
@@ -72,9 +72,6 @@ def decoders(spec):
     out = {}
     for part in [p.strip() for p in spec.split(",") if p.strip()]:
         kind, _, n = part.partition(":")
-        kind = {"tv": "nvjpeg"}.get(kind, kind)
-        if kind in ("hw", "nvjpg", "engines"):
-            raise ValueError(f"{spec!r}: the hw decoder was removed; nvjpeg already decodes on the NVJPG engines")
         if kind not in ("nvjpeg", "triton", "cpu", "nvdec"):
             raise ValueError(f"unknown decoder {kind!r} in {spec!r}: nvjpeg, triton, cpu or nvdec")
         out[kind] = None if n in ("", "auto") else int(n)

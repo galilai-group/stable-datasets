@@ -15,12 +15,13 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa  # noqa: TID251
+import pyarrow.parquet as pq  # noqa: TID251
 from obstore.store import LocalStore
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
 from stable_datasets import StableDataset, stream_shards, write_lance
-from stable_datasets.storage.parquet_shards import write_parquet_shard
 
 
 N_SHARDS, PER_SHARD = 4, 25
@@ -49,8 +50,15 @@ def write_parquet_shards(root: Path) -> None:
     root.mkdir(parents=True)
     for s in range(N_SHARDS):
         ids = list(range(s * PER_SHARD, (s + 1) * PER_SHARD))
-        columns = {"image": [png(i) for i in ids], "label": [i % 10 for i in ids], "id": ids}
-        write_parquet_shard(root / f"train-{s:05d}.parquet", columns, image_columns=("image",), row_group_size=10)
+        image = pa.struct([("bytes", pa.binary()), ("path", pa.string())])  # HuggingFace's image column layout
+        table = pa.table(
+            {
+                "image": pa.array([{"bytes": png(i), "path": None} for i in ids], type=image),
+                "label": pa.array([i % 10 for i in ids]),
+                "id": pa.array(ids),
+            }
+        )
+        pq.write_table(table, root / f"train-{s:05d}.parquet", row_group_size=10)
 
 
 def ids_of(batches) -> list[int]:
