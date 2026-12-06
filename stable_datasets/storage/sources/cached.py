@@ -423,7 +423,7 @@ class CachedSource:
                     body = json.load(f)
                 if body.get("file") != ident or body.get("unit") != unit or "version" not in body:
                     continue
-                stamp = os.path.getmtime(meta)
+                stamp = body.get("created_ns", os.stat(meta).st_mtime_ns)
                 if best is None or stamp > best[0]:
                     best = (stamp, int(body["size"]), body["version"])
             except (OSError, ValueError, KeyError, TypeError):
@@ -452,6 +452,7 @@ class CachedSource:
                 "size": size,
                 "unit": unit,
                 "version": self._origin(fid)[1],
+                "created_ns": time.time_ns(),
                 "evictable": True,
             }
             _atomic_write(meta, json.dumps(body).encode())

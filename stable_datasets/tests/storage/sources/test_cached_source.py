@@ -814,6 +814,29 @@ def test_a_cold_cache_still_raises_when_the_origin_is_unreachable(tmp_path):
     offline.close()
 
 
+def test_the_newest_cached_version_is_found_even_when_the_metadata_files_share_a_timestamp(tmp_path):
+    pytest.importorskip("obstore")
+    data = tmp_path / "data"
+    data.mkdir()
+    path = data / "f.bin"
+    shared = tmp_path / "cache"
+    old, new = b"o" * 3000, b"n" * 5000
+    path.write_bytes(old)
+    cached = _object_cached(data, "f.bin", shared)
+    assert _read_all(cached, 0, len(old)) == old
+    cached.close()
+    _rewrite(path, new)
+    cached = _object_cached(data, "f.bin", shared)
+    assert _read_all(cached, 0, len(new)) == new
+    cached.close()
+    for meta in shared.glob("*/meta.json"):
+        os.utime(meta, ns=(1, 1))
+    offline = _unreachable(_object_cached(data, "f.bin", shared))
+    with pytest.warns(Warning):
+        assert _read_all(offline, 0, len(new)) == new
+    offline.close()
+
+
 def test_an_overwritten_object_is_served_as_its_newest_cached_version_while_offline(tmp_path):
     pytest.importorskip("obstore")
     data = tmp_path / "data"
