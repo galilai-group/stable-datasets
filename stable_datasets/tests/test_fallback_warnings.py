@@ -1,11 +1,12 @@
-"""``PerformanceWarning``: every fallback warns once per reason with a fix, shows up in ``explain()``, and the
-zero-compile CPU paths (``os.pread`` thread pool, Pillow JPEG encoding, numba re-coding) work on a node with no
-compiler, no libjpeg headers and no ``jpegtran``."""
+"""``PerformanceWarning``: every fallback warns once per reason with a fix and shows up in ``explain()``, and the
+``os.pread`` thread pool works on a node with no compiler. What has no slower equivalent (the ``jpeg_restart`` C helper,
+PyAV) raises with what to install."""
 
 from __future__ import annotations
 
 import io
 import os
+import sys
 import threading
 import time
 import types
@@ -18,8 +19,9 @@ from PIL import Image
 
 import stable_datasets
 from stable_datasets import PerformanceWarning
-from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_restart, reset_image_prep_stats, video_decode
+from stable_datasets.codecs import ImagePrep, jpeg_restart, video_decode
 from stable_datasets.codecs import volume as volume_codec
+from stable_datasets.codecs.video import decode_gops
 from stable_datasets.core import _native
 from stable_datasets.core.fallbacks import active_fallbacks, reset_fallbacks, warn_once
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner
@@ -35,7 +37,7 @@ def messages(rec):
 
 @pytest.fixture
 def no_compiler(monkeypatch, tmp_path):
-    """Call it to turn this process into a clean SLURM node: no ``cc``, no ``jpegtran``, no prebuilt or cached helper."""
+    """Call it to turn this process into a clean SLURM node: no ``cc`` and no prebuilt or cached helper."""
 
     def activate():
         empty = tmp_path / "empty-bin"
@@ -290,116 +292,50 @@ def restart_interval(data):
     return int.from_bytes(data[at + 4 : at + 6], "big") if 0 <= at < data.find(b"\xff\xda") else 0
 
 
-@pytest.mark.parametrize("interval", [1, 3])
-def test_encode_without_a_compiler_is_bit_identical_to_the_c_encoder(no_compiler, interval):
-    rgb = np.stack([photo(i) for i in range(3)])
-    reference = jpeg_restart.encode(rgb, 88, interval) if c_helpers_built() else None
+def assert_install_hint(err):
+    assert "jpeg_restart" in str(err.value)
+    assert "install a C compiler" in str(err.value) and "libjpeg-turbo8-dev" in str(err.value)
+
+
+def test_encode_without_a_compiler_raises_with_the_install_hint(no_compiler):
     no_compiler()
-    with pytest.warns(PerformanceWarning, match="Pillow") as rec:
-        out, off = jpeg_restart.encode(rgb, 88, interval)
-    assert len(messages(rec)) == 1
-    assert "install a C compiler" in messages(rec)[0] and "libjpeg-turbo8-dev" in messages(rec)[0]
-    assert len(off) == 4
-    for i in range(3):
-        frame = out[off[i] : off[i + 1]].tobytes()
-        assert restart_interval(frame) == interval
-        assert np.asarray(Image.open(io.BytesIO(frame))).shape == rgb[i].shape
-        assert np.abs(np.asarray(Image.open(io.BytesIO(frame))).astype(int) - rgb[i]).mean() < 8
-    if reference is not None:
-        np.testing.assert_array_equal(out, reference[0])
-        np.testing.assert_array_equal(off, reference[1])
+    with pytest.raises(OSError) as err:
+        jpeg_restart.encode(photo(0)[None], 88, 3)
+    assert_install_hint(err)
 
 
-def test_encode_warns_once_per_process(no_compiler):
-    no_compiler()
-    rgb = photo(0)[None]
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        for _ in range(3):
-            jpeg_restart.encode(rgb)
-    assert len(messages(rec)) == 1
-
-
-def test_encode_with_a_pillow_that_ignores_restart_blocks_uses_simplejpeg(no_compiler, monkeypatch):
-    pytest.importorskip("simplejpeg")
-    no_compiler()
-    monkeypatch.setattr(jpeg_restart, "_pillow_restart", lambda *a: None)
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        out, off = jpeg_restart.encode(photo(1)[None], 90)
-    frame = out[off[0] : off[1]].tobytes()
-    assert restart_interval(frame) == 1
-    assert np.asarray(Image.open(io.BytesIO(frame))).shape == (48, 64, 3)
-    assert {"native:jpeg_restart:encode", "native:jpeg_restart:recode"} <= set(active_fallbacks())
-    assert all("numba" in m or "Pillow" in m or "jpegtran" in m for m in messages(rec))
-
-
-def test_recode_without_a_compiler_uses_numba_and_stays_lossless(no_compiler):
-    pytest.importorskip("numba")
+def test_recode_without_a_compiler_raises_with_the_install_hint(no_compiler):
     data = jpeg_bytes(photo(2), quality=85)
     buf, off = np.frombuffer(data, np.uint8), np.array([0, len(data)], np.int64)
-    reference = jpeg_restart.to_restart(buf, off) if c_helpers_built() else None
     no_compiler()
-    with pytest.warns(PerformanceWarning, match="numba") as rec:
-        out, out_off, status = jpeg_restart.to_restart(buf, off)
-    assert status.tolist() == [0] and len(messages(rec)) == 1
-    frame = out[: out_off[1]].tobytes()
-    assert restart_interval(frame) == 1
-    np.testing.assert_array_equal(np.asarray(Image.open(io.BytesIO(frame))), np.asarray(Image.open(io.BytesIO(data))))
-    if reference is not None:
-        np.testing.assert_array_equal(out, reference[0])
+    with pytest.raises(OSError) as err:
+        jpeg_restart.to_restart(buf, off)
+    assert_install_hint(err)
 
 
-def test_recode_with_neither_a_compiler_nor_jpegtran_says_what_to_install(no_compiler, monkeypatch):
-    pytest.importorskip("numba")
-    progressive = jpeg_bytes(photo(3), quality=80, progressive=True)
-    buf, off = np.frombuffer(progressive, np.uint8), np.array([0, len(progressive)], np.int64)
+def test_the_missing_helper_error_is_raised_on_every_call_and_names_numba_only_when_it_is_missing(
+    no_compiler, monkeypatch
+):
+    data = jpeg_bytes(photo(3), quality=80, progressive=True)
+    buf, off = np.frombuffer(data, np.uint8), np.array([0, len(data)], np.int64)
     no_compiler()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", PerformanceWarning)
-        with pytest.raises(OSError, match="jpegtran") as err:
+    for _ in range(3):
+        with pytest.raises(OSError, match="install a C compiler"):
             jpeg_restart.to_restart(buf, off)
-    assert "apt install libjpeg-turbo-progs" in str(err.value)
+    assert not active_fallbacks()
     monkeypatch.setattr(jpeg_restart, "numba", None)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", PerformanceWarning)
-        with pytest.raises(OSError, match="pip install numba"):
-            jpeg_restart.to_restart(buf, off)
+    monkeypatch.setattr(jpeg_restart, "_restart_err", None)
+    with pytest.raises(OSError, match="pip install numba"):
+        jpeg_restart.to_restart(buf, off)
 
 
-def test_image_prep_recodes_baseline_and_decodes_progressive_without_a_compiler(no_compiler):
-    pytest.importorskip("numba")
+def test_image_prep_needs_the_helper_to_recode_or_encode(no_compiler):
     baseline = jpeg_bytes(photo(4), quality=90)
-    progressive = jpeg_bytes(photo(5), quality=90, progressive=True)
     no_compiler()
-    reset_image_prep_stats()
-    prep = ImagePrep()
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        out_b = prep(baseline)
-        out_p = prep(progressive)
-        prep(progressive)
-    assert restart_interval(out_b) == 1 and restart_interval(out_p) == 1
-    np.testing.assert_array_equal(
-        np.asarray(Image.open(io.BytesIO(out_b))), np.asarray(Image.open(io.BytesIO(baseline)))
-    )
-    assert np.asarray(Image.open(io.BytesIO(out_p))).shape == (48, 64, 3)
-    keys = set(active_fallbacks())
-    assert {"native:jpeg_restart:recode", "native:jpeg_restart:encode"} <= keys
-    # the header pass sends a progressive frame straight to the decode path, so no lossless re-code is attempted
-    assert "imageprep:lossy-recode" not in keys and not [m for m in messages(rec) if "lossy" in m]
-    assert image_prep_stats() == {"passthrough": 0, "recode": 1, "decoded": 2}
-
-
-def test_image_prep_resizes_and_encodes_without_a_compiler(no_compiler):
-    no_compiler()
-    prep = ImagePrep(max_side=32, quality=80, restart_interval=2)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", PerformanceWarning)
-        out = prep(photo(6, 96, 128))
-    img = Image.open(io.BytesIO(out))
-    assert img.size == (32, 24) and restart_interval(out) == 2
-    img.load()
+    with pytest.raises(OSError, match="install a C compiler"):
+        ImagePrep()(baseline)
+    with pytest.raises(OSError, match="install a C compiler"):
+        ImagePrep(max_side=32, quality=80, restart_interval=2)(photo(6, 96, 128))
 
 
 # ---- GPU / codec accelerator fallbacks ----------------------------------------------------------------------------
@@ -455,17 +391,10 @@ def test_missing_triton_warns_once_for_cuda_view_tensors(monkeypatch):
     assert len(messages(rec)) == 1 and "pip install triton" in messages(rec)[0]
 
 
-def test_missing_pyav_warns_once_and_uses_the_reference_decoder(monkeypatch):
-    monkeypatch.setattr(video_decode, "_have_av", lambda: False)
-    monkeypatch.setattr(video_decode, "_clips", lambda *a: [])
-    monkeypatch.setattr(video_decode, "_canvas_shape", lambda *a: (0, 1, 1, 1))
-    monkeypatch.setattr(video_decode, "_canvas_of", lambda plan, planner, canvas: canvas)
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        for _ in range(3):
-            video_decode.fast_decode_h264_cpu(None, None, None, None)
-    assert len(messages(rec)) == 1
-    assert "PyAV" in messages(rec)[0] and "pip install av" in messages(rec)[0]
+def test_decoding_h264_on_the_cpu_without_pyav_raises_an_import_error_with_the_install_hint(monkeypatch):
+    monkeypatch.setitem(sys.modules, "av", None)
+    with pytest.raises(ImportError, match="pip install av"):
+        decode_gops(np.zeros(0, np.uint8), [], [])
 
 
 def test_gpu_h264_batch_the_triton_decoder_cannot_take_warns_once_per_reason(monkeypatch):

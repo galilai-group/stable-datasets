@@ -8,8 +8,9 @@ read-only, over quota or ``noexec``, into ``<tempdir>/stable-datasets-<uid>`` (n
     lib = _native.load("jpeg_restart.c", libs=["jpeg"], csrc_dir=..., prebuilt_dir=...)
 
 ``NATIVE_CFLAGS`` replaces ``-O2``, e.g. ``"-O1 -g -fsanitize=address"`` for the fuzz tests (a separate build in the
-cache). Where they cannot be built (no C compiler or libjpeg headers), callers fall back to slower paths that need
-neither, and emit one ``PerformanceWarning`` per reason (``fallback()``).
+cache). Where they cannot be built (no C compiler or libjpeg headers), callers with a slower path that needs neither
+(``pread_many``) use it and emit one ``PerformanceWarning`` per reason (``fallback()``); the others raise
+:class:`HelperUnavailableError`, which says what to install.
 """
 
 import ctypes
@@ -20,6 +21,10 @@ import subprocess
 import tempfile
 
 from .fallbacks import warn_once
+
+
+class HelperUnavailableError(OSError):
+    """A C helper with no slower equivalent could not be loaded: an environment problem, never a bad item."""
 
 
 def _flags(libs):

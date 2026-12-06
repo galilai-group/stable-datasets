@@ -55,7 +55,7 @@ def test_cifar10_1_reopens_cache_without_downloading(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(cifar10_1_module, "bulk_download", lambda *args, **kwargs: [images_path, labels_path])
     cache_args = {"download_dir": tmp_path / "downloads", "processed_cache_dir": tmp_path / "processed"}
-    dataset = CIFAR10_1(split="test", **cache_args)
+    dataset = CIFAR10_1(split="test", **cache_args).download()
 
     def fail_download(*args, **kwargs):
         pytest.fail("Reopening the processed cache must not download again")

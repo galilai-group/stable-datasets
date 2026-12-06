@@ -85,7 +85,9 @@ def fake_build(tmp_path_factory):
     _write_fake_archive(archive_path)
     with pytest.MonkeyPatch.context() as mp:
         requested = _patch_download(mp, archive_path)
-        ds = ImageNetV2(split="test", download_dir=root / "downloads", processed_cache_dir=root / "processed")
+        ds = ImageNetV2(
+            split="test", download_dir=root / "downloads", processed_cache_dir=root / "processed"
+        ).download()
     return {"ds": ds, "root": root, "archive_path": archive_path, "requested": requested}
 
 

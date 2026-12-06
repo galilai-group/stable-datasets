@@ -33,6 +33,7 @@ packages = { find = { include = ["stable_datasets*"] } }
 
 [tool.setuptools.package-data]
 "stable_datasets.codecs" = ["csrc/*.c"]
+"stable_datasets.images" = ["*.png"]
 "stable_datasets.storage.sources" = ["csrc/*.c"]
 
 [tool.setuptools.dynamic]

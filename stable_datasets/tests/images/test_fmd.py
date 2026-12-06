@@ -84,9 +84,16 @@ def _mock_download(monkeypatch, tmp_path, archive_path):
     monkeypatch.setattr(utils, "bulk_download", local_download)
 
 
+def _built(datasets):
+    """A builder returns an unbuilt split lazily: build it now, so a bad archive fails here and not on first access."""
+    if isinstance(datasets, StableDataset):
+        return datasets.download()
+    return StableDatasetDict({name: ds.download() for name, ds in datasets.items()})
+
+
 def _load(monkeypatch, tmp_path, archive_path, *, split="train"):
     _mock_download(monkeypatch, tmp_path, archive_path)
-    return FMD(processed_cache_dir=tmp_path / "processed", download_dir=tmp_path / "downloads", split=split)
+    return _built(FMD(processed_cache_dir=tmp_path / "processed", download_dir=tmp_path / "downloads", split=split))
 
 
 def _forbid_raw_assets(monkeypatch):

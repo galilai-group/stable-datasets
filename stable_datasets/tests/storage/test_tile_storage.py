@@ -743,4 +743,4 @@ def test_tile_modules_never_import_arrow_or_lance(path):
         for a in (n.names if isinstance(n, ast.Import) else [None])
         if not (isinstance(n, ast.ImportFrom) and n.level)
     }
-    assert not imported & {"pyarrow", "lance"}, "Arrow stays inside rows.py and lance_arrays.py (ruff TID251)"
+    assert not imported & {"pyarrow", "lance"}, "Arrow stays inside the storage backends (ruff TID251)"

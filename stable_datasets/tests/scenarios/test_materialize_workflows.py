@@ -26,6 +26,7 @@ from stable_datasets import (
     BaseDatasetBuilder,
     ClassLabel,
     DatasetInfo,
+    DatasetSource,
     Features,
     Image,
     MaterializeWarning,
@@ -68,7 +69,7 @@ def _jpeg(i: int, size=(64, 48)) -> bytes:
 
 class Pictures(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="TBD")
     calls: list = []
 
     def _info(self):

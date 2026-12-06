@@ -82,12 +82,11 @@ Clip loaders
 - ``mode="random"`` (default) draws a start frame per visit; ``"uniform"`` and ``"strided"`` (every ``hop``
   frames) give ``clips`` fixed windows per video, one sampling row each, so an ``EpochSampler`` covers every window
   once per epoch.
-- ``codec="mp4"`` reads GOP-aligned byte ranges: a window seeks to the nearest keyframe and fetches only the GOPs it
+- ``codec="h264"`` reads GOP-aligned byte ranges: a window seeks to the nearest keyframe and fetches only the GOPs it
   needs (``_clips.h264.npz`` indexes the stored blobs, no copy). ``codec="jpeg"`` packs every frame's restart-coded
   scan data in ``_clips.jpeg.bin``, so a window reads its frames, and a ``PatchMask(tubelet_size=t)`` loader fetches
   and decodes only the frames and MCU blocks the kept tubelets touch.
-- FAST entries: ``video.h264_cpu_av`` (PyAV; bit-exact planes, RGB of each clip's box in one numba pass, pure-Python
-  fallback without PyAV), ``video.h264_gpu_triton`` (a CPU worker builds the batch's slice table from the slice index;
+- FAST entries: ``video.h264_cpu_av`` (PyAV, required; bit-exact planes, RGB of each clip's box in one numba pass), ``video.h264_gpu_triton`` (a CPU worker builds the batch's slice table from the slice index;
   the main process copies the bytes to the device once, removes the emulation prevention bytes there, parses all
   slices with one 8-lane kernel per slice, reconstructs the GOPs step by step and writes the RGB canvas with one
   fused kernel; scratch buffers are pooled across batches; within +-1 of the reference), ``video.jpeg_cpu_canvas`` and

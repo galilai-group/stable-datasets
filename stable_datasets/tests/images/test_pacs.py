@@ -63,7 +63,7 @@ def fake_pacs(tmp_path, monkeypatch):
     monkeypatch.setattr(pacs_module, "bulk_download", lambda infos, dest_folder: [files[i.filename] for i in infos])
 
     def load(split, config_name=None):
-        return PACS(split=split, config_name=config_name, processed_cache_dir=str(tmp_path / "cache"))
+        return PACS(split=split, config_name=config_name, processed_cache_dir=str(tmp_path / "cache")).download()
 
     return load
 

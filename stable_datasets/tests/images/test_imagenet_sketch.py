@@ -75,7 +75,9 @@ def fake_build(tmp_path_factory):
     zip_path = _write_zip(root / "ImageNet-Sketch.zip", FAKE_ENTRIES)
     with pytest.MonkeyPatch.context() as mp:
         requested = _patch_download(mp, zip_path)
-        ds = ImageNetSketch(split="test", download_dir=root / "downloads", processed_cache_dir=root / "processed")
+        ds = ImageNetSketch(
+            split="test", download_dir=root / "downloads", processed_cache_dir=root / "processed"
+        ).download()
     return {"ds": ds, "requested": requested, "root": root, "zip_path": zip_path}
 
 

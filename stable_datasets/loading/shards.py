@@ -56,7 +56,7 @@ from typing import Any, Literal
 import numpy as np
 
 from ..core.fallbacks import warn_once
-from ..core.formatting import TorchFormatter
+from ..core.formatting import Formatter
 from ..core.quarantine import FAILED, ErrorPolicy
 from ..core.quarantine import report as quarantine_report
 from ..core.schema import Features
@@ -325,7 +325,7 @@ class ShardStream:
         self._shards_key = hashlib.sha1("\n".join(s.uri for s in self.shards).encode()).hexdigest()[:16]
 
         self.stored_features: Features = self._probe(features, _columns, _fields)
-        self._formatter = TorchFormatter(self.stored_features)
+        self._formatter = Formatter("torch", self.stored_features)
 
         optimization = resolve_optimization(optimize, disable, reference)
         eff_backend, eff_layout = _resolve_backend(backend, layout)

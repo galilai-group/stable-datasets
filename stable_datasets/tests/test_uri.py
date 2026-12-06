@@ -8,7 +8,7 @@ import pytest
 
 from stable_datasets.core import _uri
 from stable_datasets.core.cache import open_cache
-from stable_datasets.core.schema import DatasetInfo, Features, Value, Version, Video
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.storage.backends.lance_rows import LanceBackend
@@ -110,7 +110,7 @@ def test_video_frames_cache_through_file_uri(tmp_path, monkeypatch):
 
 class _UriBuilder(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="TBD")
 
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))

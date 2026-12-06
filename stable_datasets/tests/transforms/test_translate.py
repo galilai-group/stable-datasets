@@ -193,8 +193,16 @@ def test_mock_torchaudio_lowers_to_native_audio_ops_and_declines_unsafe_paramete
         assert isinstance(out, _UnmarkedCallable) and reason in out.untranslated_reason, reason
 
 
+def _torchaudio():
+    try:
+        import torchaudio
+    except (ImportError, OSError) as error:
+        pytest.skip(f"torchaudio is not usable here: {error}")
+    return torchaudio
+
+
 def test_real_torchaudio_masks_lower_to_native_ops_with_the_same_mask_envelope():
-    ta = pytest.importorskip("torchaudio")
+    ta = _torchaudio()
     time_ext, freq_ext = ta.transforms.TimeMasking(30), ta.transforms.FrequencyMasking(8)
     _fused_clean(time_ext, freq_ext)
     t_op, f_op = _lowered(time_ext), _lowered(freq_ext)
@@ -226,7 +234,7 @@ def test_real_torchaudio_masks_lower_to_native_ops_with_the_same_mask_envelope()
     "kwargs", [{"gain": 0.5}, {"gain": -6.0, "gain_type": "db"}, {"gain": 0.25, "gain_type": "power"}, {"gain": 1.0}]
 )
 def test_real_torchaudio_vol_lowers_to_random_gain_and_matches_exactly(kwargs):
-    ta = pytest.importorskip("torchaudio")
+    ta = _torchaudio()
     ext = ta.transforms.Vol(**kwargs)
     op = _lowered(ext)
     assert isinstance(op, audio.RandomGain) and op.translated_from == "torchaudio.transforms.Vol"
@@ -240,7 +248,7 @@ def test_real_torchaudio_vol_lowers_to_random_gain_and_matches_exactly(kwargs):
 
 
 def test_real_torchaudio_amplifying_vol_and_mel_spectrogram_are_not_lowered():
-    ta = pytest.importorskip("torchaudio")
+    ta = _torchaudio()
     loud = _lowered(ta.transforms.Vol(gain=2.0))
     assert isinstance(loud, _UnmarkedCallable) and "clamps" in loud.untranslated_reason
     mel = _lowered(ta.transforms.MelSpectrogram(sample_rate=16000, n_fft=400, n_mels=64))

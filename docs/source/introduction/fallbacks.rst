@@ -57,21 +57,6 @@ What falls back, and what to install
      - A thread pool of ``os.preadv`` calls: the GIL is released inside each read, concurrency stays bounded by
        ``threads``, the bytes are identical
      - ``apt install build-essential``
-   * - ``jpeg_restart`` C helper (no ``gcc`` or libjpeg headers): re-coding
-     - The ``numba`` port of the fast re-coder (identical bytes), ``jpegtran`` for frames it cannot take
-     - ``pip install numba``, ``apt install libjpeg-turbo-progs``, or ``libjpeg-turbo8-dev`` plus a compiler
-   * - the same helper: ``ImagePrep`` / ``jpeg_restart.encode``
-     - Pillow's prebuilt libjpeg, one frame at a time, with ``restart_marker_blocks`` (identical bytes to the C
-       encoder); ``simplejpeg`` plus re-coding on a Pillow that predates that option
-     - a compiler and libjpeg headers
-   * - ``ImagePrep`` baseline RGB frame that needs libjpeg to re-code (custom Huffman tables) and no ``jpegtran``
-     - Pillow decodes and re-encodes it: valid restart JPEG, but **lossy** (warned separately). Progressive, CMYK,
-       grayscale and EXIF-rotated frames never attempt a lossless re-code: ``ImagePrep`` decodes and encodes them on
-       every path, with no extra warning
-     - ``apt install libjpeg-turbo-progs``
-   * - ``av`` (PyAV)
-     - Pure-Python reference H.264 decoder
-     - ``pip install av``
    * - Triton, or a CUDA device, for a registered GPU ``FAST`` path
      - The reference path (CPU workers), or plain PyTorch ops for views
      - ``pip install triton``; run on a GPU node
@@ -95,14 +80,16 @@ What falls back, and what to install
      - The eager callable (``CompileFallbackWarning``, a ``PerformanceWarning``)
      - fix the op, or pass ``compile_custom_ops=False``
 
-A missing package that has no equivalent (``zstandard`` for zstd chunks, ``torchcodec`` for MP4 stores) still raises an
-``ImportError`` naming what to install.
+Some requirements have no slower equivalent and raise instead, saying what to install: the ``jpeg_restart`` C helper
+(re-coding and encoding restart-marker JPEGs; an ``OSError`` that names the compiler and libjpeg headers, or the wheel
+that ships it prebuilt), ``av`` (PyAV, for CPU H.264 decoding; an ``ImportError``), ``zstandard`` for zstd chunks and
+``torchcodec`` for building MP4 stores.
 
 Clean cluster nodes
 -------------------
 
 A wheel ships the C helpers prebuilt. From a source checkout, or with another libjpeg, the helpers are compiled on first
-use; a SLURM node without ``gcc`` or ``libjpeg-turbo8-dev`` skips that and uses the table above. Nothing needs to be
-installed to *run*, only to run *fast*: ``pip install numba simplejpeg av`` (prebuilt wheels, no compiler) covers the JPEG
-and H.264 paths. Compile once on a build node and the cache (``~/.cache/stable-datasets``, or ``SDS_NATIVE_CACHE``) is
-reused by every node that shares it.
+use. A SLURM node without ``gcc`` or ``libjpeg-turbo8-dev`` keeps running without ``pread_many`` (the table above), but
+JPEG re-coding and encoding need the ``jpeg_restart`` helper: install the wheel, or compile once on a build node, and
+the cache (``~/.cache/stable-datasets``, or ``SDS_NATIVE_CACHE``) is reused by every node that shares it. CPU H.264
+decoding needs ``pip install av`` (a prebuilt wheel, no compiler).

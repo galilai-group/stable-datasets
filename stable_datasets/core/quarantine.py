@@ -37,6 +37,7 @@ from pathlib import Path
 from loguru import logger as logging
 
 from . import _uri
+from ._native import HelperUnavailableError
 
 
 QUARANTINE_FILE = "quarantine.jsonl"
@@ -142,10 +143,12 @@ class ErrorPolicy:
         try:
             out = fn(*args)
         except Exception as error:
-            if not self.active:
-                if isinstance(error, ColumnError) and error.__cause__ is not None:
-                    raise error.__cause__ from None
-                raise
+            cause = error.__cause__ if isinstance(error, ColumnError) and error.__cause__ is not None else error
+            # A missing package or C helper fails every item alike: it stops the run instead of emptying the dataset.
+            if not self.active or isinstance(cause, ImportError | HelperUnavailableError):
+                if cause is error:
+                    raise
+                raise cause from None
             self._fail(error, key, row, example)
             return FAILED
         if count_ok:

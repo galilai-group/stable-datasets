@@ -19,6 +19,7 @@ from stable_datasets import (
     BaseDatasetBuilder,
     ClassLabel,
     DatasetInfo,
+    DatasetSource,
     Features,
     Image,
     Version,
@@ -256,7 +257,7 @@ def flaky(data: bytes, error: Exception, *, fails: int = 1, url: str = "https://
 
 class Scrape(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE: ClassVar[dict] = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="TBD")
     items: ClassVar[list] = []
 
     def _info(self):

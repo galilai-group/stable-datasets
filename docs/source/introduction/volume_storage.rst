@@ -74,8 +74,7 @@ ship only the crop or the kept cubelets, while whole raw chunks through worker I
 memory (``workers=0``: pinned memory), plus the small per-batch plan. The CUDA stream copies those bytes once, ``nvcomp``
 decompresses every zstd chunk of an array in one call into one device arena (plain frames, nvcomp 5.x and 6.x), and one
 Triton launch per array (``transforms/kernels/volume_triton.py``) gathers all samples' crops or kept cubelets, with flips and
-``Normalize`` fused, into device tensors, with no per-chunk host round trip and no synchronisation. No ``gpu_decode``
-flag is needed. A batch the kernel cannot take (a dtype outside float32/float16/int8/uint8/int16/int32, lz4 or zlib
+``Normalize`` fused, into device tensors, with no per-chunk host round trip and no synchronisation. A batch the kernel cannot take (a dtype outside float32/float16/int8/uint8/int16/int32, lz4 or zlib
 chunks, zstd chunks without ``nvcomp``, a pipeline it does not fuse) keeps the old route: the workers decode on the CPU and
 send finished batches (for a masked pipeline only the kept cubelets) to the stream. A failed ``nvcomp`` call falls back to
 the CPU decompressors with a ``PerformanceWarning`` that names the exception. ``loader.explain()`` shows which route runs.

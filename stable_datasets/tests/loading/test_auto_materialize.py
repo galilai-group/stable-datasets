@@ -28,6 +28,7 @@ from stable_datasets import (
     BaseDatasetBuilder,
     ClassLabel,
     DatasetInfo,
+    DatasetSource,
     Features,
     Image,
     MaterializeWarning,
@@ -58,7 +59,7 @@ def pixels(data: bytes) -> np.ndarray:
 
 class _Builder(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="TBD")
     calls: list = []
 
     def _split_generators(self):
@@ -554,7 +555,7 @@ def test_separate_keeps_the_view_settings_of_the_dataset_it_was_made_from(kw, bu
     tf = chain()
     marker = object()  # a video decode config would need a video column: only the attribute is carried
     ds = canonical(kw) if built else Pictures(split="train", **kw)
-    view = ds.with_transform(tf).with_format("numpy").set_decode(False)._shallow_copy(_video_decode_config=marker)
+    view = ds.with_transform(tf).with_format("numpy").set_decode(False)._derive(_video_decode_config=marker)
     assert _settings(view) == (tf, "numpy", False, marker)
     for made in (
         view.loader(4, materialize="separate")._plan.dataset,

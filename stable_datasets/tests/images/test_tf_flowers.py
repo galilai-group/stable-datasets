@@ -106,9 +106,18 @@ def _mock_download(monkeypatch, tmp_path, archive_path, *, checksum=None):
     monkeypatch.setattr(utils, "bulk_download", local_download)
 
 
+def _built(datasets):
+    """A builder returns an unbuilt split lazily: build it now, so a bad archive fails here and not on first access."""
+    if isinstance(datasets, StableDataset):
+        return datasets.download()
+    return StableDatasetDict({name: ds.download() for name, ds in datasets.items()})
+
+
 def _load(monkeypatch, tmp_path, archive_path, *, checksum=None, split="train"):
     _mock_download(monkeypatch, tmp_path, archive_path, checksum=checksum)
-    return TFFlowers(processed_cache_dir=tmp_path / "processed", download_dir=tmp_path / "downloads", split=split)
+    return _built(
+        TFFlowers(processed_cache_dir=tmp_path / "processed", download_dir=tmp_path / "downloads", split=split)
+    )
 
 
 def _forbid_raw_access(monkeypatch):
@@ -271,7 +280,7 @@ def test_public_source_uses_real_downloader_checksum(monkeypatch, tmp_path, rele
         assert len(completed) == 1 and completed[0].read_bytes() == content
     else:
         with pytest.raises(ValueError, match="Checksum mismatch"):
-            TFFlowers(**kwargs)
+            _built(TFFlowers(**kwargs))
         assert not list(kwargs["processed_cache_dir"].rglob("_metadata.json"))
         assert not list(kwargs["download_dir"].glob("*.tgz"))
         assert not list(kwargs["download_dir"].glob("*.tmp"))

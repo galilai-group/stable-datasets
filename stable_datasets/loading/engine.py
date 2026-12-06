@@ -1873,7 +1873,7 @@ class PlanLoader:
         dev = _canonical_device(device, eff_backend)
         active_transform = dataset._transform if transforms is None else transforms
         # Prepare a torch-formatted view with transform detached so PlanLoader runs transforms once via slot compiler.
-        base_ds = dataset._shallow_copy(_format_type="torch", _transform=None)
+        base_ds = dataset._derive(_format_type="torch", _transform=None)
 
         pipe = _dataset_pipeline(
             base_ds,

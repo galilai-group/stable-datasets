@@ -108,7 +108,7 @@ def _has_member_straddling_parts(parts) -> bool:
 
 
 def _load(tmp_path, split, **kwargs):
-    return FSD50K(split=split, processed_cache_dir=str(tmp_path / "processed"), **kwargs)
+    return FSD50K(split=split, processed_cache_dir=str(tmp_path / "processed"), **kwargs).download()
 
 
 def test_schema():

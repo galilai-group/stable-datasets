@@ -86,7 +86,7 @@ def raw_files(tmp_path, wav_bytes, write_zip):
 
 
 def _load(tmp_path, split, **kwargs):
-    return FSDnoisy18k(split=split, processed_cache_dir=str(tmp_path / "processed"), **kwargs)
+    return FSDnoisy18k(split=split, processed_cache_dir=str(tmp_path / "processed"), **kwargs).download()
 
 
 def test_schema():

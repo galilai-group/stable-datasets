@@ -12,9 +12,9 @@ import pytest
 import torch
 
 from stable_datasets.codecs import H264, JpegFrames, get, yuv420_to_rgb
-from stable_datasets.codecs.video import decode_gops, yuv420_to_rgb_into
+from stable_datasets.codecs.video import yuv420_to_rgb_into
 from stable_datasets.codecs.video_decode import fast_decode_h264_cpu
-from stable_datasets.core.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video, VideoStorage
 from stable_datasets.core.splits import SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.loading import ClipWindows, EpochSampler, Uniform, fetch
@@ -34,7 +34,7 @@ LENGTHS = {10: 23, 11: 30}  # frames of the landscape and the portrait video at 
 
 class ClipVideos(BaseDatasetBuilder):
     VERSION = Version("0.1.0")
-    SOURCE = {"homepage": "https://example.com", "assets": {}, "citation": "synthetic test videos"}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="synthetic test videos")
 
     def _info(self):
         return DatasetInfo(features=Features({"video": Video(), "label": Value("int64")}))
@@ -99,8 +99,8 @@ def _pieces(plan, buf, start, i):
 
 
 def test_storage_codec_spellings():
-    assert VideoStorage(codec="mp4").codec == "h264" and VideoStorage(codec="restart-jpeg").codec == "jpeg"
-    assert VideoStorage(codec="mp4") == VideoStorage() and VideoStorage().format == "mp4"
+    assert VideoStorage(codec="h264").codec == "h264" and VideoStorage(codec="jpeg").codec == "jpeg"
+    assert VideoStorage(codec="h264") == VideoStorage() and VideoStorage().format == "mp4"
     assert VideoStorage(codec="jpeg").format == "jpeg"
     with pytest.raises(ValueError, match="video codec"):
         VideoStorage(codec="vp9")
@@ -276,7 +276,7 @@ def test_yuv420_to_rgb_box_is_a_crop_and_the_fused_pass_agrees():
 
 
 def test_h264_reference_decode_matches_ffmpeg_pixels(mp4):
-    """The reference clip (pure-Python decoder + the shared colour conversion) against torchcodec's swscale."""
+    """The clip PyAV decodes (planes plus the shared colour conversion) against torchcodec's swscale."""
     from stable_datasets.storage._mp4_store import Mp4Store
 
     loader = mp4.loader(2, frames=4, stride=2)
@@ -330,7 +330,7 @@ def test_jpeg_decode_matches_the_frames(jpeg):
     from stable_datasets.storage._frame_store import FrameStore
 
     loader = jpeg.loader(2, frames=4, stride=2)
-    fs = FrameStore(jpeg._backend.store_path, index=True)
+    fs = FrameStore(jpeg._backend.store_path)
     planner, plan, buf, start = _plan(loader, [0, 1])
     got = decode_plan_canvas(plan, planner, buf, start)[1]
     for i in range(2):
@@ -513,20 +513,6 @@ def test_jpeg_clip_batch_prepared_in_a_worker_decodes_like_the_inline_plan(jpeg)
     assert not isinstance(
         staged.canvas, __import__("stable_datasets.codecs.gpu_jpeg", fromlist=["CanvasPlan"]).CanvasPlan
     )
-
-
-def test_decode_gops_reference_equals_pyav(mp4):
-    from stable_datasets.codecs.video_decode import _planes_av
-
-    loader = mp4.loader(1, frames=4, stride=1)
-    planner, plan, buf, start = _plan(loader, [0])
-    header, ids, pieces = _pieces(plan, buf, start, 0)
-    want = [int(f) for f in plan.clip[0]]
-    ref, av_planes = decode_gops(header, pieces, ids, want), _planes_av(header, pieces, ids, want)
-    assert sorted(ref) == sorted(av_planes) == want
-    for f in want:
-        for a, b in zip(ref[f], av_planes[f]):
-            np.testing.assert_array_equal(a, b)
 
 
 def test_kinetics_reads_class_folders_into_clip_storage(sources, tmp_path):

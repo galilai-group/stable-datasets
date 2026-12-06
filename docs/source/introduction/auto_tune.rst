@@ -46,7 +46,7 @@ s3      0.25 GB/s    30 ms         1 MiB       x4
 ``StorageProfile("lustre", bandwidth=2e9, latency=4e-3, decode_cost=1.5e-6, coalesce_gap=1 << 20, network=True)`` or
 ``PROFILES["s3"].replace(latency=0.08)``. ``decode_cost`` is the seconds one 16 x 16 JPEG MCU takes; every codec's
 work is weighed in MCUs (a volume chunk, a video frame), so one measured number rescales all modalities. The default
-is for the compiled decoder: the Pillow and numba fallbacks are an order of magnitude slower.
+is for the compiled decoder.
 
 ``derive``: the pure rules
 --------------------------

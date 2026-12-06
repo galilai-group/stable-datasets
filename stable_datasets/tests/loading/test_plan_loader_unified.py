@@ -228,12 +228,7 @@ def test_video_store_storage_loader_yields_clip_tensors(tmp_path):
 
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg required to build VideoStorage cache")
-    try:
-        from stable_datasets.storage._video_build import video_decoder
-
-        video_decoder("auto")
-    except ImportError:
-        pytest.skip("torchcodec or decord required to build VideoStorage cache")
+    pytest.importorskip("torchcodec")
 
     vid_dir = tmp_path / "videos_mp4"
     vid_dir.mkdir()

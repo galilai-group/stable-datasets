@@ -18,13 +18,15 @@ column, so batches go between lance, numba and C without copies.
     frames_of(buf, off)                       frame i as a numpy view
 
 Whole-frame decoders are in decoders.py. ``to_restart`` and ``encode`` need the C helper (a compiler and libjpeg
-headers, or a wheel with it prebuilt) and raise ``OSError`` saying what to install without it.
+headers, or a wheel with it prebuilt) and raise ``HelperUnavailableError`` (an ``OSError``) saying what to install without it.
 """
 
 import ctypes
 import threading
 
 import numpy as np
+
+from ..core._native import HelperUnavailableError
 
 
 try:
@@ -186,7 +188,7 @@ def _restart():
                     prebuilt_dir=_here,
                 )
             except OSError as e:
-                _restart_err = OSError(f"{str(e).splitlines()[0]}; {install_hint()}")
+                _restart_err = HelperUnavailableError(f"{str(e).splitlines()[0]}; {install_hint()}")
                 raise _restart_err from e
             lib.restart_many.restype = ctypes.c_int64
             lib.restart_many.argtypes = [

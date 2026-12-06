@@ -9,7 +9,7 @@ import subprocess
 import numpy as np
 import pytest
 
-from stable_datasets.core.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video, VideoStorage
 from stable_datasets.core.splits import SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
 
@@ -23,7 +23,7 @@ VIDEOS = []
 
 class TinyVideos(BaseDatasetBuilder):
     VERSION = Version("0.1.0")
-    SOURCE = {"homepage": "https://example.com", "assets": {}, "citation": "synthetic test videos"}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="synthetic test videos")
 
     def _info(self):
         return DatasetInfo(features=Features({"video": Video(), "label": Value("int64")}))

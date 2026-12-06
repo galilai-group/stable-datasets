@@ -21,6 +21,7 @@ from stable_datasets import (
     BaseDatasetBuilder,
     ClassLabel,
     DatasetInfo,
+    DatasetSource,
     Features,
     Image,
     MaterializeWarning,
@@ -51,7 +52,7 @@ def image_size(value) -> tuple[int, int]:
 
 class _Builder(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="TBD")
     calls: list = []
 
     def _split_generators(self):
