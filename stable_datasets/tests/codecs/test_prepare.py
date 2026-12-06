@@ -239,3 +239,8 @@ def test_video_prep_encodes_a_clip(tmp_path):
     )
     out = VideoPrep.prepare(clip, short_edge=32, fps=4.0)
     assert isinstance(out, bytes | bytearray) and len(out) > 100
+
+
+def test_video_prep_reports_an_unreadable_video_instead_of_failing_to_unpack_the_task(tmp_path):
+    with pytest.raises(RuntimeError, match="preparing the video failed"):
+        VideoPrep.prepare(tmp_path / "missing.mp4", short_edge=32, fps=4.0)

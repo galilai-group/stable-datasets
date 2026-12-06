@@ -86,7 +86,7 @@ class VideoPrep(Prep):
         mp4 = {"crf": self.crf, "keyint": self.keyint, "canvas": list(canvas) if canvas else None}
         with tempfile.TemporaryDirectory() as tmp:
             path = str(raw) if isinstance(raw, str | Path) else _write(tmp, raw)
-            task = (0, path, self.short_edge, self.fps, self.quality, "auto", 1, mp4 if self.codec == "h264" else None)
+            task = (0, path, self.short_edge, self.fps, self.quality, 1, mp4 if self.codec == "h264" else None)
             _, out, error = encode_video(task)
         if error is not None:
             raise RuntimeError(f"preparing the video failed: {error}")
