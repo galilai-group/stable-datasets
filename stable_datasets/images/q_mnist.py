@@ -82,10 +82,6 @@ class QMNIST(BaseDatasetBuilder):
                     **{name: Value("int32") for name in _METADATA_FIELDS},
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):

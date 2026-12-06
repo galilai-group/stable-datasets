@@ -105,10 +105,6 @@ class SmallNORB(BaseDatasetBuilder):
                     "lighting": Value("int32"),
                 }
             ),
-            supervised_keys=("left_image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

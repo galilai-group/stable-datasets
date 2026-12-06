@@ -47,9 +47,6 @@ class OlivettiFaces(BaseDatasetBuilder):
                     "label": ClassLabel(num_classes=40),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

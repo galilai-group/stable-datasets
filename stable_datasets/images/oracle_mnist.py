@@ -56,9 +56,6 @@ class OracleMNIST(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
             license="Apache-2.0",
         )
 

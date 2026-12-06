@@ -77,9 +77,6 @@ class SpeechCommands(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

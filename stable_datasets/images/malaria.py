@@ -57,7 +57,6 @@ class Malaria(BaseDatasetBuilder):
     )
 
     def _info(self):
-        source = self._source()
         return DatasetInfo(
             description=(
                 "NIH Malaria Cell Images: 27,558 RGB red blood cell crops, balanced between "
@@ -73,9 +72,6 @@ class Malaria(BaseDatasetBuilder):
                     "source_image_id": Value("string"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=source.homepage,
-            citation=source.citation,
         )
 
     def _candidate_splits(self):

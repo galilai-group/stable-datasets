@@ -38,9 +38,6 @@ class RockPaperScissor(BaseDatasetBuilder):
                     "label": ClassLabel(names=["rock", "paper", "scissors"]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

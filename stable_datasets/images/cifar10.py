@@ -48,9 +48,6 @@ class CIFAR10(BaseDatasetBuilder):
                     "label": ClassLabel(names=CIFAR10_LABELS),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

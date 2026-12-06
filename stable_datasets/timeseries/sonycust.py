@@ -60,17 +60,14 @@ class SONYCUST(BaseDatasetBuilder):
                     "metadata": Sequence(Value("string")),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
         source = self._source()
         audio_path, annotations_path = bulk_download(
             [
-                self._normalize_download_info(source["assets"]["audio"], asset_name="audio"),
-                self._normalize_download_info(source["assets"]["annotations"], asset_name="annotations"),
+                source["assets"]["audio"],
+                source["assets"]["annotations"],
             ],
             dest_folder=self._raw_download_dir,
         )

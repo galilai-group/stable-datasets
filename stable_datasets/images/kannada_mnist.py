@@ -43,10 +43,6 @@ class KannadaMNIST(BaseDatasetBuilder):
         return DatasetInfo(
             description="70,000 28x28 grayscale images of handwritten Kannada digits.",
             features=Features({"image": Image(), "label": ClassLabel(names=[str(i) for i in range(10)])}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):

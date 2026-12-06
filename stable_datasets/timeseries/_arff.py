@@ -44,9 +44,6 @@ def arff_info(builder, description: str, label: ClassLabel) -> DatasetInfo:
     return DatasetInfo(
         description=description,
         features=Features({"series": Sequence(Sequence(Value("float32"))), "label": label}),
-        supervised_keys=("series", "label"),
-        homepage=builder.SOURCE["homepage"],
-        citation=builder.SOURCE["citation"],
     )
 
 

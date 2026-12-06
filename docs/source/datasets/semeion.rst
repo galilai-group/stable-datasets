@@ -95,9 +95,6 @@ containing the following fields:
 
 Each example contains exactly one image and one class label.
 
-The dataset is configured with ``supervised_keys=("image", "label")``,
-allowing it to be used in supervised classification pipelines.
-
 Usage Example
 -------------
 

@@ -117,8 +117,13 @@ class BaseDatasetBuilder:
             self.config = BuilderConfig(name=config_name or "default")
 
         # Populate self.info / self._dataset_info so _iter_examples can use it
+        source = self._source()
+        self._validate_source(source)
         self._dataset_info = self._info()
         self._dataset_info.config_name = self.config.name
+        for name in ("homepage", "citation", "license"):
+            if not getattr(self._dataset_info, name):
+                setattr(self._dataset_info, name, getattr(source, name))
 
     @property
     def info(self):
@@ -139,21 +144,6 @@ class BaseDatasetBuilder:
     def _validate_source(source: DatasetSource) -> None:
         if not isinstance(source, DatasetSource):
             raise TypeError(f"SOURCE must be a DatasetSource, got {type(source).__name__}.")
-        for asset_name, spec in source.assets.items():
-            BaseDatasetBuilder._normalize_download_info(spec, asset_name=asset_name)
-
-    @staticmethod
-    def _normalize_download_info(asset_spec, *, asset_name: str | None = None) -> DownloadInfo:
-        """Normalize a source asset spec to a DownloadInfo instance."""
-        if isinstance(asset_spec, str):
-            return DownloadInfo(url=asset_spec)
-        if isinstance(asset_spec, DownloadInfo):
-            return asset_spec
-        if asset_name is None:
-            raise TypeError("Asset spec must be a URL string or DownloadInfo.")
-        raise TypeError(
-            f"SOURCE['assets']['{asset_name}'] must be a URL string or DownloadInfo, got {type(asset_spec).__name__}."
-        )
 
     def _split_generators(self):
         """
@@ -167,7 +157,7 @@ class BaseDatasetBuilder:
             raise ValueError(f"{self.__class__.__name__}.SOURCE['assets'] is empty; cannot infer splits.")
 
         split_names = list(assets)
-        infos = [self._normalize_download_info(assets[name], asset_name=name) for name in split_names]
+        infos = [assets[name] for name in split_names]
         download_dir = getattr(self, "_raw_download_dir", None) or _default_dest_folder()
 
         def key(info):
@@ -273,10 +263,6 @@ class BaseDatasetBuilder:
         # 2) Initialize builder (handles config selection, calls _info())
         instance.__init__(*args, **kwargs)
 
-        # 3) Validate dataset SOURCE contract early.
-        source = instance._source()
-        cls._validate_source(source)
-
         features = instance._dataset_info.features
         requested = storage if storage is not None else cls.STORAGE
         if isinstance(requested, Storage) and requested.layout == "resized-images":
@@ -293,7 +279,7 @@ class BaseDatasetBuilder:
             features = layout.apply(features)
             instance._dataset_info.features = features
 
-        # 4) Read the split manifest. A split that is on disk opens bound to its store; one that is not is a lazy
+        # 3) Read the split manifest. A split that is on disk opens bound to its store; one that is not is a lazy
         #    dataset that builds it on first access (``materialize=`` is the eager spelling: it converts now).
         recipe = BuilderRecipe(
             instance,
@@ -344,7 +330,7 @@ class BaseDatasetBuilder:
                 recipe.build(sg.name)
             splits_data = {sg.name: recipe.open(sg.name) for sg in recipe.generators()}
 
-        # 6) Return single split or dict
+        # 4) Return single split or dict
         result = splits_data[split] if split is not None else StableDatasetDict(splits_data)
 
         if decode_video is not None:
@@ -379,9 +365,13 @@ def _is_network_error(error: Exception) -> bool:
     return isinstance(error, requests.ConnectionError | requests.Timeout | requests.exceptions.ChunkedEncodingError)
 
 
+def _as_download_info(spec: str | DownloadInfo) -> DownloadInfo:
+    return spec if isinstance(spec, DownloadInfo) else DownloadInfo(url=spec)
+
+
 def bulk_download(urls: Iterable[str | DownloadInfo], dest_folder: str | Path) -> list[Path]:
     """Download several files concurrently, with one progress bar, and return their local paths in the order of ``urls``."""
-    infos = [BaseDatasetBuilder._normalize_download_info(spec) for spec in urls]
+    infos = [_as_download_info(spec) for spec in urls]
     if not infos:
         return []
     dest_folder = Path(dest_folder)
@@ -424,7 +414,7 @@ def download(
     ``bar`` is a byte-count tqdm bar to report to (``bulk_download`` shares one among its threads); without one,
     ``progress_bar`` makes a bar for this file.
     """
-    info = BaseDatasetBuilder._normalize_download_info(url)
+    info = _as_download_info(url)
     if checksum is None:
         checksum = info.checksum
     if fallbacks is None:

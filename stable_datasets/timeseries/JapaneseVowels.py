@@ -43,9 +43,6 @@ class JapaneseVowels(BaseDatasetBuilder):
                     "label": ClassLabel(names=[f"speaker_{idx}" for idx in range(9)]),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

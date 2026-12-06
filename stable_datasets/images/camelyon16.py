@@ -84,10 +84,6 @@ class CAMELYON16(BaseDatasetBuilder):
                     "label": ClassLabel(names=["normal", "tumor"]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:

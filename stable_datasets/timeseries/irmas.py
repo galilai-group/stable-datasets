@@ -74,9 +74,6 @@ class IRMAS(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=("audio", "labels"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

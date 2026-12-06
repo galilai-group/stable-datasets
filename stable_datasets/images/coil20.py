@@ -44,10 +44,6 @@ class COIL20(BaseDatasetBuilder):
                     "view_id": Value("int32"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

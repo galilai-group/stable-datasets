@@ -42,9 +42,6 @@ class ArabicDigits(BaseDatasetBuilder):
             description="""Arabic Handwritten Digits Dataset containing 70,000 images of Arabic digits (0-9)
                            written by 700 participants. Images are 28x28 grayscale pixels.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=[str(i) for i in range(10)])}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

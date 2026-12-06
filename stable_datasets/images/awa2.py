@@ -95,9 +95,6 @@ class AWA2(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

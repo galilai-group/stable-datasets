@@ -62,10 +62,6 @@ class Epilepsy(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._CLASSES),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

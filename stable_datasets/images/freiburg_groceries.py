@@ -91,10 +91,6 @@ class FreiburgGroceries(BaseDatasetBuilder):
             features=Features(
                 {"image": ImageFeature(), "label": ClassLabel(names=list(self.LABELS)), "image_id": Value("string")}
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):

@@ -24,10 +24,7 @@ class CIFAR10C(BaseDatasetBuilder):
                            corruptions applied to the images. The dataset consists of 10 classes and 5 levels
                            of severity per corruption type.""",
             features=cifar_c_features(CIFAR10_LABELS),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
             license="CC BY 4.0",
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split, corruptions=None):

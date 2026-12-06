@@ -47,9 +47,6 @@ class UCRUnivariate(BaseDatasetBuilder):
                     "dataset": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

@@ -38,9 +38,6 @@ class Country211(BaseDatasetBuilder):
         return DatasetInfo(
             description="Country211 dataset for image classification by country.",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._class_names())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

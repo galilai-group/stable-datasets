@@ -84,10 +84,6 @@ class FSDnoisy18k(BaseDatasetBuilder):
                     "license": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _candidate_splits(self) -> list:
@@ -97,7 +93,7 @@ class FSDnoisy18k(BaseDatasetBuilder):
         assets = self._source()["assets"]
         names = ["train_audio", "test_audio", "meta", "doc"]
         train_audio, test_audio, meta, doc = bulk_download(
-            [self._normalize_download_info(assets[n], asset_name=n) for n in names],
+            [assets[n] for n in names],
             dest_folder=self._raw_download_dir,
         )
         common = {"meta_path": meta, "doc_path": doc}

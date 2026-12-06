@@ -71,10 +71,7 @@ class CLEVRER(BaseDatasetBuilder):
                     "annotations_json": Value("string"),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
             license="CC0",
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

@@ -52,17 +52,14 @@ class BirdVoxDCASE20k(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
         source = self._source()
         audio_path, metadata_path = bulk_download(
             [
-                self._normalize_download_info(source["assets"]["audio"], asset_name="audio"),
-                self._normalize_download_info(source["assets"]["metadata"], asset_name="metadata"),
+                source["assets"]["audio"],
+                source["assets"]["metadata"],
             ],
             dest_folder=self._raw_download_dir,
         )

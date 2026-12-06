@@ -38,9 +38,6 @@ class CIFAR100(BaseDatasetBuilder):
                     "superclass": ClassLabel(names=CIFAR100_SUPERCLASSES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

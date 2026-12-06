@@ -113,10 +113,6 @@ class SUN397(BaseDatasetBuilder):
                 }
             ),
             description="SUN-397 is a large scene understanding dataset with 397 categories, totaling 108,754 images.",
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _split_generators(self):

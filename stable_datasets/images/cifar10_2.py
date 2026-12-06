@@ -53,10 +53,6 @@ class CIFAR10_2(BaseDatasetBuilder):
                 "2,000 test images, all 32x32 RGB images in the CIFAR-10 label space."
             ),
             features=Features({"image": Image(), "label": ClassLabel(names=CIFAR10_LABELS)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path: str | Path, split: str):

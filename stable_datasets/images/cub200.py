@@ -34,9 +34,6 @@ class CUB200(BaseDatasetBuilder):
         return DatasetInfo(
             description="""The Caltech-UCSD Birds-200-2011 dataset consists of 11,788 images of 200 bird species.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._labels())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

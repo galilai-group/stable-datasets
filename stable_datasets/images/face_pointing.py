@@ -39,9 +39,6 @@ class FacePointing(BaseDatasetBuilder):
                     "angles": Sequence(Value("int32")),
                 }
             ),
-            supervised_keys=("image", "angles"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

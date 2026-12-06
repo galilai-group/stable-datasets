@@ -42,10 +42,6 @@ class ImageNetSketch(BaseDatasetBuilder):
                 with fewer than 50 images were augmented by flipping and rotating. It is a test-only
                 benchmark for out-of-domain generalization of ImageNet-1K classifiers.""",
             features=Features({"image": Image(encode_format="JPEG"), "label": ClassLabel(names=IN1K_CLASSES)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

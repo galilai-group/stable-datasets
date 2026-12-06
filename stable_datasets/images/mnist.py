@@ -43,9 +43,6 @@ class MNIST(BaseDatasetBuilder):
                     "label": ClassLabel(num_classes=10),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self):

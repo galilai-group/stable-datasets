@@ -50,9 +50,6 @@ class ArabicCharacters(BaseDatasetBuilder):
                            written by 60 participants. The dataset is split into training and test
                            sets, with a balanced distribution across all classes.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=[str(i) for i in range(28)])}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

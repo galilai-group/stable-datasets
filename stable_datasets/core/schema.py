@@ -293,11 +293,12 @@ class Features(OrderedDict):
 
 @dataclass
 class DatasetInfo:
-    """Metadata container for a dataset (description, features, citation, etc.)."""
+    """Metadata container for a dataset (description, features, citation, etc.).
+
+    ``homepage``, ``citation`` and ``license`` left empty are filled from the builder's ``SOURCE``."""
 
     features: Features
     description: str = ""
-    supervised_keys: tuple | None = None
     homepage: str = ""
     citation: str = ""
     license: str = ""

@@ -90,9 +90,6 @@ class DSpritesBase(BaseDatasetBuilder):
                 f"position X (32), position Y (32). {self.IMAGE_DESCRIPTION}"
             ),
             features=Features(features),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

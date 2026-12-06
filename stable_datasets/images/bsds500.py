@@ -58,9 +58,6 @@ class BSDS500(BaseDatasetBuilder):
                     "boundaries": Sequence(Mask(dtype="uint16")),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

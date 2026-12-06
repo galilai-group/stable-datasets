@@ -56,10 +56,6 @@ class GTSRB(BaseDatasetBuilder):
         return DatasetInfo(
             description="Official GTSRB final training and test images with 43 traffic sign classes.",
             features=Features({"image": Image(), "label": ClassLabel(num_classes=43)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):

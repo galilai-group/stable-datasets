@@ -65,10 +65,7 @@ class KMNIST49(BaseDatasetBuilder):
                     "label": ClassLabel(names=_K49_CLASS_NAMES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
             license="CC BY-SA 4.0",
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

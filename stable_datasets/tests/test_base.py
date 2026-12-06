@@ -208,6 +208,32 @@ def test_base_builder_allows_runtime_source_override(tmp_path):
     assert isinstance(ds, StableDataset) and len(ds) == 1
 
 
+def test_info_defaults_homepage_citation_and_license_from_source_and_keeps_explicit_values():
+    class Omits(_TinyLocalBuilder):
+        SOURCE = DatasetSource(homepage="https://example.com/h", citation="cite", assets={}, license="MIT")
+
+    class Overrides(Omits):
+        def _info(self):
+            return DatasetInfo(
+                features=Features({"x": Value("int32")}), homepage="https://other.example", license="CC0"
+            )
+
+    omitted = object.__new__(Omits)
+    omitted.__init__()
+    assert (omitted.info.homepage, omitted.info.citation, omitted.info.license) == (
+        "https://example.com/h",
+        "cite",
+        "MIT",
+    )
+    overridden = object.__new__(Overrides)
+    overridden.__init__()
+    assert (overridden.info.homepage, overridden.info.citation, overridden.info.license) == (
+        "https://other.example",
+        "cite",
+        "CC0",
+    )
+
+
 def test_base_builder_decode_video_constructor_sugar_and_datasetdict(tmp_path):
     video_path = tmp_path / "clip.mp4"
     video_path.write_bytes(b"builder video")

@@ -35,9 +35,6 @@ class VocalSet(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

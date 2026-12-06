@@ -46,9 +46,6 @@ def bird_presence_info(builder, description: str) -> DatasetInfo:
                 "filename": Value("string"),
             }
         ),
-        supervised_keys=("series", "label"),
-        homepage=builder.SOURCE["homepage"],
-        citation=builder.SOURCE["citation"],
     )
 
 
@@ -57,8 +54,8 @@ def bird_presence_splits(builder) -> list[SplitGenerator]:
     source = builder._source()
     audio_path, metadata_path = bulk_download(
         [
-            builder._normalize_download_info(source["assets"]["audio"], asset_name="audio"),
-            builder._normalize_download_info(source["assets"]["metadata"], asset_name="metadata"),
+            source["assets"]["audio"],
+            source["assets"]["metadata"],
         ],
         dest_folder=builder._raw_download_dir,
     )

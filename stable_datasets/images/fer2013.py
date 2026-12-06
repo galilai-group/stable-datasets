@@ -74,10 +74,6 @@ class FER2013(BaseDatasetBuilder):
                 (angry, disgust, fear, happy, sad, surprise, neutral), from the ICML 2013 Challenges in Representation
                 Learning Kaggle competition.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._labels())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:

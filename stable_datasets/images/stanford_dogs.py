@@ -89,9 +89,6 @@ class StanfordDogs(BaseDatasetBuilder):
                     "label": ClassLabel(names=_STANFORD_DOGS_CLASS_NAMES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _load_split_labels(self, split):

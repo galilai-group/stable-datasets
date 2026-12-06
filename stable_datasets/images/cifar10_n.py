@@ -53,10 +53,6 @@ class CIFAR10N(BaseDatasetBuilder):
                     **{name: ClassLabel(names=CIFAR10_LABELS) for name in _ANNOTATION_FIELDS},
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self):
@@ -67,11 +63,11 @@ class CIFAR10N(BaseDatasetBuilder):
         download_dir = Path(self._raw_download_dir)
         paths = {
             "cifar": download(
-                self._normalize_download_info(assets["cifar"], asset_name="cifar"),
+                assets["cifar"],
                 dest_folder=download_dir,
             ),
             "annotations": download(
-                self._normalize_download_info(assets["annotations"], asset_name="annotations"),
+                assets["annotations"],
                 dest_folder=download_dir / "cifar10n",
             ),
         }

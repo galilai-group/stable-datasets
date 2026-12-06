@@ -49,10 +49,6 @@ class Kinetics(BaseDatasetBuilder):
                     "video_id": Value("string"),
                 }
             ),
-            supervised_keys=("video", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self) -> list[SplitGenerator]:

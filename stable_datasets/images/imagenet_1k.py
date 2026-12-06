@@ -147,9 +147,6 @@ class ImageNet1K(_ImageNetArchiveMixin, BaseDatasetBuilder):
         return DatasetInfo(
             description="ImageNet-1K (ILSVRC2012) train and validation splits.",
             features=Features({"image": Image(encode_format="JPEG"), "label": ClassLabel(names=self._class_names())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

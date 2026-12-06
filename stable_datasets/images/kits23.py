@@ -66,10 +66,6 @@ class KiTS23(BaseDatasetBuilder):
                     "case": Value("string"),
                 }
             ),
-            supervised_keys=("image", "mask"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:

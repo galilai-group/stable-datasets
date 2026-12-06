@@ -53,10 +53,6 @@ class CIFAR10_1(BaseDatasetBuilder):
                 "32x32 RGB images in the CIFAR-10 label space."
             ),
             features=Features({"image": Image(), "label": ClassLabel(names=CIFAR10_LABELS)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:

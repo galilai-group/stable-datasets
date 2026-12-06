@@ -61,10 +61,6 @@ class ISIC2016(BaseDatasetBuilder):
             features=Features(
                 {"image": Image(), "label": ClassLabel(names=["benign", "malignant"]), "image_id": Value("string")}
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):

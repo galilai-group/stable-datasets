@@ -24,7 +24,6 @@ class Lesions(BaseDatasetBuilder):
             features=Features(
                 {"image": Volume("float32"), "mask": Volume("uint8", kind="label"), "id": Value("int64")}
             ),
-            supervised_keys=("image", "mask"),
         )
 
     def _candidate_splits(self):

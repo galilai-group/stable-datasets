@@ -58,10 +58,6 @@ class CINIC10(BaseDatasetBuilder):
                     "origin": ClassLabel(names=["cifar10", "imagenet"]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

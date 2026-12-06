@@ -79,14 +79,9 @@ class ImageNetV2(BaseDatasetBuilder):
         )
 
     def _info(self):
-        source = self._source()
         return DatasetInfo(
             description=f"{self.config.description}: 10,000 test images, 10 for each ImageNet-1K class.",
             features=Features({"image": Image(encode_format="JPEG"), "label": ClassLabel(names=IN1K_CLASSES)}),
-            supervised_keys=("image", "label"),
-            homepage=source["homepage"],
-            citation=source["citation"],
-            license=source["license"],
         )
 
     def _iter_examples(self, data_path, split):

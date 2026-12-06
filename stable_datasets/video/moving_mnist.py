@@ -35,9 +35,6 @@ class MovingMNIST(BaseDatasetBuilder):
         return DatasetInfo(
             description="MovingMNIST test split: 10,000 sequences of 20 grayscale 64x64 frames.",
             features=Features({"video": Array4D(shape=(20, 64, 64, 1), dtype="uint8")}),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

@@ -116,10 +116,6 @@ class PatchCamelyon(BaseDatasetBuilder):
                     "tumor_patch": Value("bool"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:

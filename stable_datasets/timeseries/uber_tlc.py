@@ -70,9 +70,6 @@ class UberTLC(BaseDatasetBuilder):
                     "start": Value("string"),
                 }
             ),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

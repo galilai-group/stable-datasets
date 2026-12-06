@@ -113,10 +113,6 @@ class Stanford40(BaseDatasetBuilder):
                 "5,532 test images. Images are full-frame RGB, without bounding-box crops."
             ),
             features=Features({"image": Image(), "label": ClassLabel(names=list(_CLASS_NAMES))}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self):

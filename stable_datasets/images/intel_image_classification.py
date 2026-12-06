@@ -58,9 +58,6 @@ class IntelImageClassification(BaseDatasetBuilder):
                     "label": ClassLabel(names=list(self.CLASS_NAMES)),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     @classmethod

@@ -96,10 +96,6 @@ class KITTIDistance(BaseDatasetBuilder):
                     "distance": Value("float32"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:

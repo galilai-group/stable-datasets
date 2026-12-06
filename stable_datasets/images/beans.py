@@ -37,10 +37,7 @@ class Beans(BaseDatasetBuilder):
                     "label": ClassLabel(names=["healthy", "angular_leaf_spot", "bean_rust"]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
             license="MIT License",
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

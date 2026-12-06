@@ -108,10 +108,6 @@ class PACS(BaseDatasetBuilder):
                 f"train/validation splits. Config '{self.config.name}': {self.config.description}"
             ),
             features=multi_domain_features(self.CLASS_NAMES, self.DOMAINS),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_files(self) -> dict[str, list[str]]:
@@ -132,7 +128,7 @@ class PACS(BaseDatasetBuilder):
     def _split_generators(self):
         source = self._source()
         names = list(source["assets"])
-        infos = [self._normalize_download_info(source["assets"][n], asset_name=n) for n in names]
+        infos = [source["assets"][n] for n in names]
         download_dir = getattr(self, "_raw_download_dir", None) or _default_dest_folder()
         paths = dict(zip(names, (Path(p) for p in bulk_download(infos, dest_folder=download_dir))))
         return [

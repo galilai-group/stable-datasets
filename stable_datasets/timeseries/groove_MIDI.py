@@ -48,14 +48,11 @@ class GrooveMIDI(BaseDatasetBuilder):
                     "midi_filename": Value("string"),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
         archive_path = bulk_download(
-            [self._normalize_download_info(self._source()["assets"]["archive"], asset_name="archive")],
+            [self._source()["assets"]["archive"]],
             dest_folder=self._raw_download_dir,
         )[0]
         return [

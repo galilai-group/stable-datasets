@@ -77,10 +77,6 @@ class WeizmannSegmentation(BaseDatasetBuilder):
                     "segmentations": Sequence(Mask(dtype="uint8")),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):
