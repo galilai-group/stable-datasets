@@ -1,16 +1,27 @@
-"""Shared checks for the image-classification download tests.
+"""Shared checks and fake-archive helpers for the image dataset tests.
 
 Every ``test_<dataset>.py`` that downloads a real dataset states only what is specific to it (split sizes, image
 shape, class count) and leaves the rest of the contract to :func:`assert_image_classification`.
+
+Offline tests build a tiny archive with the layout of the real release (:func:`image_bytes`, :func:`write_zip`,
+:func:`write_tar`), serve it through :func:`patch_download`, and check the generic cache contract once through
+:func:`assert_cache_reopens_offline`. What stays in each file is what is unique to the builder: its layout, parsing and
+labels.
 """
 
 from __future__ import annotations
+
+import io
+import tarfile
+import zipfile
+from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
 from stable_datasets import StableDataset, StableDatasetDict
+from stable_datasets.core import utils
 
 
 def assert_pil_image(image, *, shape=None, channels=None, mode=None, size=None):
@@ -46,12 +57,14 @@ def assert_image_classification(
     keys=("image", "label"),
     class_names=None,
     min_distinct_labels=None,
+    all_classes=False,
     extra=None,
     load_kwargs=None,
 ):
     """Download ``cls`` and check each split in ``splits`` (``{name: expected_size}``; a size of ``None`` only
     requires the split to be non-empty), then validate the first sample of the first split.
 
+    ``all_classes`` checks every class index appears in the first split.
     ``extra(first_split_dataset, first_sample)`` runs the dataset-specific checks that remain.
     """
     load_kwargs = load_kwargs or {}
@@ -74,6 +87,8 @@ def assert_image_classification(
         step = max(len(dataset) // 10, 1)
         distinct = {dataset[i]["label"] for i in range(0, len(dataset), step)}
         assert len(distinct) >= min_distinct_labels, f"Expected {min_distinct_labels}+ classes, got {distinct}."
+    if all_classes:
+        assert set(dataset.column("label")) == set(range(num_classes)), "Expected every class to appear."
     if extra is not None:
         extra(dataset, sample)
 
@@ -91,22 +106,128 @@ def assert_dsprites_factors(dataset, sample):
     assert 0 <= sample["posXValue"] <= 1 and 0 <= sample["posYValue"] <= 1
 
 
-SPLIT_KWARGS = [{}, {"split": None}, {"split": "train"}]
-UNKNOWN_SPLITS = ["test", "validation", "archive"]
+def image_bytes(mode="RGB", size=(8, 8), fmt="JPEG", *, color=None, seed=None, **save_kwargs):
+    """Encode a small image. ``seed`` fills it with random pixels (distinct files), else it is one ``color``."""
+    if seed is None:
+        image = Image.new(mode, size, color=color if color is not None else 0)
+    else:
+        channels = len(Image.new(mode, (1, 1)).getbands())
+        shape = (size[1], size[0]) if channels == 1 else (size[1], size[0], channels)
+        image = Image.fromarray(np.random.default_rng(seed).integers(0, 256, size=shape, dtype=np.uint8), mode=mode)
+    buffer = io.BytesIO()
+    image.save(buffer, format=fmt, **save_kwargs)
+    return buffer.getvalue()
 
 
-def assert_single_train_split_contract(cls, cache_kwargs, expected_len, split_kwargs):
-    """A train-only builder returns a ``StableDatasetDict`` for no/``None`` split and a ``StableDataset`` for ``train``."""
-    result = cls(**cache_kwargs, **split_kwargs)
-    if split_kwargs.get("split") is None:
-        assert isinstance(result, StableDatasetDict)
-        assert set(result) == {"train"}
-        result = result["train"]
-    assert isinstance(result, StableDataset)
-    assert len(result) == expected_len
+def write_zip(path, entries):
+    """Write a ZIP from ``{name: bytes}`` or ``[(name | ZipInfo, bytes)]``; a ``None`` payload is an empty entry."""
+    items = entries.items() if isinstance(entries, dict) else entries
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in items:
+            if isinstance(name, str):
+                member = zipfile.ZipInfo(name)
+                # ZipInfo normalizes backslashes on Windows; keep the hostile spelling in the archive.
+                member.filename = member.orig_filename = name
+            else:
+                member = name
+            archive.writestr(member, b"" if data is None else data)
+    return Path(path)
 
 
-def assert_unknown_split_rejected(cls, split, cache_kwargs):
-    """With a warm cache, an unknown split gets the base class error and never touches the raw archive."""
-    with pytest.raises(ValueError, match=f"Split '{split}' not found. Available: \\['train'\\]"):
-        cls(split=split, **cache_kwargs)
+def write_tar(path, entries, mode="w"):
+    """Write a tar (to a path or an open binary file) from ``{name: bytes}`` or ``[(name, bytes, tarinfo type)]``; a
+    ``None`` payload is a folder."""
+    items = [(n, d, None) for n, d in entries.items()] if isinstance(entries, dict) else list(entries)
+    archive_ctx = tarfile.open(fileobj=path, mode=mode) if hasattr(path, "write") else tarfile.open(path, mode)
+    with archive_ctx as archive:
+        for name, data, kind in items:
+            info = tarfile.TarInfo(name)
+            info.type = kind or (tarfile.DIRTYPE if data is None else tarfile.REGTYPE)
+            if info.type == tarfile.REGTYPE:
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            else:
+                if info.type in (tarfile.SYMTYPE, tarfile.LNKTYPE):
+                    info.linkname = "target"
+                archive.addfile(info)
+    return path if hasattr(path, "write") else Path(path)
+
+
+def reverse_zip(source, target):
+    """Copy a ZIP with its members in the opposite order, to check that output does not follow archive order."""
+    with zipfile.ZipFile(source) as src, zipfile.ZipFile(target, "w") as dst:
+        for member in reversed(src.infolist()):
+            dst.writestr(member, src.read(member))
+    return Path(target)
+
+
+def offline_kwargs(tmp_path):
+    return {"download_dir": tmp_path / "downloads", "processed_cache_dir": tmp_path / "processed"}
+
+
+def patch_download(monkeypatch, files, *, target="stable_datasets.core.utils.bulk_download"):
+    """Serve local ``files`` (one path, repeated for every requested asset, or one path per asset) instead of
+    downloading. Returns the list of every requested ``DownloadInfo`` so a test can check the asset spec."""
+    requested = []
+
+    def fake_bulk_download(infos, dest_folder, *args, **kwargs):
+        infos = list(infos)
+        requested.extend(infos)
+        return list(files) if isinstance(files, list | tuple) else [files] * len(infos)
+
+    monkeypatch.setattr(target, fake_bulk_download)
+    return requested
+
+
+def forbid_download(monkeypatch, *extra):
+    """Fail on any download or HTTP request; ``extra`` are ``(object, attribute)`` pairs or dotted paths to forbid too."""
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a warm cache must not download or reopen raw assets")
+
+    monkeypatch.setattr(utils, "bulk_download", forbidden)
+    monkeypatch.setattr(utils, "download", forbidden)
+    monkeypatch.setattr(utils.requests.sessions.Session, "request", forbidden)
+    for target in extra:
+        args = target if isinstance(target, tuple) else (target,)
+        monkeypatch.setattr(*args, forbidden)
+
+
+def build_all(datasets):
+    """A builder returns an unbuilt split lazily: build it now, so a bad archive fails here and not on first access."""
+    if isinstance(datasets, StableDataset):
+        return datasets.download()
+    return StableDatasetDict({name: ds.download() for name, ds in datasets.items()})
+
+
+def cache_snapshot(directory):
+    return {p: (p.stat().st_mtime_ns, p.stat().st_size) for p in Path(directory).rglob("*") if p.is_file()}
+
+
+def assert_cache_reopens_offline(cls, kwargs, monkeypatch, *, splits=("train",), forbid=(), unknown="validation"):
+    """After a first build, every split reopens from the processed cache without touching the network or the raw
+    archive, byte-for-byte unchanged, and an unknown split gets the base class error."""
+    before = cache_snapshot(kwargs["processed_cache_dir"])
+    assert before, "the first build wrote no cache"
+    forbid_download(monkeypatch, *forbid)
+    everything = cls(**kwargs)
+    assert isinstance(everything, StableDatasetDict) and set(everything) == set(splits)
+    for split in splits:
+        reopened = cls(split=split, **kwargs)
+        assert isinstance(reopened, StableDataset)
+        assert list(reopened.with_format("raw")) == list(everything[split].with_format("raw"))
+    with pytest.raises(ValueError, match="not found"):
+        cls(split=unknown, **kwargs)
+    assert cache_snapshot(kwargs["processed_cache_dir"]) == before
+
+
+def assert_unbuilt(tmp_path):
+    """Invalid input must fail before a processed cache is published."""
+    assert not list((tmp_path / "processed").rglob("_metadata.json"))
+
+
+def builder_instance(cls, **kwargs):
+    """A builder without downloading or caching anything, to call its parsing methods directly."""
+    builder = object.__new__(cls)
+    cls.__init__(builder, **kwargs)
+    return builder

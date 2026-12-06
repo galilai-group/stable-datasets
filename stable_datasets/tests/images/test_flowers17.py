@@ -1,9 +1,8 @@
-import numpy as np
 import pytest
-from PIL import Image
 from scipy.io import loadmat
 
 from stable_datasets.images import Flowers17
+from stable_datasets.tests.images._contract import assert_class_label, assert_pil_image
 
 
 @pytest.mark.parametrize("partition", [1, 2, 3])
@@ -34,13 +33,8 @@ def test_flowers17_dataset(partition, tmp_path, monkeypatch):
 
         sample = dataset[0]
         assert set(sample) == {"image", "label"}
-        assert isinstance(sample["image"], Image.Image)
-        image_np = np.array(sample["image"])
-        assert image_np.ndim == 3
-        assert image_np.shape[2] == 3
-        assert image_np.dtype == np.uint8
-        assert isinstance(sample["label"], int)
-        assert 0 <= sample["label"] < 17
+        assert_pil_image(sample["image"], channels=3)
+        assert_class_label(sample["label"], 17)
 
     train, validation, test = (generated_ids[split] for split in split_specs)
     assert train.isdisjoint(validation)

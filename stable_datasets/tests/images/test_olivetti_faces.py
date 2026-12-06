@@ -1,54 +1,33 @@
 from collections import Counter
 
 import numpy as np
-from PIL import Image
 
 from stable_datasets.core.utils import download
 from stable_datasets.images import OlivettiFaces
+from stable_datasets.tests.images._contract import assert_image_classification
+
+
+def _check_balanced(per_class):
+    def check(dataset, sample):
+        counts = Counter(dataset.column("label"))
+        assert all(counts[label] == per_class for label in range(40))
+
+    return check
 
 
 def test_olivetti_faces_dataset():
-    """Validate the Olivetti Faces dataset and its splits."""
-    train_ds = OlivettiFaces(split="train")
-    test_ds = OlivettiFaces(split="test")
-
-    assert len(train_ds) == 320
-    assert len(test_ds) == 80
-
-    train_labels = []
-    test_labels = []
-
-    for dataset, labels in [
-        (train_ds, train_labels),
-        (test_ds, test_labels),
-    ]:
-        for sample in dataset:
-            assert set(sample.keys()) == {"image", "label"}
-
-            image = sample["image"]
-            label = sample["label"]
-
-            assert isinstance(image, Image.Image)
-            assert image.size == (64, 64)
-            assert image.mode == "L"
-
-            pixels = np.asarray(image)
-            assert pixels.shape == (64, 64)
-            assert pixels.dtype == np.uint8
-
-            assert isinstance(label, int)
-            assert 0 <= label < 40
-
-            labels.append(label)
-
-    assert set(train_labels) == set(range(40))
-    assert set(test_labels) == set(range(40))
-
-    train_counts = Counter(train_labels)
-    test_counts = Counter(test_labels)
-
-    assert all(train_counts[label] == 8 for label in range(40))
-    assert all(test_counts[label] == 2 for label in range(40))
+    """Validate the Olivetti Faces dataset and its splits (8 train and 2 test images of each identity)."""
+    for split, size, per_class in (("train", 320, 8), ("test", 80, 2)):
+        assert_image_classification(
+            OlivettiFaces,
+            {split: size},
+            num_classes=40,
+            shape=(64, 64),
+            mode="L",
+            size=(64, 64),
+            all_classes=True,
+            extra=_check_balanced(per_class),
+        )
 
 
 def test_olivetti_faces_source_consistency():

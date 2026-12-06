@@ -5,6 +5,7 @@ import pytest
 
 from stable_datasets.images import DSprites, DSpritesColor, DSpritesNoise, DSpritesScream
 from stable_datasets.images._dsprites import scream_background
+from stable_datasets.tests.images._contract import builder_instance
 
 
 @pytest.fixture(scope="module")
@@ -21,15 +22,13 @@ def tiny_npz(tmp_path_factory):
 
 
 def _examples(cls, path):
-    builder = object.__new__(cls)
-    cls.__init__(builder)
+    builder = builder_instance(cls)
     return [example for _, example in builder._iter_examples(path, "train")]
 
 
 @pytest.mark.parametrize("cls", [DSprites, DSpritesColor, DSpritesNoise, DSpritesScream])
 def test_examples_match_the_declared_features_and_are_reproducible(cls, tiny_npz):
-    builder = object.__new__(cls)
-    cls.__init__(builder)
+    builder = builder_instance(cls)
     first, second = _examples(cls, tiny_npz), _examples(cls, tiny_npz)
     assert list(first[0]) == list(builder.info.features)
     for a, b in zip(first, second):

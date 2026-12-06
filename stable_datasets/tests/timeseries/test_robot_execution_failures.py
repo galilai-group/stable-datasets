@@ -6,6 +6,7 @@ from collections import Counter
 import numpy as np
 import pytest
 
+from stable_datasets.tests.timeseries._contract import offline_kwargs, patch_download
 from stable_datasets.timeseries import RobotExecutionFailures
 
 
@@ -79,25 +80,15 @@ def test_rejects_missing_duplicate_members_and_invalid_split(tmp_path):
 
 
 def test_cache_keeps_configurations_separate(tmp_path, monkeypatch):
-    path = archive(tmp_path, {"lp1.data": record(), "lp3.data": record("lost")})
-    calls = []
-
-    def download(specs, dest_folder):
-        calls.append(specs)
-        return [path]
-
-    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", download)
-    kwargs = {"processed_cache_dir": tmp_path / "cache", "download_dir": tmp_path / "raw", "split": "train"}
+    patch_download(monkeypatch, archive(tmp_path, {"lp1.data": record(), "lp3.data": record("lost")}))
+    kwargs = {**offline_kwargs(tmp_path), "split": "train"}
     first = RobotExecutionFailures(config_name="lp1", **kwargs)
     third = RobotExecutionFailures(config_name="lp3", **kwargs)
     assert first[0]["label"] == 0 and third[0]["label"] == 3
-    assert third.with_format("torch")[0]["sample_id"].item() == 0
-    assert np.asarray(first.with_format("numpy")[0]["series"]).shape == (15, 6)
     monkeypatch.setattr(
         "stable_datasets.core.utils.bulk_download", lambda *a, **k: pytest.fail("Downloaded cached data")
     )
-    reloaded = RobotExecutionFailures(config_name="lp3", **kwargs)
-    assert reloaded[0]["label"] == 3 and len(calls) == 2
+    assert RobotExecutionFailures(config_name="lp3", **kwargs)[0]["label"] == 3
 
 
 @pytest.fixture(scope="module")

@@ -7,12 +7,7 @@ from PIL import Image
 
 import stable_datasets.core.utils as utils
 from stable_datasets.images import GroceryStore
-
-
-def _jpeg_bytes(color=(200, 40, 40)):
-    buff = io.BytesIO()
-    Image.new("RGB", (8, 8), color=color).save(buff, format="JPEG")
-    return buff.getvalue()
+from stable_datasets.tests.images._contract import image_bytes, offline_kwargs, patch_download, write_zip
 
 
 def _create_grocery_zip(path):
@@ -30,26 +25,19 @@ def _create_grocery_zip(path):
             "test/Fruit/Apple/Pink-Lady/Pink-Lady_001.jpg, 2, 0",
         ],
     }
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr(root + "classes.csv", "Class Name (str),Class ID (int),Coarse Class Name (str)\n")
-        for split, lines in split_files.items():
-            archive.writestr(f"{root}{split}.txt", "\n".join(lines) + "\n")
-            for line in lines:
-                archive.writestr(root + line.split(",")[0], _jpeg_bytes())
+    entries = {root + "classes.csv": b"Class Name (str),Class ID (int),Coarse Class Name (str)\n"}
+    for split, lines in split_files.items():
+        entries[f"{root}{split}.txt"] = ("\n".join(lines) + "\n").encode()
+        for line in lines:
+            entries[root + line.split(",")[0]] = image_bytes(color=(200, 40, 40))
+    write_zip(path, entries)
 
 
 def test_grocery_store_local_archive(tmp_path, monkeypatch):
     zip_path = tmp_path / "GroceryStoreDataset.zip"
     _create_grocery_zip(zip_path)
-    requested = []
-
-    def _fake_bulk_download(urls, dest_folder, checksums=None):
-        urls = list(urls)
-        requested.extend(urls)
-        return [zip_path] * len(urls)
-
-    monkeypatch.setattr(utils, "bulk_download", _fake_bulk_download)
-    ds = GroceryStore(processed_cache_dir=str(tmp_path / "processed"), download_dir=str(tmp_path / "downloads"))
+    requested = patch_download(monkeypatch, zip_path)
+    ds = GroceryStore(**offline_kwargs(tmp_path))
 
     # All three splits come from the same archive, so it should only be fetched once.
     assert len(requested) == 1

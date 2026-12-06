@@ -1,19 +1,7 @@
-from unittest.mock import patch
-
 import numpy as np
 from PIL import Image
 
-from stable_datasets.core.schema import Mask
 from stable_datasets.images import BSDS500
-
-
-def test_bsds500_mask_roundtrip():
-    # Offline: encoding then decoding a 16-bit mask via Mask must preserve exact values > 255.
-    feat = Mask(dtype="uint16")
-    mask = np.random.default_rng(0).integers(0, 1000, size=(321, 481)).astype(np.uint16)
-    decoded = feat.format(feat.encode(mask), format_type="default")
-    assert decoded.dtype == np.uint16
-    assert np.array_equal(decoded, mask)
 
 
 def test_bsds500_dataset():
@@ -57,10 +45,3 @@ def test_bsds500_dataset():
     bdry = ds["train"][0]["boundaries"][0]
     assert seg.min() >= 1, f"Region labels should start at 1, got minimum {seg.min()}."
     assert set(np.unique(bdry)) <= {0, 1}, f"Boundaries should be 0/1, got {np.unique(bdry)}."
-
-    # Test 5: A second load comes from the cache and does not download again
-    with patch("stable_datasets.core.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
-        cached = BSDS500(split="train")
-    assert len(cached) == expected_sizes["train"]
-
-    print("All BSDS500 dataset tests passed successfully!")

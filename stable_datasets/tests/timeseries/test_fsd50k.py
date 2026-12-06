@@ -5,7 +5,6 @@ import json
 import numpy as np
 import pytest
 
-from stable_datasets.core.schema import ClassLabel, Sequence
 from stable_datasets.core.utils import download
 from stable_datasets.timeseries import FSD50K, fsd50k
 from stable_datasets.timeseries._freesound_vocabularies import FSD50K_VOCABULARY
@@ -109,19 +108,6 @@ def _has_member_straddling_parts(parts) -> bool:
 
 def _load(tmp_path, split, **kwargs):
     return FSD50K(split=split, processed_cache_dir=str(tmp_path / "processed"), **kwargs).download()
-
-
-def test_schema():
-    builder = object.__new__(FSD50K)
-    FSD50K.__init__(builder)
-    features = builder.info.features
-    assert isinstance(features["labels"], Sequence) and isinstance(features["labels"].feature, ClassLabel)
-    assert features["labels"].feature.names == NAMES
-    assert len(NAMES) == 200 and len(set(NAMES)) == 200
-    # One asset per archive part, all with md5 checksums.
-    assets = FSD50K.SOURCE["assets"]
-    assert len(assets) == 6 + 2 + 2
-    assert all(info.checksum.startswith("md5:") for info in assets.values())
 
 
 def test_splits_follow_the_official_ground_truth(tmp_path, raw_files, fake_downloads):

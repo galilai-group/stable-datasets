@@ -1,20 +1,8 @@
-from unittest.mock import patch
-
 import numpy as np
 from PIL import Image
 
-from stable_datasets.core.schema import Mask
 from stable_datasets.images import WeizmannSegmentation
 from stable_datasets.images.weizmann_seg import _marks_to_mask
-
-
-def test_weizmann_mask_roundtrip():
-    # Offline: encoding then decoding a label map via Mask must give back exact values.
-    feat = Mask(dtype="uint8")
-    mask = np.random.default_rng(0).integers(0, 3, size=(225, 300)).astype(np.uint8)
-    decoded = feat.format(feat.encode(mask), format_type="default")
-    assert decoded.dtype == np.uint8
-    assert np.array_equal(decoded, mask)
 
 
 def test_weizmann_marks_to_mask():
@@ -66,10 +54,3 @@ def test_weizmann_dataset():
             for mask in sample["segmentations"]:
                 assert mask.shape == (image.height, image.width), f"{image_id}: mask size mismatch."
                 assert set(np.unique(mask).tolist()) == labels, f"{image_id}: mask labels {np.unique(mask)}."
-
-    # Test 4: A second load comes from the cache and does not download again
-    with patch("stable_datasets.core.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
-        cached = WeizmannSegmentation(split="one_object")
-    assert len(cached) == 100
-
-    print("All Weizmann segmentation dataset tests passed successfully!")

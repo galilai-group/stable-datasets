@@ -6,6 +6,12 @@ import pytest
 from PIL import Image
 
 from stable_datasets.images import Devanagari
+from stable_datasets.tests.images._contract import (
+    assert_cache_reopens_offline,
+    assert_image_classification,
+    offline_kwargs,
+    patch_download,
+)
 
 
 def _archive(tmp_path, extra=None):
@@ -52,42 +58,23 @@ def test_empty_split_is_rejected(tmp_path):
 
 
 def test_cache_roundtrip(tmp_path, monkeypatch):
-    path = _archive(tmp_path)
-    calls = []
-
-    def download(specs, dest_folder):
-        calls.append(list(specs))
-        assert dest_folder == tmp_path / "raw"
-        return [path]
-
-    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", download)
-    kwargs = {"download_dir": tmp_path / "raw", "processed_cache_dir": tmp_path / "cache"}
-    ds = Devanagari(**kwargs)
-    assert set(ds) == {"train", "test"}
-    assert len(calls) == 1 and len(calls[0]) == 1  # shared archive downloaded once
+    requested = patch_download(monkeypatch, _archive(tmp_path))
+    ds = Devanagari(**offline_kwargs(tmp_path))
+    assert len(requested) == 1, "the shared archive is downloaded once"
     assert ds["train"].features["label"].num_classes == 46
     assert ds["train"][0]["image"].mode == "L"
-    assert ds["train"].with_format("torch")[0]["image"].shape == (1, 32, 32)
-
-    def no_download(*args, **kwargs):
-        raise AssertionError("Cache reload must not download")
-
-    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
-    cached = Devanagari(split="test", **kwargs)
-    assert len(cached) == 4
-    assert np.all(np.array(cached[0]["image"]) == 83)
+    assert_cache_reopens_offline(Devanagari, offline_kwargs(tmp_path), monkeypatch, splits=("train", "test"))
 
 
 def test_official_splits():
-    ds = Devanagari()
     for split, size, per_class in [("train", 78200, 1700), ("test", 13800, 300)]:
-        assert len(ds[split]) == size
-        assert np.array_equal(
-            np.bincount([sample["label"] for sample in ds[split].with_format("raw")], minlength=46),
-            np.full(46, per_class),
+
+        def balanced(dataset, sample, per_class=per_class):
+            assert np.array_equal(np.bincount(dataset.column("label"), minlength=46), np.full(46, per_class))
+
+        assert_image_classification(
+            Devanagari, {split: size}, num_classes=46, shape=(32, 32), mode="L", extra=balanced
         )
-        assert ds[split][0]["image"].size == (32, 32)
-        assert ds[split][0]["image"].mode == "L"
 
 
 def test_unknown_split_is_rejected(tmp_path):

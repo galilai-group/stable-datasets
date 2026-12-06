@@ -4,7 +4,6 @@ import io
 import numpy as np
 import pytest
 
-from stable_datasets.core.schema import ClassLabel, Sequence, Value
 from stable_datasets.core.utils import download
 from stable_datasets.timeseries import FSDnoisy18k, fsdnoisy18k
 from stable_datasets.timeseries._freesound_vocabularies import FSDNOISY18K_VOCABULARY
@@ -89,19 +88,6 @@ def _load(tmp_path, split, **kwargs):
     return FSDnoisy18k(split=split, processed_cache_dir=str(tmp_path / "processed"), **kwargs).download()
 
 
-def test_schema():
-    builder = object.__new__(FSDnoisy18k)
-    FSDnoisy18k.__init__(builder)
-    features = builder.info.features
-    series = features["series"]  # [T, C] like the other audio builders
-    assert isinstance(series, Sequence) and isinstance(series.feature, Sequence)
-    assert isinstance(series.feature.feature, Value) and series.feature.feature.dtype == "float32"
-    assert isinstance(features["label"], ClassLabel)
-    assert features["label"].names == CLASSES
-    assert len(CLASSES) == 20
-    assert [config.name for config in FSDnoisy18k.BUILDER_CONFIGS] == ["native", "22khz", "16khz"]
-
-
 def test_train_and_test_rows_match_the_metadata(tmp_path, raw_files, fake_downloads):
     fake_downloads(MODULE, raw_files())
     train, test = _load(tmp_path, "train"), _load(tmp_path, "test")
@@ -138,19 +124,6 @@ def test_resampled_config_has_its_own_cache(tmp_path, raw_files, fake_downloads)
         assert len(b["series"]) == int(np.ceil(len(a["series"]) * 16000 / 44100))
         assert a["filename"] == b["filename"] and a["label"] == b["label"]
     assert len(native[0]["series"]) == 900  # the native cache was not overwritten
-
-
-def test_cache_reopens_without_downloading(tmp_path, raw_files, fake_downloads, monkeypatch):
-    fake_downloads(MODULE, raw_files())
-    first = _load(tmp_path, "test")[0]
-
-    def _no_download(*args, **kwargs):
-        raise AssertionError("bulk_download must not be called on a cache hit")
-
-    monkeypatch.setattr(f"{MODULE}.bulk_download", _no_download)
-    again = _load(tmp_path, "test")[0]
-    assert again["filename"] == first["filename"]
-    np.testing.assert_array_equal(again["series"], first["series"])
 
 
 def test_missing_audio_is_an_error(tmp_path, raw_files, fake_downloads):

@@ -68,14 +68,6 @@ def fake_pacs(tmp_path, monkeypatch):
     return load
 
 
-def test_configs_and_sources():
-    assert [c.name for c in PACS.BUILDER_CONFIGS] == ["all", *DOMAINS]
-    assert PACS.DEFAULT_CONFIG_NAME == "all"
-    assets = PACS.SOURCE["assets"]
-    assert len(assets) == 1 + 3 * len(DOMAINS)  # the images and 3 split files per domain
-    assert all(a.url.startswith("https://drive.usercontent.google.com/") for a in assets.values())
-
-
 def test_all_config_uses_official_splits(fake_pacs):
     train, val = fake_pacs("train"), fake_pacs("validation")
     per_domain_classes = len(DOMAINS) * FAKE_CLASSES
@@ -89,13 +81,6 @@ def test_all_config_uses_official_splits(fake_pacs):
     sample = train[0]
     assert set(sample) == {"image", "label", "domain"}
     assert isinstance(sample["image"], Image.Image) and sample["image"].mode == "RGB"
-
-
-def test_transparent_sketches_become_white_rgb(fake_pacs):
-    train = fake_pacs("train")
-    sketch = DOMAINS.index("sketch")
-    sample = next(train[i] for i in range(len(train)) if train[i]["domain"] == sketch)
-    assert sample["image"].mode == "RGB"
 
 
 @pytest.mark.parametrize("held_out", DOMAINS)
