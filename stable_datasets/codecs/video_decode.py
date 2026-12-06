@@ -67,7 +67,7 @@ def _canvas_of(plan, planner, canvas, channels: int = 3) -> DecodedCanvas:
     )
 
 
-def _canvas_shape(plan, planner):
+def _canvas_shape(plan):
     n, frames = plan.clip.shape
     boxes = plan.spatial_boxes
     return n, frames, int((boxes[:, 2] - boxes[:, 0]).max(initial=0)), int((boxes[:, 3] - boxes[:, 1]).max(initial=0))
@@ -90,7 +90,7 @@ def _fill(canvas_i, planes, frames, meta_row, spatial):
 
 def fast_decode_h264_cpu(plan, planner, buf, piece_start, *, device: str | None = None) -> DecodedCanvas:
     """Clips of ``H264`` units on the CPU: libavcodec (PyAV) planes, shared RGB conversion."""
-    n, frames, ch, cw = _canvas_shape(plan, planner)
+    n, frames, ch, cw = _canvas_shape(plan)
     canvas = np.zeros((n, frames, ch, cw, 3), np.uint8)
     for i, (header, ids, pieces) in enumerate(_clips(plan, buf, piece_start)):
         if not len(ids):
@@ -203,7 +203,7 @@ def fast_decode_h264_cuda(
     from . import gpu_h264
 
     dev = device or "cuda"
-    n, frames, ch, cw = _canvas_shape(plan, planner)
+    n, frames, ch, cw = _canvas_shape(plan)
     try:
         pre = prepared if prepared is not None else prepare_h264_batch(plan, planner, buf, piece_start)
         canvas = torch.zeros((n, frames, ch, cw, 3), dtype=torch.uint8, device=dev)

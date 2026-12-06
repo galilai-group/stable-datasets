@@ -47,7 +47,6 @@ class DailyAndSportsActivities(BaseDatasetBuilder):
 }""",
         license="CC BY 4.0",
     )
-    SAMPLE_RATE = 25
     SEQUENCE_LENGTH = 125
     CLASS_NAMES = (
         "sitting",

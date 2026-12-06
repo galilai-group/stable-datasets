@@ -47,6 +47,15 @@ I16_INFO = [None] + [
 ]  # mode, cbp
 
 
+def _vlc(bits, table, maxlen=16):
+    code = 0
+    for n in range(1, maxlen + 1):
+        code = (code << 1) | bits.u(1)
+        if (n, code) in table:
+            return table[(n, code)]
+    raise ValueError(f"no VLC code at bit {bits.pos}")
+
+
 class Frame:
     """Per-frame macroblock state: what parsing produces and reconstruction consumes."""
 
@@ -106,9 +115,9 @@ class SliceParser:
         """One CAVLC residual block: (coefficients in scan order (max_coeff long), total_coeff)."""
         b = self.b
         if chroma_dc:
-            total, t1 = b.vlc(CHROMA_DC_COEFF_TOKEN)
+            total, t1 = _vlc(b, CHROMA_DC_COEFF_TOKEN)
         else:
-            total, t1 = b.vlc(COEFF_TOKEN[0 if nc < 2 else 1 if nc < 4 else 2 if nc < 8 else 3])
+            total, t1 = _vlc(b, COEFF_TOKEN[0 if nc < 2 else 1 if nc < 4 else 2 if nc < 8 else 3])
         coeffs = [0] * max_coeff
         if total == 0:
             return coeffs, 0
@@ -136,12 +145,12 @@ class SliceParser:
             if abs(level) > (3 << (suffix - 1)) and suffix < 6:
                 suffix += 1
         if total < max_coeff:
-            zeros = b.vlc(CHROMA_DC_TOTAL_ZEROS[total - 1] if chroma_dc else TOTAL_ZEROS[total - 1])
+            zeros = _vlc(b, CHROMA_DC_TOTAL_ZEROS[total - 1] if chroma_dc else TOTAL_ZEROS[total - 1])
         else:
             zeros = 0
         runs = []
         for i in range(total - 1):
-            r = b.vlc(RUN[min(zeros, 7) - 1]) if zeros > 0 else 0
+            r = _vlc(b, RUN[min(zeros, 7) - 1]) if zeros > 0 else 0
             runs.append(r)
             zeros -= r
         runs.append(zeros)

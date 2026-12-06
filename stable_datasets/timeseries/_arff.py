@@ -40,7 +40,7 @@ def arff_source(name: str, citation: str) -> DatasetSource:
     )
 
 
-def arff_info(builder, description: str, label: ClassLabel) -> DatasetInfo:
+def arff_info(description: str, label: ClassLabel) -> DatasetInfo:
     return DatasetInfo(
         description=description,
         features=Features({"series": Sequence(Sequence(Value("float32"))), "label": label}),

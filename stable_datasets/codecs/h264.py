@@ -120,14 +120,6 @@ class Bits:
         k = self.ue()
         return (k + 1) >> 1 if k & 1 else -(k >> 1)
 
-    def vlc(self, table, maxlen=16):
-        code = 0
-        for n in range(1, maxlen + 1):
-            code = (code << 1) | self.u(1)
-            if (n, code) in table:
-                return table[(n, code)]
-        raise ValueError(f"no VLC code at bit {self.pos}")
-
     def more_rbsp_data(self):
         """Whether data is left before the rbsp trailing bits (the last 1 bit of the payload)."""
         last = self.n - 1

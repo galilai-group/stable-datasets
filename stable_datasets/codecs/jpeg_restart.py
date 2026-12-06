@@ -17,7 +17,7 @@ column, so batches go between lance, numba and C without copies.
     seg, seg_off, ok = segment_lengths(buf, off, info)   per-MCU entropy-segment lengths of restart-coded frames
     frames_of(buf, off)                       frame i as a numpy view
 
-Whole-frame decoders are in decoders.py. ``to_restart`` and ``encode`` need the C helper (a compiler and libjpeg
+``to_restart`` and ``encode`` need the C helper (a compiler and libjpeg
 headers, or a wheel with it prebuilt) and raise ``HelperUnavailableError`` (an ``OSError``) saying what to install without it.
 """
 

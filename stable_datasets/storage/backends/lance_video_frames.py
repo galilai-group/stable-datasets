@@ -225,10 +225,6 @@ class LanceVideoFramesBackend(ArrowReads):
     def table(self) -> pa.Table:
         return self._arrow_take(np.arange(self.num_rows))
 
-    @property
-    def video_paths(self) -> list[str]:
-        return [video["path"] for video in self._videos]
-
     def get_row(self, idx: int) -> dict:
         if idx < 0:
             idx += self.num_rows

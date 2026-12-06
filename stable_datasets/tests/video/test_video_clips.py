@@ -78,6 +78,14 @@ def jpeg(sources, tmp_path_factory):
     return ClipVideos(split="train", processed_cache_dir=tmp_path_factory.mktemp("proc_jpeg"), storage=storage)
 
 
+def _numpy_slice(canvas, i):
+    """Sample ``i``'s valid region of a decoded canvas as a uint8 numpy array (``(T, h, w, ch)`` for video)."""
+    ly0, lx0 = int(canvas.boxes[i, 0] - canvas.origins[i, 0]), int(canvas.boxes[i, 1] - canvas.origins[i, 1])
+    ly1, lx1 = int(canvas.boxes[i, 2] - canvas.origins[i, 0]), int(canvas.boxes[i, 3] - canvas.origins[i, 1])
+    piece = canvas.canvas[i][..., ly0:ly1, lx0:lx1, : int(canvas.channels[i])]
+    return piece if isinstance(piece, np.ndarray) else piece.detach().cpu().numpy()
+
+
 def _labels(loader):
     return np.asarray(loader.planner.index.label)
 
@@ -279,7 +287,7 @@ def test_h264_fast_cpu_is_bit_exact_with_the_reference(mp4):
     canvas = fast_decode_h264_cpu(plan, planner, buf, start)
     assert canvas.canvas.shape[:2] == (4, 4)
     for i in range(4):
-        np.testing.assert_array_equal(canvas.to_numpy_slice(i), ref[i].permute(0, 2, 3, 1).numpy())
+        np.testing.assert_array_equal(_numpy_slice(canvas, i), ref[i].permute(0, 2, 3, 1).numpy())
     assert canvas.slice_sample(0).shape == ref[0].shape
 
 
@@ -409,13 +417,13 @@ def test_cuda_entry_equals_the_cpu_entry_on_planned_clips(mp4):
     loader = mp4.loader(4, frames=4, stride=2, transforms=Compose(Flip(p=0.0)))
     for rows in ([0, 1, 0, 1], [1, 1, 0, 0], [0, 0, 0, 1]):  # batches of different frame counts reuse the pool
         planner, plan, buf, start = _plan(loader, rows)
-        want = fast_decode_h264_cpu(plan, planner, buf, start).to_numpy_slice
+        want_canvas = fast_decode_h264_cpu(plan, planner, buf, start)
         direct = fast_decode_h264_cuda(plan, planner, buf, start, device="cuda")
         prepared = prepare_h264_batch(plan, planner, buf, start).to_tensors()
         staged = fast_decode_h264_cuda(plan.slim(), planner, buf, start[:0], device="cuda", prepared=prepared)
         for got in (direct, staged):
             for i in range(len(rows)):
-                assert np.abs(got.to_numpy_slice(i).astype(int) - want(i).astype(int)).max() <= 1
+                assert np.abs(_numpy_slice(got, i).astype(int) - _numpy_slice(want_canvas, i).astype(int)).max() <= 1
 
 
 @pytest.mark.gpu

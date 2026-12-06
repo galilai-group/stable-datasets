@@ -338,7 +338,6 @@ class ShardStream:
             optimization=optimization,
             device=dev,
             backend=eff_backend,
-            layout=eff_layout,
             pad_value=pad_value,
             workers=0,
             warn_fusion_breaks=warn_fusion_breaks,

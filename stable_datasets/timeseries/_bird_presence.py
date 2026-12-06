@@ -35,7 +35,7 @@ def bird_presence_source(audio_url: str, audio_filename: str, metadata_url: str,
     )
 
 
-def bird_presence_info(builder, description: str) -> DatasetInfo:
+def bird_presence_info(description: str) -> DatasetInfo:
     return DatasetInfo(
         description=description,
         features=Features(

@@ -225,27 +225,6 @@ def lance_counts(dataset) -> dict:
     }
 
 
-def write_lance_table(
-    table: pa.Table,
-    features: Features,
-    cache_dir: str | Path,
-    *,
-    lineage: dict | None = None,
-    storage_options: dict | None = None,
-) -> LanceCacheMeta:
-    """Write rows that are already encoded (a TableBackend or Arrow table) as a Lance cache."""
-    if not isinstance(table, pa.Table) and hasattr(table, "table"):
-        table = table.table
-    table = table.cast(features.to_arrow_schema())
-    return _write_lance_batches(
-        iter(table.to_batches(max_chunksize=1000)),
-        features,
-        os.fspath(cache_dir),
-        lineage=lineage,
-        storage_options=storage_options,
-    )
-
-
 def _write_lance_batches(
     batches,
     features: Features,

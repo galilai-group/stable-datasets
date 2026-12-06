@@ -1172,18 +1172,6 @@ class DecodedCanvas:
         base_lo_s = np.where(scales == 1, base[:, :2], np.maximum(base[:, :2], 0) // scales)
         return self.boxes[:, :2] - base_lo_s
 
-    def to_numpy_slice(self, i: int) -> np.ndarray:
-        """Extract sample ``i``'s valid region as a ``(h_s, w_s, ch)`` (video: ``(T, h_s, w_s, ch)``) uint8 numpy array."""
-        ly0 = int(self.boxes[i, 0] - self.origins[i, 0])
-        lx0 = int(self.boxes[i, 1] - self.origins[i, 1])
-        ly1 = int(self.boxes[i, 2] - self.origins[i, 0])
-        lx1 = int(self.boxes[i, 3] - self.origins[i, 1])
-        ch = int(self.channels[i])
-        sl = self.canvas[i][..., ly0:ly1, lx0:lx1, :ch]
-        if isinstance(sl, np.ndarray):
-            return sl
-        return sl.detach().cpu().numpy()
-
     def slice_sample(self, i: int):
         """Extract sample ``i``'s valid region as a ``(ch, h_s, w_s)`` (video: ``(T, ch, h_s, w_s)``) uint8 torch tensor
         on the canvas device."""

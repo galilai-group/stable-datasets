@@ -22,7 +22,6 @@ class UCIHAR(BaseDatasetBuilder):
     """UCI HAR windows in (time, channel) order; labels are zero-based."""
 
     VERSION = Version("1.0.0")
-    SAMPLE_RATE = 50
     CHANNEL_NAMES = tuple(f"{signal}_{axis}" for signal in ("body_acc", "body_gyro", "total_acc") for axis in "xyz")
     SOURCE = DatasetSource(
         homepage="https://archive.ics.uci.edu/dataset/240/human+activity+recognition+using+smartphones",

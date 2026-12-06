@@ -168,12 +168,14 @@ def test_decode_buffer_whole_frames():
         pytest.skip("needs CUDA")
     pytest.importorskip("triton")
     simplejpeg = pytest.importorskip("simplejpeg")
-    from stable_datasets.codecs.decoders import Decoder
+    from stable_datasets.codecs.gpu_jpeg import decode_buffer
 
     blobs = [j for j, _ in restart_coded(frames(3), quality=90)]
     blobs += [j for j, _ in restart_coded(frames(2, h=72, w=120, seed=5), quality=50)]
     blobs += [j for j, _ in restart_coded(frames(2, h=100, w=64, seed=7), quality=90, subsampling=0)]
-    got = Decoder("triton")(blobs)
+    got = decode_buffer(
+        torch.from_numpy(np.concatenate(blobs)), np.concatenate(([0], np.cumsum([len(b) for b in blobs])))
+    )
     for j, g in zip(blobs, got):
         want = simplejpeg.decode_jpeg(j.tobytes(), colorspace="RGB", fastdct=False, fastupsample=True)
         assert np.array_equal(g.permute(1, 2, 0).cpu().numpy(), want)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -9,6 +11,8 @@ import torch
 from stable_datasets.codecs import Chunks
 from stable_datasets.core.features import Tokens
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner
+from stable_datasets.loading.plan import Records
+from stable_datasets.storage.sources import open_source
 from stable_datasets.tests.kernels._modal_cases import MODAL_CASES, text_span_case
 from stable_datasets.transforms import (
     Compose,
@@ -18,6 +22,36 @@ from stable_datasets.transforms import (
     compile_pipeline,
 )
 from stable_datasets.transforms.kernels import lookup_fast
+
+
+def write_chunk_store(tok_feat, path, sequences):
+    """Pre-tokenized 1D sequences in a chunked binary file: ``(records, source)`` for ``Planner(Chunks(), ...)``."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    blobs, shapes, chunks, sizes = [], [], [], []
+    for seq in sequences:
+        c_blobs, meta = tok_feat.encode_chunks(seq)
+        blobs.append(b"".join(c_blobs))
+        shapes.append((int(meta["shape"][0]),))
+        chunks.append((int(meta["chunk"][0]),))
+        sizes.append(np.array([len(b) for b in c_blobs], dtype=np.int64))
+    n = len(blobs)
+    pos = np.cumsum([0] + [len(b) for b in blobs[:-1]], dtype=np.int64) if n else np.zeros(0, np.int64)
+    path.write_bytes(b"".join(blobs))
+    ragged = np.concatenate(sizes).astype(np.int64) if sizes and any(len(x) for x in sizes) else np.zeros(0, np.int64)
+    records = Records(
+        [str(path)],
+        np.zeros(n, dtype=np.int64),
+        pos,
+        {
+            "shape": np.array(shapes, dtype=np.int64).reshape(n, 1),
+            "chunk": np.array(chunks, dtype=np.int64).reshape(n, 1),
+        },
+        ragged,
+        np.cumsum([0] + [len(x) for x in sizes], dtype=np.int64),
+        {"dtype": np.dtype(tok_feat.dtype).str, "compression": tok_feat.compression},
+    )
+    return records, open_source(records.files)
 
 
 # ---------------------------------------------------------------------------
@@ -33,7 +67,7 @@ class TestTokensPartialReadPushdown:
             dtype=dtype, vocab_size=32000, eos_token_id=2, pad_token_id=0, chunk_size=512, compression="zstd"
         )
         docs = [rng.integers(5, 30000, size=16384, dtype=np.int64).astype(dtype) for _ in range(6)]
-        records, source = tok_feat.write_chunk_store(tmp_path / f"tokens_{dtype}.bin", docs)
+        records, source = write_chunk_store(tok_feat, tmp_path / f"tokens_{dtype}.bin", docs)
 
         chain = Compose(TokenWindow(2048, source="tokens"))
         sampler = EpochSampler(num_samples=len(docs), shuffle=False)
@@ -62,7 +96,7 @@ class TestTokensPartialReadPushdown:
         rng = np.random.default_rng(21)
         tok_feat = Tokens(dtype="int32", vocab_size=10000, chunk_size=512, compression="zlib")
         docs = [rng.integers(10, 9000, size=8192, dtype=np.int32) for _ in range(4)]
-        records, source = tok_feat.write_chunk_store(tmp_path / "tokens_masked.bin", docs)
+        records, source = write_chunk_store(tok_feat, tmp_path / "tokens_masked.bin", docs)
 
         for mask_op in (
             TokenMask(mask_token_id=4, mask_ratio=0.15, vocab_size=10000, source="tokens"),
@@ -90,7 +124,7 @@ class TestTokensPartialReadPushdown:
         rng = np.random.default_rng(33)
         tok_feat = Tokens(dtype="uint16", vocab_size=20000, chunk_size=256, compression="zstd")
         docs = [rng.integers(5, 19000, size=4096, dtype=np.uint16) for _ in range(4)]
-        records, source = tok_feat.write_chunk_store(tmp_path / "tokens_trunc.bin", docs)
+        records, source = write_chunk_store(tok_feat, tmp_path / "tokens_trunc.bin", docs)
 
         for side in ("right", "left"):
             chain = Compose(TokenWindow(512, mode="start" if side == "right" else "end", source="tokens"))

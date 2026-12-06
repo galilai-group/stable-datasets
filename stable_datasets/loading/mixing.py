@@ -472,7 +472,7 @@ class MixedLoader:
         self.children: list[_Child] = []
         for i, name in enumerate(self.names):
             options = {**shared, **dict(extra.get(name, {}))}
-            self.children.append(self._build_child(i, name, mixer.datasets[name], options, per_source_tf[name]))
+            self.children.append(self._build_child(name, mixer.datasets[name], options, per_source_tf[name]))
 
         self.epoch_size = self._resolve_epoch_size(epoch_size)
         self.quotas = _apportion(self.epoch_size, self.probabilities)
@@ -503,7 +503,7 @@ class MixedLoader:
         share = self.mixer.probabilities[name]
         return min(self.batch_size, max(math.ceil(self.batch_size * share), _MIN_CHILD_BATCH))
 
-    def _build_child(self, index: int, name: str, source: Any, options: dict[str, Any], transforms: Any) -> _Child:
+    def _build_child(self, name: str, source: Any, options: dict[str, Any], transforms: Any) -> _Child:
         reserved = [k for k in _RESERVED_KWARGS if k in options]
         if reserved:
             raise ValueError(f"loader options {reserved} of source {name!r} are set by the mixer")

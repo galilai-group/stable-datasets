@@ -12,7 +12,6 @@ class Phoneme(BaseDatasetBuilder):
 
     def _info(self):
         return arff_info(
-            self,
             "Phoneme audio-derived timeseries classification dataset.",
             ClassLabel(num_classes=39),
         )

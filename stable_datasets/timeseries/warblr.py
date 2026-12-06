@@ -16,7 +16,7 @@ class Warblr(BaseDatasetBuilder):
     )
 
     def _info(self):
-        return bird_presence_info(self, "Warblr binary bird-presence audio classification dataset.")
+        return bird_presence_info("Warblr binary bird-presence audio classification dataset.")
 
     def _split_generators(self):
         return bird_presence_splits(self)

@@ -354,7 +354,7 @@ def test_unavailable_fast_entry_warns_once_with_the_reason():
             registry.select_fast("decode", "test-codec", "sig", "cuda")
         assert "fast:test.gpu_decode" in active_fallbacks()
     finally:
-        registry.unregister_fast(entry.stage, entry.codec, entry.signature, entry.device)
+        registry.FAST.pop((entry.stage, entry.codec, entry.signature, entry.device), None)
 
 
 @pytest.mark.skipif(torch.cuda.is_available(), reason="needs a host without CUDA")

@@ -12,7 +12,6 @@ class UrbanSound(BaseDatasetBuilder):
 
     def _info(self):
         return arff_info(
-            self,
             "UrbanSound audio-derived timeseries classification dataset.",
             ClassLabel(num_classes=10),
         )

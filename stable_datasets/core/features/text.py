@@ -9,8 +9,7 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -79,9 +78,7 @@ class Tokens(FeatureType):
     Each encoded row stores compressed 1D chunks back-to-back in a compact struct:
     ``{"chunks": bytes, "chunk_sizes": list[int], "length": int, "chunk_size": int}``.
 
-    Long token documents can be decoded selectively with :meth:`decode_region` or written to a
-    ``Chunks``-indexed binary store via :meth:`write_chunk_store` for byte-range 1D partial-read
-    pushdown in :class:`~stable_datasets.loading.Planner` + :class:`~stable_datasets.loading.PlanLoader`.
+    Long token documents can be decoded selectively with :meth:`decode_region`.
     """
 
     def __init__(
@@ -230,57 +227,6 @@ class Tokens(FeatureType):
                 return torch.from_numpy(arr.astype(np.int64))
             return torch.from_numpy(np.ascontiguousarray(arr))
         return arr
-
-    def write_chunk_store(
-        self,
-        path: str | os.PathLike[str],
-        sequences: Iterable[Any],
-    ):
-        """Write pre-tokenized 1D sequences to a chunked binary store for ``Planner(Chunks(), ...)`` pushdown.
-
-        Returns ``(records, source)`` ready for :class:`~stable_datasets.loading.Planner` and
-        :class:`~stable_datasets.loading.PlanLoader`.
-        """
-        from ...loading.plan import Records
-        from ...storage.sources import open_source
-
-        out_path = Path(path)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-
-        blobs: list[bytes] = []
-        shapes: list[tuple[int]] = []
-        chunks_cfg: list[tuple[int]] = []
-        sizes: list[np.ndarray] = []
-
-        for seq in sequences:
-            c_blobs, meta = self.encode_chunks(seq)
-            blobs.append(b"".join(c_blobs))
-            shapes.append((int(meta["shape"][0]),))
-            chunks_cfg.append((int(meta["chunk"][0]),))
-            sizes.append(np.array([len(b) for b in c_blobs], dtype=np.int64))
-
-        n = len(blobs)
-        pos = np.cumsum([0] + [len(b) for b in blobs[:-1]], dtype=np.int64) if n > 0 else np.zeros(0, np.int64)
-        out_path.write_bytes(b"".join(blobs))
-
-        meta_cols = {
-            "shape": np.array(shapes, dtype=np.int64).reshape(n, 1),
-            "chunk": np.array(chunks_cfg, dtype=np.int64).reshape(n, 1),
-        }
-        ragged = (
-            np.concatenate(sizes).astype(np.int64) if sizes and any(len(s) for s in sizes) else np.zeros(0, np.int64)
-        )
-        off = np.cumsum([0] + [len(s) for s in sizes], dtype=np.int64)
-        records = Records(
-            [str(out_path)],
-            np.zeros(n, dtype=np.int64),
-            pos,
-            meta_cols,
-            ragged,
-            off,
-            {"dtype": np.dtype(self.dtype).str, "compression": self.compression},
-        )
-        return records, open_source(records.files)
 
     def __repr__(self) -> str:
         parts = [f"dtype={self.dtype!r}"]

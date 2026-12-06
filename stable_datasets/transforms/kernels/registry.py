@@ -243,13 +243,6 @@ def register_view_torch(
         )
 
 
-def unregister_fast(stage: FastStage, codec: str, signature: tuple[Any, ...] | str, device: str) -> FastEntry | None:
-    """Remove and return a registered ``FAST`` entry if present (useful for test cleanup)."""
-    valid_stage = _validate_stage(stage)
-    key: FastKey = (valid_stage, str(codec), _normalize_signature(signature), normalize_device(device))
-    return FAST.pop(key, None)
-
-
 def lookup_fast(stage: FastStage, codec: str, signature: tuple[Any, ...] | str, device: str) -> FastEntry | None:
     """Exact static lookup in ``FAST[(stage, codec, signature, device)]`` without side effects."""
     ensure_builtin_fast_paths()
@@ -358,13 +351,3 @@ def decode_signature(codec: Any) -> tuple[Any, ...]:
     if hasattr(codec, "decode_signature") and callable(codec.decode_signature):
         return _normalize_signature(codec.decode_signature())
     return ("regions",)
-
-
-def view_signature(transform: Any, *, modality: str | None = None) -> tuple[Any, ...]:
-    """Compute the exact view-stage ``"view"`` signature tuple for a transform pipeline."""
-    from .views import match_view_plan
-
-    plan = match_view_plan(transform, modality=modality)
-    if plan is None or plan.signature is None:
-        return ("unmatched",)
-    return _normalize_signature(plan.signature)

@@ -12,7 +12,6 @@ class CatsDogs(BaseDatasetBuilder):
 
     def _info(self):
         return arff_info(
-            self,
             "CatsDogs audio-derived timeseries classification dataset.",
             ClassLabel(names=["cat", "dog"]),
         )

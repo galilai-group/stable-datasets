@@ -21,7 +21,6 @@ class MHEALTH(BaseDatasetBuilder):
     """One (time, 23-channel) recording per subject in a single 'train' split."""
 
     VERSION = Version("1.0.0")
-    SAMPLE_RATE = 50
     CHANNEL_NAMES = (
         "chest_acc_x",
         "chest_acc_y",

@@ -12,7 +12,7 @@ from stable_datasets.core.dataset import StableDataset
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Image, Value, Version
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
-from stable_datasets.storage.rows import write_lance_cache, write_lance_table
+from stable_datasets.storage.rows import write_lance_cache
 from stable_datasets.tests._caches import cached_dataset
 
 
@@ -78,13 +78,6 @@ class TestLanceWriter:
         write_lance_cache(_image_gen(30), features, tmp_path / "parallel", batch_size=10, num_encode_workers=2)
         parallel = open_cache(tmp_path / "parallel", features).backend
         assert [serial._backend.get_row(i) for i in range(30)] == [parallel.get_row(i) for i in range(30)]
-
-    def test_write_lance_table_keeps_encoded_rows(self, tmp_path):
-        features = _image_features()
-        ds = cached_dataset(_image_gen(6), features, tmp_path / "src")
-        write_lance_table(ds._backend.materialize(np.array([5, 1])).table, features, tmp_path / "copy")
-        copy = open_cache(tmp_path / "copy", features).backend
-        assert copy.get_row(0) == ds._backend.get_row(5) and copy.get_row(1) == ds._backend.get_row(1)
 
 
 def test_image_encoding_keeps_jpeg_and_png_and_raw_file_bytes(tmp_path):

@@ -16,13 +16,13 @@ from stable_datasets.transforms import (
     RandomResizedCrop,
     Solarize,
 )
-from stable_datasets.transforms.kernels.registry import (
-    register_fast,
-    select_fast,
-    unregister_fast,
-    view_signature,
-)
-from stable_datasets.transforms.kernels.views import select_view_fast
+from stable_datasets.transforms.kernels.registry import FAST, register_fast, select_fast
+from stable_datasets.transforms.kernels.views import match_view_plan, select_view_fast
+
+
+def view_signature(transform, *, modality):
+    plan = match_view_plan(transform, modality=modality)
+    return ("unmatched",) if plan is None or plan.signature is None else tuple(plan.signature)
 
 
 def test_reference_mode_cleanly_bypasses_fast():
@@ -64,7 +64,7 @@ def test_missing_and_unavailable_entries_report_fallback_reason():
         assert sel.fallback_reason is not None
         assert "unavailable" in sel.fallback_reason
     finally:
-        unregister_fast(*key)
+        FAST.pop(key, None)
 
 
 def test_extensibility_for_site2_view_and_audio_1d_entries():
@@ -97,8 +97,8 @@ def test_extensibility_for_site2_view_and_audio_1d_entries():
         # reference=True still bypasses view-stage entries cleanly.
         assert not select_fast("view", "raw-1d", ("audio.waveform_to_mel",), "cpu", reference=True).matched
     finally:
-        unregister_fast(*view_key)
-        unregister_fast(*audio_key)
+        FAST.pop(view_key, None)
+        FAST.pop(audio_key, None)
 
 
 def test_view_signature_and_select_view_fast_matching():

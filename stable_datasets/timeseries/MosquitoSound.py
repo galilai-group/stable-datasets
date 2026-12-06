@@ -12,7 +12,6 @@ class MosquitoSound(BaseDatasetBuilder):
 
     def _info(self):
         return arff_info(
-            self,
             "MosquitoSound audio-derived timeseries classification dataset.",
             ClassLabel(num_classes=2),
         )
