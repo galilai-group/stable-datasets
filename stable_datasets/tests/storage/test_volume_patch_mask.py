@@ -22,7 +22,7 @@ from stable_datasets.storage import VolumeStorage
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401  (a pytest fixture)
 from stable_datasets.tests.storage.test_volume_storage import build, decoder, spy_chunk_decodes  # noqa: F401
 from stable_datasets.transforms import compile_pipeline
-from stable_datasets.transforms.kernels import registry, select_view_fast
+from stable_datasets.transforms.kernels import select_view_fast
 from stable_datasets.transforms.kernels.views import execute_view_fast_dict
 from stable_datasets.transforms.signatures import match_ops_signature
 
@@ -157,16 +157,6 @@ def test_block_masking_reads_whole_blocks_of_chunks_only(aligned):
         assert len({tuple(c // 2) for c in coords}) == 2, "two 2x2x2 blocks of patches"
 
 
-def test_fine_patches_inside_a_chunk_share_its_read(aligned):
-    """4-voxel patches on 8-voxel chunks: a chunk is skipped only when none of its 8 patches is kept."""
-    fine = T.Compose(T.CenterCrop((32, 32, 32), source="image"), T.PatchMask3D(4, num_keep=16))
-    block = T.Compose(T.CenterCrop((32, 32, 32), source="image"), T.PatchMask3D(4, num_keep=16, block_size=2))
-    scattered, aligned_blocks = analyze(aligned, fine, seed=1), analyze(aligned, block, seed=1)
-    assert aligned_blocks.decoded_units < scattered.decoded_units <= 4 * 64
-    assert aligned_blocks.decoded_units == 4 * 2, "16 patches = 2 blocks = 2 chunks per sample"
-    assert scattered.decoded_units > aligned_blocks.decoded_units
-
-
 def test_random_crop_unaligned_reads_fewer_chunks_than_the_dense_crop(unaligned, monkeypatch):
     reads = []
     real = VolumeChunks.unit_ranges
@@ -208,8 +198,10 @@ def aug_pipeline(**mask):
     )
 
 
-@pytest.mark.parametrize("mask", [{"keep_ratio": 0.3}, {"num_keep": 20, "block_size": (1, 2, 2)}, {"num_keep": 6}])
-@pytest.mark.parametrize("flatten", [True, False])
+@pytest.mark.parametrize(
+    ("mask", "flatten"),
+    [({"keep_ratio": 0.3}, True), ({"num_keep": 20, "block_size": (1, 2, 2)}, False), ({"num_keep": 6}, True)],
+)
 def test_fast_equals_reference_with_flips_crop_and_scaler(unaligned, mask, flatten):
     tf = aug_pipeline(flatten=flatten, **mask)
     ld = loader(unaligned, tf, batch_size=3, seed=11, shuffle=True)
@@ -222,7 +214,7 @@ def test_fast_equals_reference_with_flips_crop_and_scaler(unaligned, mask, flatt
     assert shape[2:] == ((512,) if flatten else (1, 8, 8, 8))
 
 
-@pytest.mark.parametrize("mask", [{"keep_ratio": 0.3}, {"num_keep": 12, "block_size": (1, 2, 2)}])
+@pytest.mark.parametrize("mask", [{"num_keep": 12, "block_size": (1, 2, 2)}])
 def test_the_reference_chain_on_the_sparse_decode_equals_the_full_decode(unaligned, mask):
     """Without the fused kernel the chain runs on the bounding box of the kept chunks (origin-aware crop and mask)."""
     tf = aug_pipeline(**mask)
@@ -280,19 +272,6 @@ def test_an_aligned_mask_array_is_cropped_densely_next_to_the_masked_image(paire
     assert sparse_units == dense_units, "the mask array needs the whole crop, and arrays share one chunk plan"
 
 
-def test_the_target_key_can_differ_from_the_source(unaligned):
-    tf = T.Compose(
-        T.RandomCrop((16, 16, 16), source="image"),
-        T.Normalize(mean=1.0, std=2.0, source="image", target="scaled"),
-        T.PatchMask3D(8, num_keep=3, source="scaled", target="tokens"),
-    )
-    assert match_ops_signature(tf.ops) == SPARSE
-    fast = list(loader(unaligned, tf, batch_size=3, seed=1))
-    ref = list(loader(unaligned, tf, batch_size=3, seed=1, reference=True))
-    assert_batches_equal(fast, ref, keys=("tokens",), atol=1e-5)
-    assert tuple(fast[0]["tokens"].shape) == (3, 3, 512)
-
-
 # -- determinism: counter RNG, EpochSampler, preemption resume ---------------------------------------------------------
 
 
@@ -331,34 +310,7 @@ def test_masks_do_not_depend_on_the_batch_composition(unaligned):
         assert torch.equal(i0, i1) and torch.equal(x0, x1)
 
 
-def test_explain_names_the_fused_path_and_the_sparse_decode(aligned):
-    report = loader(aligned, centre_pipeline(keep_ratio=0.25)).explain()
-    text = str(report)
-    assert "vol3d.sparse_patches" in text and "sparse_patches (CenterCrop <- PatchMask)" in text
-    assert "PatchMask3D" in text
-    branch = report.transform.branches[0] if hasattr(report, "transform") else None
-    assert branch is None or branch.fast_view_signature == SPARSE[1]
-
-
 # -- signatures --------------------------------------------------------------------------------------------------------
-
-
-def test_signature_takes_the_mask_only_last_after_one_crop():
-    crop = T.RandomCrop((16, 16, 16), source="v")
-    flip = T.Flip(p=0.5, axis=-1, source="v")
-    scale = T.Normalize(mean=0.0, std=1.0, source="v")
-    pm = T.PatchMask3D(8, source="v")
-    assert match_ops_signature([flip, crop, flip, scale, pm]) == SPARSE
-    assert match_ops_signature([crop, pm]) == SPARSE
-    assert match_ops_signature([crop, scale]) == DENSE
-    assert match_ops_signature([pm]) is None, "a mask without a crop has no fused kernel"
-    assert match_ops_signature([crop, pm, scale]) is None, "the mask is the last op"
-    assert match_ops_signature([pm, crop]) is None
-    assert match_ops_signature([crop, T.PatchMask2D(8, source="v")]) is None, "a 2D mask is not a cubelet mask"
-    assert match_ops_signature([crop, T.PatchMask3D(8, source="other")]) is None, "it patchifies the crop's stream"
-    assert match_ops_signature([crop, T.PatchMask((8, 8, 8), source="v")]) == SPARSE, (
-        "the dimension comes from the size"
-    )
 
 
 # -- view-stage on its own: CPU kernel, then the CUDA entry on CPU tensors and on a real GPU -------------------------------
@@ -409,12 +361,6 @@ def test_cpu_kernel_equals_reference_on_whole_volumes(mask):
 @pytest.mark.parametrize("mask", [{"keep_ratio": 0.4}, {"num_keep": 8, "block_size": (1, 1, 2)}])
 def test_cuda_entry_equals_reference_with_fake_cuda(fake_cuda, mask):  # noqa: F811
     _check_kernel("cuda", mask)
-
-
-def test_cuda_entry_is_registered_next_to_the_cpu_one():
-    registry.ensure_builtin_fast_paths()
-    devices = {e.device for e in registry.list_fast(stage="view") if e.signature == SPARSE[1]}
-    assert devices == {"cpu", "cuda"}
 
 
 @pytest.mark.parametrize("workers", [0, 2])

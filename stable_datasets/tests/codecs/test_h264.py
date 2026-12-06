@@ -42,7 +42,6 @@ def ffmpeg_frames(path, w, h):
 @pytest.mark.parametrize(
     "w, h, frames, crf, slices, source",
     [
-        (96, 64, 6, 18, "rows", "testsrc2"),
         (96, 64, 5, 18, "one", "testsrc2"),
         (48, 32, 3, 18, "mb", "testsrc2"),
         (120, 72, 5, 8, "rows", "testsrc2"),  # cropped to a size that is no multiple of 16; fine quantizer

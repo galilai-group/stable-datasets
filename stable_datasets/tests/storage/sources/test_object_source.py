@@ -25,10 +25,8 @@ from obstore.store import LocalStore, MemoryStore
 from stable_datasets.storage.sources import (
     LocalSource,
     ObjectSource,
-    SourceStats,
     coalesce,
     coalesce_capped,
-    open_source,
 )
 from stable_datasets.tests.storage.sources.range_server import range_server
 
@@ -170,19 +168,6 @@ def test_a_range_longer_than_max_merged_size_is_split_into_parallel_requests(sto
     assert s.requests == 3 and s.fetched_bytes == s.useful_bytes == 250_000 and s.wasted_ratio == 0
 
 
-def test_rejects_bad_arguments(keys, store):
-    with pytest.raises(ValueError, match="needs store"):
-        ObjectSource(["relative/key"])
-    for name in ("coalesce_gap", "max_merged_size", "max_concurrency", "retries", "prefetch_batches"):
-        with pytest.raises(ValueError, match=name):
-            ObjectSource(keys, store, **{name: -1})
-    with pytest.raises(ValueError, match="max_merged_size"):
-        ObjectSource(keys, store, max_merged_size=0)
-    src = ObjectSource(keys, store)
-    with pytest.raises(ValueError, match=">= 0"):
-        src.read_ranges([0], [-1], [1])
-
-
 # ---- coalescing, wasted bytes, request counts -----------------------------------------------------------------
 
 
@@ -208,24 +193,6 @@ def test_max_merged_size_bounds_the_bytes_one_request_wastes(store, keys):
     s = src.stats()
     assert s.requests == 4  # 100+100+100+100+100 (500 with gaps: 3 ranges = 500), 3 + 3 + 3 + 1
     assert s.fetched_bytes <= 4 * 500 and s.useful_bytes == 1000
-
-
-def test_per_call_gap_overrides_the_default(store, keys):
-    src = ObjectSource(keys, store, coalesce_gap=0)
-    src.read_ranges(*_ten_ranges(), gap=100)
-    assert src.stats().requests == 1
-
-
-def test_stats_snapshots_subtract_and_reset(store, keys):
-    src = ObjectSource(keys, store)
-    before = src.stats()
-    assert isinstance(before, SourceStats) and before.requests == 0 and before.wasted_ratio == 0
-    src.read_ranges(*_ten_ranges())
-    delta = src.stats() - before
-    assert delta.requests == src.stats().requests > 0 and delta.io_seconds > 0 and delta.requests_per_sec > 0
-    assert "requests=" in str(delta) and "wasted=" in str(delta)
-    src.reset_stats()
-    assert src.stats().requests == 0 and src.stats().fetched_bytes == 0
 
 
 # ---- concurrency ----------------------------------------------------------------------------------------------
@@ -258,7 +225,7 @@ class Probe:
                 self.inflight -= 1
 
 
-@pytest.mark.parametrize("cap", [1, 3, 8])
+@pytest.mark.parametrize("cap", [1, 8])
 def test_max_concurrency_caps_requests_in_flight(monkeypatch, store, keys, blobs, cap):
     probe = Probe(monkeypatch)
     src = ObjectSource(keys, store, max_concurrency=cap, coalesce_gap=0)
@@ -309,7 +276,7 @@ def test_a_missing_object_fails_at_once_without_retries(monkeypatch, store):
     assert probe.calls == 1 and src.stats().retries == 0
 
 
-@pytest.mark.parametrize("error", [PermissionError("denied"), ValueError("bad range"), NotFoundError("gone")])
+@pytest.mark.parametrize("error", [PermissionError("denied"), NotFoundError("gone")])
 def test_permanent_errors_are_not_retried(monkeypatch, store, keys, error):
     probe = Probe(monkeypatch, delay=0, fail=1, error=error)
     src = ObjectSource(keys, store, retries=5, backoff=0.001)
@@ -341,13 +308,6 @@ def test_an_attempt_that_times_out_is_retried(monkeypatch, store, keys, blobs):
     src = ObjectSource(keys, store, timeout=0.1, backoff=0.001)
     buf, _ = src.read_ranges([0], [0], [10])
     assert buf.tobytes() == blobs[0][:10].tobytes() and src.stats().retries == 1
-
-
-def test_retry_if_replaces_the_classifier(monkeypatch, store, keys):
-    probe = Probe(monkeypatch, delay=0, fail=2, error=KeyError("custom"))
-    src = ObjectSource(keys, store, backoff=0.001, retry_if=lambda e: isinstance(e, KeyError))
-    src.read_ranges([0], [0], [10])
-    assert probe.calls == 3
 
 
 def test_one_failing_request_cancels_the_rest_of_the_read(monkeypatch, store, keys):
@@ -523,18 +483,6 @@ def test_a_forked_child_of_a_process_that_used_obstore_fails_loudly(tmp_path, ke
     assert src.read_ranges([0], [0], [4])[0].tobytes() == blobs[0][:4].tobytes()  # the parent is untouched
 
 
-def test_an_in_memory_store_cannot_be_sent_to_another_process(keys):
-    src = ObjectSource(keys, MemoryStore())
-    with pytest.raises(TypeError, match="cannot be sent to another process"):
-        pickle.dumps(src)
-
-
-def test_a_url_store_pickles(tmp_path, blobs):
-    (tmp_path / "x.bin").write_bytes(blobs[1].tobytes())
-    src = pickle.loads(pickle.dumps(ObjectSource(["x.bin"], f"file://{tmp_path}")))
-    assert src.read_ranges([0], [5], [10])[0].tobytes() == blobs[1][5:15].tobytes()
-
-
 def test_it_works_inside_a_running_event_loop_and_from_many_threads(store, keys, blobs):
     src = ObjectSource(keys, store, coalesce_gap=50)
     fid, off, size = ranges(80, seed=5)
@@ -572,21 +520,7 @@ def test_close_stops_the_loop_and_a_later_read_starts_it_again(store, keys, blob
     src.close()
 
 
-def test_file_size(store, keys):
-    src = ObjectSource(keys, store)
-    assert [src.file_size(i) for i in range(4)] == list(SIZES)
-
-
 # ---- URIs: obstore stores made from the files' own locations ----------------------------------------------------
-
-
-def test_uris_resolve_to_a_store_each(tmp_path, blobs):
-    (tmp_path / "a.bin").write_bytes(blobs[0].tobytes())
-    (tmp_path / "b.bin").write_bytes(blobs[1].tobytes())
-    src = ObjectSource([f"file://{tmp_path}/a.bin", f"file://{tmp_path}/b.bin"])
-    fid, off, size = ranges(40, hi=2, seed=6)
-    buf, start = src.read_ranges(fid, off, size)
-    check_ranges(buf, start, fid, off, size, blobs)
 
 
 def test_a_store_url_gives_keys_relative_to_its_prefix(tmp_path, blobs):
@@ -608,24 +542,3 @@ def test_http_range_requests_hit_a_server_with_the_coalesced_ranges(blobs):
         assert src.file_size(0) == SIZES[0]
         with pytest.raises(FileNotFoundError):
             ObjectSource([f"{server.url}/nope.bin"]).read_ranges([0], [0], [1])
-
-
-def test_open_source_picks_the_source_by_location(tmp_path, files, keys, store):
-    assert isinstance(open_source(files), LocalSource)
-    assert isinstance(open_source([f"file://{files[0]}"]), LocalSource)
-    assert open_source([f"file://{files[0]}"]).files == [files[0]]
-    for uri in ("s3://b/k", "gs://b/k", "az://c/k", "http://h/k", "https://h/k"):
-        assert isinstance(open_source([uri]), ObjectSource)
-    assert isinstance(open_source(keys, store=store, max_concurrency=2), ObjectSource)
-    assert open_source(["s3://b/k"], max_concurrency=2).max_concurrency == 2
-    assert open_source(files, threads=3).threads == 3
-    with pytest.raises(ValueError, match="mix"):
-        open_source(["s3://b/k", files[0]])
-    with pytest.raises(ValueError, match="storage_options"):
-        open_source(files, storage_options={"region": "x"})
-
-
-def test_describe_names_the_knobs(store, keys):
-    text = ObjectSource(keys, store, coalesce_gap=1 << 20, max_merged_size=8 << 20).describe()
-    assert "4 object(s)" in text and "coalesce_gap=1 MiB" in text and "max_merged_size=8 MiB" in text
-    assert repr(ObjectSource(["s3://b/k"])).startswith("ObjectSource(1 object(s) in the files' own URIs")

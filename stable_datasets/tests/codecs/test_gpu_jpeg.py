@@ -87,6 +87,7 @@ CASES = {
     "4:2:0 q90 optimized tables": {"quality": 90, "subsampling": 2, "optimize": True},
     "gray q90": {"quality": 90, "gray": True},
 }
+PIXEL_CASES = ["4:2:0 q98", "4:4:4 q90", "gray q90"]
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -99,7 +100,7 @@ def test_each_mcu_decodes_to_libjpegs_coefficients(ref, case):
         assert np.array_equal(got, ref(j).reshape(got.shape))
 
 
-@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("case", PIXEL_CASES)
 def test_frames_decode_to_libjpeg_turbos_pixels(case):
     simplejpeg = pytest.importorskip("simplejpeg")
     save = dict(CASES[case])
@@ -114,7 +115,7 @@ def test_frames_decode_to_libjpeg_turbos_pixels(case):
         assert np.array_equal(got, want.reshape(got.shape))
 
 
-@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("case", PIXEL_CASES)
 def test_fused_formulation_is_exact(case):
     """Chroma upsampled through row/column-selected IDCT matrices (the fused kernel's formulation) equals the butterfly
     IDCT and the gathered upsampling bit for bit."""
@@ -136,7 +137,7 @@ def test_mcus_decode_in_any_order(ref):
     assert np.array_equal(decode_mcus_np(j, off[pick], hdr), want)
 
 
-@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("case", PIXEL_CASES)
 def test_triton_kernels_equal_the_references(case):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():

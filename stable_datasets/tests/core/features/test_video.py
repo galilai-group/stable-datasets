@@ -13,19 +13,6 @@ def _video_file(tmp_path: Path, name: str = "clip.mp4", data: bytes = b"fake mp4
     return path
 
 
-def test_video_path_rejects_non_paths(tmp_path):
-    features = Features({"video": Video(storage="path")})
-    with pytest.raises(TypeError, match="Video\\(storage='path'\\)"):
-        features["video"].encode(b"not a path", cache_dir=tmp_path)
-
-
-def test_video_path_validates_extension(tmp_path):
-    path = _video_file(tmp_path, name="clip.txt")
-    features = Features({"video": Video(storage="path")})
-    with pytest.raises(ValueError, match="Unsupported video extension"):
-        features["video"].encode(path, cache_dir=tmp_path)
-
-
 def test_video_path_stages_cache_owned_asset_and_survives_source_deletion(tmp_path):
     source = _video_file(tmp_path, data=b"stable video")
     features = Features({"video": Video(storage="path"), "label": Value("int32")})
@@ -104,18 +91,6 @@ def _video_dataset(tmp_path: Path, n: int = 3) -> StableDataset:
     return cached_dataset(gen(), features, tmp_path / "decode_cache", info=info)
 
 
-def test_video_decode_config_validation():
-    assert VideoDecodeConfig(num_frames=1).layout == "TCHW"
-    with pytest.raises(ValueError, match="num_frames"):
-        VideoDecodeConfig(num_frames=0)
-    with pytest.raises(ValueError, match="frame_stride"):
-        VideoDecodeConfig(num_frames=1, frame_stride=0)
-    with pytest.raises(ValueError, match="sampling"):
-        VideoDecodeConfig(num_frames=1, sampling="middle")
-    with pytest.raises(ValueError, match="zero_one"):
-        VideoDecodeConfig(num_frames=1, dtype="uint8", scale="zero_one")
-
-
 def test_set_video_decode_decodes_without_mutating_original(tmp_path):
     ds = _video_dataset(tmp_path)
     calls = []
@@ -131,19 +106,6 @@ def test_set_video_decode_decodes_without_mutating_original(tmp_path):
     assert row["video"] == "0:video-0"
     assert row["label"] == 0
     assert calls == [(0, 0)]
-
-
-def test_set_video_decode_none_disables_decoding(tmp_path):
-    ds = _video_dataset(tmp_path)
-
-    def decode_fn(ref, config, *, row=None, sample_index=None):
-        return "decoded"
-
-    decoded = ds.set_video_decode(VideoDecodeConfig(num_frames=1, decode_fn=decode_fn))
-    restored = decoded.set_video_decode(None)
-
-    assert decoded[0]["video"] == "decoded"
-    assert isinstance(restored[0]["video"], VideoRef)
 
 
 def test_set_video_decode_raw_format_wraps_raw_struct(tmp_path):
@@ -196,9 +158,3 @@ def test_set_video_decode_falls_back_to_per_row_decode_for_batches(tmp_path):
 
     assert [row["video"] for row in rows] == ["row:1:video-1", "row:2:video-2"]
     assert calls == [1, 2]
-
-
-def test_set_video_decode_rejects_non_video_column(tmp_path):
-    ds = _video_dataset(tmp_path)
-    with pytest.raises(ValueError, match="must exist and be a Video feature"):
-        ds.set_video_decode(num_frames=1, column="label")

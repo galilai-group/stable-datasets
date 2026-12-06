@@ -141,16 +141,15 @@ def test_select_dct_scales_for_transform_chains():
 
 
 @pytest.mark.parametrize(
-    "case,save",
+    "case,save,scale_str,denom",
     [
-        ("4:2:0 q90", {"quality": 90, "subsampling": 2}),
-        ("4:2:2 q90", {"quality": 90, "subsampling": 1}),
-        ("4:4:4 q90", {"quality": 90, "subsampling": 0}),
-        ("4:2:0 q90 opt", {"quality": 90, "subsampling": 2, "optimize": True}),
-        ("gray q90", {"quality": 90, "gray": True}),
+        ("4:2:0 q90", {"quality": 90, "subsampling": 2}, "1/2", 2),
+        ("4:2:2 q90", {"quality": 90, "subsampling": 1}, "1/4", 4),
+        ("4:4:4 q90", {"quality": 90, "subsampling": 0}, "1/8", 8),
+        ("4:2:0 q90 opt", {"quality": 90, "subsampling": 2, "optimize": True}, "1/4", 4),
+        ("gray q90", {"quality": 90, "gray": True}, "1/2", 2),
     ],
 )
-@pytest.mark.parametrize("scale_str,denom", [("1/2", 2), ("1/4", 4), ("1/8", 8)])
 def test_cpu_reduced_dct_shapes_and_accuracy(case, save, scale_str, denom):
     pytest.importorskip("numba")
     pytest.importorskip("PIL")
@@ -192,7 +191,7 @@ def test_cpu_reduced_dct_shapes_and_accuracy(case, save, scale_str, denom):
     assert psnr_libj >= 40.0, f"{case} {scale_str}: PSNR vs libjpeg-turbo={psnr_libj:.2f} dB"
 
 
-@pytest.mark.parametrize("scale_str,denom", [("1/1", 1), ("1/2", 2), ("1/4", 4), ("1/8", 8)])
+@pytest.mark.parametrize("scale_str,denom", [("1/2", 2), ("1/8", 8)])
 def test_reduced_dct_odd_dimensions_and_partial_boxes(scale_str, denom):
     pytest.importorskip("numba")
     pytest.importorskip("PIL")

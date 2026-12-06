@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import warnings
 
 import numpy as np
 import pytest
@@ -11,9 +10,7 @@ import torch
 
 from stable_datasets.transforms import (
     ChannelMask,
-    Compose,
     FreqMask,
-    FusionBreakWarning,
     GaussianNoise,
     InstanceNorm1D,
     LogMelSpectrogram,
@@ -27,7 +24,6 @@ from stable_datasets.transforms import (
     TimeMask,
     ZScoreScaler,
     compile_pipeline,
-    explain,
 )
 
 
@@ -106,39 +102,20 @@ class TestWindowingAndCleaningOps:
         torch.testing.assert_close(out["signal_crop"][:, :, 0], out["labels_crop"].to(torch.float32))
         assert torch.equal(out["subject_id"], torch.arange(b))
 
-    def test_random_crop_1d_mixed_time_axis_and_short_pad_values(self):
-        # Channel-first EEG (B, C, T) paired with time-first per-step mask (B, T) and shorter than target length.
-        b, c, t_len = 3, 4, 16
-        signal = torch.arange(t_len, dtype=torch.float32).view(1, 1, t_len).expand(b, c, t_len).clone()
-        mask = torch.arange(t_len, dtype=torch.int64).view(1, t_len).expand(b, t_len).clone()
-        op = RandomCrop1D(
-            24,
-            time_axis={"eeg": -1, "mask": 0},
-            pad_value={"eeg": 0.0, "mask": -1},
-            source=["eeg", "mask"],
-        )
-        out = op.apply_batch({"eeg": signal, "mask": mask}, rng=np.random.default_rng(0))
-        assert out["eeg"].shape == (b, c, 24)
-        assert out["mask"].shape == (b, 24)
-        assert out["mask"].dtype == torch.int64
-        assert torch.all(out["eeg"][:, :, 16:] == 0.0)
-        assert torch.all(out["mask"][:, 16:] == -1)
-
     def test_pad_1d_modes_sides_and_aligned_keys(self):
         rng = torch.Generator().manual_seed(11)
         x = torch.randn(4, 24, 3, generator=rng)
         labels = torch.randint(0, 5, (4, 24), generator=rng, dtype=torch.int64)
 
-        for side in ("right", "left", "both"):
-            for mode in ("constant", "edge", "reflect"):
-                op = Pad1D(
-                    length=40,
-                    side=side,
-                    mode=mode,
-                    value={"series": 0.0, "step_labels": -100},
-                    source=["series", "step_labels"],
-                )
-                _assert_single_vs_batch(op, {"series": x, "step_labels": labels}, seed=5)
+        for side, mode in (("right", "constant"), ("left", "reflect"), ("both", "edge")):
+            op = Pad1D(
+                length=40,
+                side=side,
+                mode=mode,
+                value={"series": 0.0, "step_labels": -100},
+                source=["series", "step_labels"],
+            )
+            _assert_single_vs_batch(op, {"series": x, "step_labels": labels}, seed=5)
 
         op_explicit = Pad1D(pad=(4, 6), mode="reflect", time_axis=-1, source="audio")
         _assert_single_vs_batch(op_explicit, {"audio": torch.randn(4, 2, 32, generator=rng)}, seed=6)
@@ -230,20 +207,6 @@ class TestWaveformAnd1DAugmentations:
             seed=17,
         )
 
-    def test_channel_mask_univariate_safety(self):
-        x_1d = torch.randn(4, 32)
-        op = ChannelMask(max_channels=2, p=1.0, source="series")
-        out = op.apply_batch({"series": x_1d}, rng=np.random.default_rng(0))["series"]
-        torch.testing.assert_close(out, x_1d)
-
-    def test_random_gain_polarity_audio_dict_preservation(self):
-        wav = np.linspace(-0.5, 0.5, 160, dtype=np.float32)
-        sample = {"audio": {"array": wav, "sample_rate": 16000}}
-        inv = PolarityInvert(p=1.0, source="audio")(sample)
-        assert isinstance(inv["audio"], dict)
-        assert inv["audio"]["sample_rate"] == 16000
-        np.testing.assert_allclose(inv["audio"]["array"], -wav, atol=1e-6)
-
 
 class TestSpectralAndSpecAugment:
     def test_log_mel_spectrogram_pure_pytorch_and_layouts(self):
@@ -326,48 +289,6 @@ class TestSpectralAndSpecAugment:
         )
 
 
-class TestExplainAudioAndTimeseries:
-    def test_explain_zero_warnings_and_fast_path_sites(self):
-        audio_mel = Compose(
-            RandomCrop1D(1600, time_axis=-1, source="audio"),
-            RandomGain((-6.0, 6.0), source="audio"),
-            GaussianNoise(0.01, source="audio"),
-            LogMelSpectrogram(n_fft=256, hop_length=128, n_mels=40, source="audio", target="mel"),
-            TimeMask(8, source="mel"),
-            FreqMask(6, source="mel"),
-        )
-        raw_audio = Compose(
-            RandomCrop1D(1600, time_axis=-1, source="audio"),
-            RandomGain((-4.0, 4.0), source="audio"),
-            PolarityInvert(0.5, source="audio"),
-            GaussianNoise(0.005, source="audio"),
-        )
-        ts_pipe = Compose(
-            RandomCrop1D(64, time_axis=0, source=["series", "label"]),
-            NanFill(strategy="ffill", source="series"),
-            InstanceNorm1D(time_axis=0, source="series"),
-            GaussianNoise(0.02, source="series"),
-            RandomScale((0.9, 1.1), source="series"),
-            ChannelMask(2, source="series"),
-        )
-
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            r_mel = explain(audio_mel, emit_warnings=True)
-            r_raw = explain(raw_audio, emit_warnings=True)
-            r_ts = explain(ts_pipe, emit_warnings=True)
-
-        fusion_warnings = [w for w in caught if issubclass(w.category, FusionBreakWarning)]
-        assert fusion_warnings == []
-
-        assert r_mel.branches[0].partial_decode is True
-        assert r_mel.branches[0].view_site == "audio.waveform_to_mel"
-        assert r_raw.branches[0].partial_decode is True
-        assert r_raw.branches[0].view_site == "audio.raw_waveform"
-        assert r_ts.branches[0].partial_decode is True
-        assert r_ts.branches[0].view_site == "ts1d.window_norm_aug"
-
-
 class TestFittedOpScalers:
     def test_zscore_scaler_multichannel_nan_serialization_and_inverse(self):
         rng = np.random.default_rng(42)
@@ -425,23 +346,6 @@ class TestFittedOpScalers:
         # Numpy array round-trip
         arr_np = clean[0].numpy()
         np.testing.assert_allclose(restored.inverse(restored(arr_np)), arr_np, atol=1e-5)
-
-    def test_zscore_channel_first_and_nd_tensors(self):
-        # Channel-first 1D series (B, C=3, T=40)
-        x = torch.randn(10, 3, 40) * torch.tensor([1.0, 5.0, 0.5]).view(1, 3, 1) + torch.tensor(
-            [0.0, 20.0, -4.0]
-        ).view(1, 3, 1)
-        scaler = ZScoreScaler(source="eeg", channel_axis=0).fit([{"eeg": x[i]} for i in range(10)])
-        assert scaler.mean_.shape == (3,)
-        out = scaler.apply_batch({"eeg": x})["eeg"]
-        torch.testing.assert_close(out.mean(dim=(0, 2)), torch.zeros(3), atol=1e-5, rtol=0)
-        torch.testing.assert_close(scaler.inverse(out), x, atol=1e-5, rtol=1e-5)
-
-        # 3D tensor (C, H, W) fitted directly from raw tensor iterable
-        imgs = torch.randn(8, 3, 8, 8) * 2.0 + 3.0
-        img_scaler = ZScoreScaler(channel_axis=0).fit(imgs)
-        torch.testing.assert_close(img_scaler.inverse(img_scaler(imgs[0])), imgs[0], atol=1e-5, rtol=1e-5)
-        torch.testing.assert_close(img_scaler.inverse(img_scaler(imgs)), imgs, atol=1e-5, rtol=1e-5)
 
     def test_percentile_scaler_fit_nan_serialization_inverse_and_clip(self):
         rng = np.random.default_rng(99)

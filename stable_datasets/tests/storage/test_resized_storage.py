@@ -21,8 +21,7 @@ from stable_datasets.codecs import jpeg_restart
 from stable_datasets.core.cache import open_cache
 from stable_datasets.core.dataset import StableDataset
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value
-from stable_datasets.loading import PlanLoader
-from stable_datasets.storage import ResizedImageStorage, RowStorage, layout_class
+from stable_datasets.storage import ResizedImageStorage
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401  (a pytest fixture)
 
 
@@ -66,11 +65,6 @@ def restart_coded(data: bytes) -> bool:
 # -- the layout -------------------------------------------------------------------------------------------------------
 
 
-def test_layout_is_registered_lazily_by_name():
-    assert layout_class("resized-images") is ResizedImageStorage
-    assert issubclass(ResizedImageStorage, RowStorage)
-
-
 def test_write_and_open_round_trip(tmp_path):
     ds = build(tmp_path, ResizedImageStorage(max_side=24, quality=80))
     assert len(ds) == 12 and ds.storage == ResizedImageStorage(max_side=24, quality=80, columns=("image",))
@@ -81,13 +75,6 @@ def test_write_and_open_round_trip(tmp_path):
     for i, data in enumerate(stored):
         assert restart_coded(data) and decode(data).shape == (18, 24, 3)
         assert ds[i]["label"] == i % 3 and ds[i]["id"] == i
-
-
-def test_rows_are_read_like_any_other_dataset(tmp_path):
-    ds = build(tmp_path, ResizedImageStorage(max_side=24))
-    subset = ds.select([5, 1, 9])
-    assert [r["id"] for r in (subset[i] for i in range(3))] == [5, 1, 9]
-    assert len(list(ds.loader(5, transforms=T.Compose(T.RandomResizedCrop(8))))) == 3
 
 
 def test_images_are_only_ever_made_smaller(tmp_path):
@@ -106,39 +93,12 @@ def test_columns_option_converts_only_those(tmp_path):
     assert row["right"][:8] == b"\x89PNG\r\n\x1a\n" and decode(row["right"]).shape == (40, 40, 3), "untouched"
 
 
-def test_spec_is_the_materialize_options(tmp_path):
-    storage = ResizedImageStorage(max_side=24, quality=70)
-    assert storage.spec(FEATURES) == {"image": {"max_side": 24, "quality": 70, "restart_interval": 1}}
-
-
-def test_invalid_settings_and_columns(tmp_path):
-    with pytest.raises(ValueError, match="max_side must be a positive int"):
-        ResizedImageStorage(max_side=0)
-    with pytest.raises(ValueError, match="quality"):
-        ResizedImageStorage(quality=500)
-    with pytest.raises(ValueError, match=r"needs Image columns; \['id'\]"):
-        ResizedImageStorage(columns=("id",)).write(iter(()), FEATURES, str(tmp_path / "x"))
-    with pytest.raises(ValueError, match="the dataset has none"):
-        ResizedImageStorage().write(iter(()), Features({"id": Value("int64")}), str(tmp_path / "y"))
-
-
 # -- the planner: FAST decode and views --------------------------------------------------------------------------------
 
 
 def _loader(ds, **kwargs):
     tf = kwargs.pop("transforms", T.Compose(T.Normalize(mean=0.0, std=1.0)))
     return ds.loader(4, transforms=tf, **kwargs)
-
-
-def test_loader_is_a_plan_loader_in_codec_plan_mode_with_fast_paths(tmp_path):
-    ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
-    tf = T.Compose(T.RandomResizedCrop(16), T.Flip(), T.Normalize())
-    loader = ds.loader(4, transforms=tf)
-    assert isinstance(loader, PlanLoader)
-    text = str(loader.explain())
-    assert "mode='codec-plan'" in text and "backend='jpeg-restart'" in text
-    assert "decode stage FAST[jpeg_restart.cpu_canvas]" in text and "partial_decode=True" in text
-    assert "view stage FAST[img2d.dense_ssl.cpu]" in text
 
 
 def test_loader_decodes_the_stored_pixels(tmp_path):

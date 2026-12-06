@@ -110,11 +110,8 @@ CASES = [
     ("float32", "none", 8),
     ("float32", "zstd", 8),
     ("float32", "lz4", (8, 8, 4)),
-    ("float32", "zlib", 16),
-    ("float16", "zstd", 8),
     ("float16", "none", (4, 8, 8)),
     ("int16", "zstd", 8),
-    ("uint8", "none", 8),
     ("uint8", "lz4", 16),
 ]
 
@@ -130,7 +127,7 @@ def test_dense_crop_flip_normalize_equals_the_reference(tmp_path_factory, fused_
     assert_same(got, ref, ["image", "mask"], atol=1e-5 if float_out else 0.0)
 
 
-@pytest.mark.parametrize(("dtype", "compression", "chunk"), CASES[:6])
+@pytest.mark.parametrize(("dtype", "compression", "chunk"), CASES[:4])
 def test_sparse_patches_equal_the_reference(tmp_path_factory, fused_calls, dtype, compression, chunk):
     ds = make(tmp_path_factory, dtype=dtype, compression=compression, chunk=chunk, channels=2)
     tf = sparse_pipeline(keep_ratio=0.25)

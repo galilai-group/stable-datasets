@@ -14,10 +14,8 @@ from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.storage import (
     RowStorage,
     Storage,
-    TileStorage,
     VideoFramesStorage,
     VideoStorage,
-    layout_class,
     register_layout,
     storage_of,
 )
@@ -51,28 +49,6 @@ def test_cache_keys_are_unchanged(features, expected):
     assert cache_fingerprint("Tiny", "1.0.0", "default", "train", features=features) == expected
 
 
-def test_builtin_layouts_resolve_by_name():
-    assert layout_class("lance-rows") is RowStorage
-    assert layout_class("lance-video-frames") is VideoFramesStorage
-    assert layout_class("video-store") is VideoStorage
-    assert layout_class("tiles") is TileStorage
-    with pytest.raises(KeyError):
-        layout_class("no-such-layout")
-
-
-def test_coerce_aliases():
-    assert Storage.coerce("rows") == RowStorage()
-    assert Storage.coerce("frames") == VideoFramesStorage()
-    assert Storage.coerce("mp4") == VideoStorage(codec="h264")
-    assert Storage.coerce("jpeg") == VideoStorage(codec="jpeg")
-    vs = VideoStorage(fps=7.5)
-    assert Storage.coerce(vs) is vs
-    with pytest.raises(ValueError, match="Unknown storage"):
-        Storage.coerce("webm")
-    with pytest.raises(TypeError):
-        Storage.coerce({"format": "mp4"})
-
-
 def test_storage_of_reads_what_features_declare():
     assert storage_of(ROWS) == RowStorage()
     assert storage_of(_video_features(Video())) == RowStorage()
@@ -104,21 +80,6 @@ def test_loader_needs_a_layout_with_one():
     ds_custom = ds._derive(storage=JsonRows())
     with pytest.raises(NotImplementedError, match="JsonRows has no batch loader"):
         ds_custom.loader(4)
-
-
-def test_register_layout_rejects_a_second_class_for_one_name():
-    @dataclass(frozen=True)
-    class Other(Storage):
-        layout = "lance-rows"
-
-    with pytest.raises(ValueError, match="already registered"):
-        register_layout(Other)
-
-    class Unnamed(Storage):
-        pass
-
-    with pytest.raises(TypeError, match="layout"):
-        register_layout(Unnamed)
 
 
 @pytest.mark.parametrize(

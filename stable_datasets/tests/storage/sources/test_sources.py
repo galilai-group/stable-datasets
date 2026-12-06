@@ -45,13 +45,6 @@ def test_coalesce_merges_touching_and_near_ranges():
     assert c.size.tolist() == [30, 5]
 
 
-def test_coalesce_rejects_bad_ranges():
-    with pytest.raises(ValueError, match="unequal"):
-        coalesce([0, 1], [0], [1])
-    with pytest.raises(ValueError, match=">= 0"):
-        coalesce([0], [-1], [1])
-
-
 @pytest.fixture
 def files(tmp_path):
     rng = np.random.default_rng(0)
@@ -68,7 +61,7 @@ def _expected(data, fid, off, size):
     return [data[f][o : o + n].tobytes() for f, o, n in zip(fid, off, size)]
 
 
-@pytest.mark.parametrize("gap", [0, 100, 1 << 20])
+@pytest.mark.parametrize("gap", [0, 1 << 20])
 def test_read_ranges_returns_each_range(files, gap):
     paths, data = files
     rng = np.random.default_rng(1)

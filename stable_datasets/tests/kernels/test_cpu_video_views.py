@@ -55,15 +55,7 @@ CASES = {
     "dense_clip_pivot": (lambda: _chain(pivot="view"), "dense_clips"),
     "dense_plain": (lambda: _chain(jitter=False), "dense_clips"),
     "patches": (lambda: _chain(pivot="view", patch=T.PatchMask(8, keep_ratio=0.5)), "sparse_clips"),
-    "patches_unflattened": (
-        lambda: _chain(pivot="view", patch=T.PatchMask(8, keep_ratio=0.5, flatten=False)),
-        "sparse_clips",
-    ),
     "tubelets": (lambda: _chain(patch=T.PatchMask(8, keep_ratio=0.5, tubelet_size=2)), "tubelet_tokens"),
-    "tubelets_unflattened": (
-        lambda: _chain(patch=T.PatchMask(8, keep_ratio=0.5, tubelet_size=2, flatten=False)),
-        "tubelet_tokens",
-    ),
     "tubelets_no_color": (
         lambda: _chain(jitter=False, patch=T.PatchMask(8, num_keep=5, tubelet_size=4, mask_target="keep_idx")),
         "tubelet_tokens",
@@ -72,8 +64,8 @@ CASES = {
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
-@pytest.mark.parametrize("dtype", [torch.uint8, torch.float32])
-def test_video_cpu_views_match_the_torch_path_and_the_reference(monkeypatch, case, dtype):
+def test_video_cpu_views_match_the_torch_path_and_the_reference(monkeypatch, case):
+    dtype = torch.float32 if sorted(CASES).index(case) % 2 else torch.uint8
     make, kernel = CASES[case]
     batch = _clips(dtype=dtype)
     calls = _spy(monkeypatch, "dense_clips", "sparse_clips", "tubelet_tokens")

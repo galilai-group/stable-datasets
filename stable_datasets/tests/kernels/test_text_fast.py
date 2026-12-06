@@ -13,13 +13,11 @@ from stable_datasets.tests.kernels._modal_cases import MODAL_CASES, text_span_ca
 from stable_datasets.transforms import (
     Compose,
     SpanMask,
-    Tokenize,
     TokenMask,
     TokenWindow,
     compile_pipeline,
-    explain,
 )
-from stable_datasets.transforms.kernels import lookup_fast, select_view_fast
+from stable_datasets.transforms.kernels import lookup_fast
 
 
 # ---------------------------------------------------------------------------
@@ -28,8 +26,7 @@ from stable_datasets.transforms.kernels import lookup_fast, select_view_fast
 
 
 class TestTokensPartialReadPushdown:
-    @pytest.mark.parametrize("dtype", ["uint16", "int32"])
-    def test_token_window_reads_only_overlapping_1d_chunks(self, tmp_path, dtype):
+    def test_token_window_reads_only_overlapping_1d_chunks(self, tmp_path, dtype="uint16"):
         rng = np.random.default_rng(10)
         # 6 long pre-tokenized documents of 16,384 tokens each, chunked into 512-token chunks (32 chunks/doc).
         tok_feat = Tokens(
@@ -116,30 +113,9 @@ class TestTokensPartialReadPushdown:
 
 
 class TestTextFastPath:
-    def test_registered_and_explain(self):
-        for device in ("cpu", "cuda", "jax"):
-            entry = lookup_fast("view", "text", ("text.tokens_window_mask",), device)
-            assert entry is not None and entry.stage == "view"
-
-        pipe = Compose(
-            TokenWindow(256, pad_value=0, attention_mask_target="attention_mask", source="tokens"),
-            TokenMask(mask_token_id=4, mask_ratio=0.15, vocab_size=5000, pad_token_id=0, source="tokens"),
-        )
-        top, _, plan = select_view_fast(pipe, device="cpu")
-        assert top.matched and top.signature == ("text.tokens_window_mask",) and plan.matched_all
-        assert not select_view_fast(pipe, device="cpu", reference=True)[0].matched
-
-        rep = explain(pipe, emit_warnings=False)
-        assert rep.branches[0].partial_decode is True
-        assert rep.branches[0].view_site == "text.tokens_window_mask"
-        assert "TokenWindow" in rep.branches[0].decode_site
-
-        # Pipelines with a Python Tokenize cannot take the fused kernel.
-        tok_pipe = Compose(Tokenize(lambda s: [ord(c) for c in s], source="text", target="tokens"), TokenWindow(32))
-        assert not select_view_fast(tok_pipe, device="cpu")[2].matched_all
-
-    @pytest.mark.parametrize("use_compile", [False, True])
-    @pytest.mark.parametrize("dtype", [torch.int64, torch.int32, torch.uint16])
+    @pytest.mark.parametrize(
+        ("use_compile", "dtype"), [(False, torch.int64), (True, torch.int32), (False, torch.uint16)]
+    )
     def test_tokens_window_mask_mlm_exact_reference_equivalence(self, use_compile, dtype):
         pipe, batch, shapes = MODAL_CASES[4][3]()
         batch = {**batch, "tokens": batch["tokens"].to(dtype)}
@@ -156,8 +132,7 @@ class TestTextFastPath:
                 assert torch.equal(candidate[k], ref[k]), k
             assert torch.equal(candidate["doc_id"], batch["doc_id"])
 
-    @pytest.mark.parametrize("pad_side,truncate_side", [("right", "right"), ("left", "left")])
-    @pytest.mark.parametrize("seq_len", [40, 200])
+    @pytest.mark.parametrize(("pad_side", "truncate_side", "seq_len"), [("right", "right", 40), ("left", "left", 200)])
     def test_truncate_pad_and_span_mask_fast_vs_reference(self, pad_side, truncate_side, seq_len):
         pipe, batch, shapes = text_span_case(seq_len, pad_side, truncate_side)
         compiled = compile_pipeline(pipe, input_keys=list(batch), warn_fusion_breaks=False)

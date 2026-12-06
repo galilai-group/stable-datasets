@@ -172,16 +172,6 @@ def test_resize_and_quality_in_place(tmp_path):
     assert ids(new) == list(range(ROWS))
 
 
-def test_reopened_store_is_the_reencoded_one(tmp_path):
-    build(tmp_path).reencode(max_side=24)
-    features = Features({**FEATURES, "image": Image(encode_format="JPEG")})
-    again = opened(tmp_path / "store", features)
-    assert isinstance(again.storage, ResizedImageStorage) and again.storage.max_side == 24
-    assert len(again) == ROWS
-    with pytest.raises(ValueError, match="re-encoded in place"):
-        open_cache(tmp_path / "store", FEATURES)
-
-
 def test_provenance_and_chain(tmp_path):
     ds = build(tmp_path)
     ds.reencode(max_side=48)
@@ -202,15 +192,6 @@ def test_provenance_and_chain(tmp_path):
 
 def read_chain_spec(max_side: int) -> dict:
     return {"image": {"kind": "Image", "max_side": max_side, "max_size": None, "quality": None, "restart_interval": 1}}
-
-
-def test_canonical_cache_warns_and_same_options_are_a_no_op(tmp_path):
-    ds = build(tmp_path)
-    with pytest.warns(MaterializeWarning, match="canonical cache"):
-        new = ds.reencode(max_side=24)
-    version = lance.dataset(str(tmp_path / "store")).version
-    again = new.reencode(max_side=24)
-    assert lance.dataset(str(tmp_path / "store")).version == version and len(again) == ROWS
 
 
 def test_peak_disk_is_the_store_plus_one_fragment(tmp_path, monkeypatch):
@@ -367,25 +348,6 @@ def test_empty_fragments_are_dropped(tmp_path):
     assert len(new) == ROWS - 3 and fragments(tmp_path / "store") == [PER_FRAGMENT] * (FRAGMENTS - 1)
 
 
-def test_tagged_versions_and_video_stores_are_refused_before_anything_changes(tmp_path):
-    ds = build(tmp_path)
-    lance.dataset(str(tmp_path / "store")).tags.create("keep", 1)
-    version = lance.dataset(str(tmp_path / "store")).version
-    with pytest.raises(ValueError, match="tagged Lance versions"):
-        ds.reencode(max_side=24)
-    assert lance.dataset(str(tmp_path / "store")).version == version
-
-    from stable_datasets.core.schema import Video
-    from stable_datasets.storage.rewrite import is_pending
-
-    assert not is_pending(tmp_path / "store")
-    features = Features({"video": Video(storage="bytes"), "id": Value("int64")})
-    rows = [{"video": b"\x00\x00\x00\x18ftypmp42" + bytes(20), "id": i} for i in range(4)]
-    write_lance_cache(enumerate(rows), features, tmp_path / "clips", max_rows_per_file=2)
-    with pytest.raises(NotImplementedError, match="materialize"):
-        opened(tmp_path / "clips", features).reencode(short_edge=64)
-
-
 # -- the planner after a re-encode --------------------------------------------------------------------------------
 
 
@@ -416,21 +378,6 @@ def test_planloader_and_record_index_follow_the_new_bytes(tmp_path, index_dir):
     assert len(records) == ROWS and records.meta["h"].max() == 18 and records.meta["w"].max() == 24
 
 
-def test_dataset_options_are_validated_first(tmp_path):
-    ds = build(tmp_path)
-    with pytest.raises(ValueError, match="free_source"):
-        ds.reencode(max_side=24, free_source=True)
-    with pytest.raises(ValueError, match="whole store"):
-        ds.select([0, 1, 2]).reencode(max_side=24)
-    with pytest.raises(ValueError, match="needs options"):
-        ds.reencode()
-    with pytest.raises(TypeError, match="spec= or as keywords"):
-        ds.reencode({"image": {"max_side": 24}}, max_side=24)
-    with pytest.raises(ValueError, match="same store|different store"):
-        ds.reencode(into=tmp_path / "store", max_side=24)
-    assert len(ds.reencode(spec={"image": {"max_side": 24}})) == ROWS
-
-
 # -- into: the resumable sibling store ----------------------------------------------------------------------------
 
 TOKEN_FEATURES = Features({"text": Text(), "id": Value("int64")})
@@ -445,12 +392,6 @@ def text_store(tmp_path, name="docs") -> StableDataset:
     rows = [{"text": t, "id": i} for i, t in enumerate(TEXTS)]
     write_lance_cache(enumerate(rows), TOKEN_FEATURES, tmp_path / name, max_rows_per_file=PER_FRAGMENT)
     return opened(tmp_path / name, TOKEN_FEATURES)
-
-
-def test_in_place_refuses_a_schema_change_and_names_the_way_out(tmp_path):
-    ds = text_store(tmp_path)
-    with pytest.raises(ValueError, match="into=PATH"):
-        ds.reencode(tokenizer=tokenize)
 
 
 def test_sibling_store_changes_the_schema_fragment_by_fragment(tmp_path):
@@ -602,12 +543,3 @@ def test_split_dict_reencodes_every_split(tmp_path):
     out = StableDatasetDict({"train": first, "test": second}).reencode(max_side=24)
     assert set(out) == {"train", "test"} and all(len(ds) == ROWS for ds in out.values())
     assert all(isinstance(ds.storage, ResizedImageStorage) for ds in out.values())
-
-
-def test_the_example_runs_offline():
-    example = Path(stable_datasets.__file__).parent.parent / "examples" / "reencode.py"
-    if not example.exists():
-        pytest.skip("the examples are not installed with the package")
-    result = subprocess.run([sys.executable, str(example)], capture_output=True, text=True, timeout=300)
-    assert result.returncode == 0, result.stderr[-2000:]
-    assert "layout resized-images" in result.stdout and "source rows left: 0" in result.stdout

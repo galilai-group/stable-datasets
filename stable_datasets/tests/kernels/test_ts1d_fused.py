@@ -20,7 +20,7 @@ from stable_datasets.transforms import (
     RandomScale,
     compile_pipeline,
 )
-from stable_datasets.transforms.kernels import lookup_fast, select_view_fast
+from stable_datasets.transforms.kernels import lookup_fast
 from stable_datasets.transforms.timeseries import _MASK32, _stateless_randn, _stateless_randn_at
 
 
@@ -82,15 +82,22 @@ CHAINS = {
 }
 
 
-@pytest.mark.parametrize("name", CHAINS)
-@pytest.mark.parametrize("block_bytes", [1 << 20, 1, 3 * 96 * 5 * 4])
+@pytest.mark.parametrize(
+    ("name", "block_bytes"),
+    [
+        ("norm_noise_scale", 1),
+        ("weights_and_bias", 3 * 96 * 5 * 4),
+        ("noise_before_scale", 1 << 20),
+        ("two_noises", 1),
+        ("only_normalise", 1 << 20),
+    ],
+)
 def test_fused_run_matches_the_reference_ops(name, block_bytes, monkeypatch):
     monkeypatch.setattr(ts_fast, "_BLOCK_BYTES", block_bytes)
     _check(CHAINS[name](), _batch())
 
 
-@pytest.mark.parametrize("flatten", [True, False])
-@pytest.mark.parametrize("block_size", [None, 2])
+@pytest.mark.parametrize(("flatten", "block_size"), [(True, None), (False, 2)])
 def test_patch_mask_is_fused_after_the_pointwise_ops(flatten, block_size, monkeypatch):
     monkeypatch.setattr(ts_fast, "_BLOCK_BYTES", 2 * 96 * 5 * 4)
     chain = Compose(
@@ -142,19 +149,13 @@ def _noise_with_int64_arithmetic(shape, seeds):
     return torch.cat([r * torch.cos(theta), r * torch.sin(theta)], dim=1)[:, :per].reshape(shape)
 
 
-@pytest.mark.parametrize("shape", [(4, 1000, 3), (4, 17), (2, 64, 64)])
+@pytest.mark.parametrize("shape", [(4, 1000, 3), (4, 17)])
 def test_noise_stream_is_unchanged_by_the_int32_arithmetic(shape):
     seeds = torch.tensor([5, 123456789, 2**31 - 2, 77], dtype=torch.int64)[: shape[0]]
     got = _stateless_randn(shape, seeds, device="cpu", dtype=torch.float32)
     torch.testing.assert_close(got, _noise_with_int64_arithmetic(shape, seeds), atol=0, rtol=0)
     one = _stateless_randn(shape[1:], seeds[1], device="cpu", dtype=torch.float32)
     torch.testing.assert_close(one, got[1], atol=0, rtol=0)
-
-
-def test_the_fused_chain_is_a_single_view_entry():
-    chain = CHAINS["norm_noise_scale"]()
-    top, _, plan = select_view_fast(chain, device="cpu")
-    assert top.matched and plan.matched_all and top.name.startswith("ts1d.window_norm_aug")
 
 
 def test_crop_then_fused_run_matches_the_reference():

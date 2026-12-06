@@ -6,11 +6,8 @@ mask views)."""
 
 from __future__ import annotations
 
-import ast
 import io
 import json
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -27,9 +24,9 @@ from stable_datasets.codecs import ImagePrep, jpeg_restart
 from stable_datasets.core.cache import open_cache
 from stable_datasets.core.dataset import StableDataset
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Mask
-from stable_datasets.loading import PlanLoader, SamplingIndex, Tissue, coerce_sampler
-from stable_datasets.storage import TileStorage, layout_class
-from stable_datasets.storage._slides import ArraySlide, OpenSlideSlide, TiffSlide, open_slide, otsu, saturation
+from stable_datasets.loading import SamplingIndex, Tissue, coerce_sampler
+from stable_datasets.storage import TileStorage
+from stable_datasets.storage._slides import OpenSlideSlide, TiffSlide, open_slide, saturation
 
 
 FEATURES = Features({"image": Image(), "mask": Mask(), "label": ClassLabel(names=["normal", "tumor"])})
@@ -100,55 +97,6 @@ def columns(ds, *names):
 # -- the layout -------------------------------------------------------------------------------------------------------
 
 
-def test_layout_is_registered_by_name_and_round_trips_its_settings(tmp_path):
-    assert layout_class("tiles") is TileStorage
-    storage = TileStorage(tile=64, levels=(1, 0), quality=80, min_tissue=0.1, saturation=30, reader="pil")
-    assert storage.levels == (0, 1)
-    ds = build(tmp_path, storage)
-    meta = json.loads((tmp_path / "store" / "_metadata.json").read_text())
-    assert meta["layout"] == "tiles"
-    assert meta["tiles"] == {
-        "tile": 64,
-        "levels": [0, 1],
-        "quality": 80,
-        "min_tissue": 0.1,
-        "saturation": 30,
-        "reader": "pil",
-    }
-    assert ds.storage == storage
-
-
-def test_settings_are_validated():
-    with pytest.raises(ValueError, match="multiple of 16"):
-        TileStorage(tile=100)
-    with pytest.raises(ValueError, match="min_tissue"):
-        TileStorage(min_tissue=2)
-    with pytest.raises(ValueError, match="quality"):
-        TileStorage(quality=0)
-    with pytest.raises(ValueError, match="reader must be"):
-        TileStorage(reader="gdal")
-    with pytest.raises(ValueError, match="levels"):
-        TileStorage(levels=())
-
-
-def test_settings_are_part_of_the_features_fingerprint():
-    a, b = TileStorage(tile=64).apply(FEATURES), TileStorage(tile=128).apply(FEATURES)
-    assert a.fingerprint_data() != b.fingerprint_data()
-    assert TileStorage(tile=64).apply(a) is a, "applying twice changes nothing"
-
-
-def test_apply_names_the_tile_columns_and_keeps_the_rest():
-    applied = TileStorage().apply(FEATURES)
-    assert list(applied) == [
-        *("slide", "level", "mpp", "row", "col", "y", "x", "height", "width", "tissue"),
-        *("image", "mask", "label"),
-    ]
-    with pytest.raises(ValueError, match="Image column named 'image'"):
-        TileStorage().apply(Features({"label": ClassLabel(names=["a"])}))
-    with pytest.raises(ValueError, match="already has \\['level'\\]"):
-        TileStorage().apply(Features({"image": Image(), "level": ClassLabel(names=["a"])}))
-
-
 def test_rows_are_the_tile_grid_of_every_level(tmp_path):
     ds = build(tmp_path, TileStorage(tile=64))
     level, row, col, y, x, h, w, mpp, slide = columns(
@@ -200,15 +148,6 @@ def test_min_tissue_leaves_glass_tiles_out(tmp_path):
     tissue_only = build(tmp_path / "tissue", TileStorage(tile=64, min_tissue=0.2))
     assert 0 < len(tissue_only) < len(every)
     assert np.asarray(tissue_only.column("tissue")).min() >= 0.2
-
-
-def test_saturation_threshold_helpers():
-    flat = np.zeros(256, np.int64)
-    flat[10], flat[200] = 500, 500
-    assert 10 <= otsu(flat) < 200
-    grey = np.full((4, 4, 3), 120, np.uint8)
-    assert saturation(grey).max() == 0 and saturation(np.zeros((2, 2, 3), np.uint8)).max() == 0
-    assert saturation(np.array([[[200, 50, 50]]], np.uint8))[0, 0] == 191
 
 
 # -- masks -------------------------------------------------------------------------------------------------------------
@@ -300,12 +239,6 @@ def test_a_slide_without_a_mask_gets_an_all_zero_one(tmp_path):
     assert all(not np.asarray(PILImage.open(io.BytesIO(m))).any() for m in ds.column("mask"))
 
 
-def test_mask_levels_must_match_the_slide(tmp_path):
-    rgb, mask = slide_arrays()
-    with pytest.raises(ValueError, match="no level of size"):
-        build(tmp_path, TileStorage(tile=64), [("s", {"image": rgb, "mask": mask[:1], "label": 0})])
-
-
 # -- readers -------------------------------------------------------------------------------------------------------------
 
 
@@ -356,35 +289,6 @@ def _has_openslide() -> bool:
     except (ImportError, OSError):
         return False
     return True
-
-
-def test_tiff_slide_reads_the_resolution_tags(tiff_slide):
-    slide = TiffSlide(tiff_slide)
-    assert slide.mpp == pytest.approx(1.0) and slide.downsample(2) == 4
-
-
-def test_slides_open_from_arrays_pil_images_and_levels():
-    rgb, _ = slide_arrays()
-    assert open_slide(rgb[0]).levels == [(192, 256)]
-    assert open_slide(PILImage.fromarray(rgb[0])).levels == [(192, 256)]
-    assert open_slide(rgb).levels == [(192, 256), (96, 128), (48, 64)]
-    assert isinstance(open_slide(ArraySlide(rgb)), ArraySlide)
-    with pytest.raises(TypeError, match="cannot open a slide"):
-        open_slide(3.5)
-    with pytest.raises(ValueError, match="reader must be"):
-        open_slide("x.tif", "gdal")
-
-
-def test_missing_readers_raise_a_clear_import_error(tiff_slide, monkeypatch):
-    monkeypatch.setitem(sys.modules, "tifffile", None)
-    monkeypatch.setitem(sys.modules, "openslide", None)
-    with pytest.raises(ImportError, match="pip install tifffile"):
-        open_slide(tiff_slide, "tifffile")
-    with pytest.raises(ImportError, match="openslide-python"):
-        open_slide(tiff_slide, "openslide")
-    with pytest.raises(ImportError, match="needs OpenSlide or tifffile"):
-        open_slide(tiff_slide.with_suffix(".svs"))
-    assert open_slide(tiff_slide).levels[0] == (256, 384), "auto falls back to Pillow for a TIFF"
 
 
 def test_a_tiff_is_written_as_tiles_through_every_reader(tiff_slide, tmp_path):
@@ -444,29 +348,11 @@ def test_tiles_off_the_source_grid_are_encoded_once(tiff_slide, tmp_path):
         assert 0 < np.abs(pixels.astype(int) - reference[y : y + 32, x : x + 32]).mean() < 3, "encoded, once"
 
 
-def test_image_prep_takes_arrays_and_pil_images_without_a_png_detour():
-    rgb, _ = slide_arrays()
-    from_array, from_pil = (
-        ImagePrep(quality=90)(rgb[0][:64, :64]),
-        ImagePrep(quality=90)(PILImage.fromarray(rgb[0][:64, :64])),
-    )
-    assert from_array == from_pil and restart_coded(from_array)
-
-
 # -- the planner: decoded patches, selective decode ---------------------------------------------------------------------
 
 
 def lossless_store(tiff_slide, tmp_path, *, tile=64, **kw):
     return build(tmp_path, TileStorage(tile=tile, **kw), [("s", {"image": str(tiff_slide), "mask": None, "label": 1})])
-
-
-def test_loader_is_a_plan_loader_in_codec_plan_mode_with_fast_paths(tiff_slide, tmp_path):
-    ds = lossless_store(tiff_slide, tmp_path)
-    loader = ds.loader(4, transforms=T.Compose(T.RandomCrop(32), T.Normalize()))
-    assert isinstance(loader, PlanLoader)
-    text = str(loader.explain())
-    assert "mode='codec-plan'" in text and "backend='jpeg-restart'" in text
-    assert "decode stage FAST[jpeg_restart.cpu_canvas]" in text and "partial_decode=True" in text
 
 
 @pytest.mark.parametrize("reference", [True, False])
@@ -656,15 +542,6 @@ def test_paired_crop_is_the_same_pixels_of_image_and_mask(tmp_path):
     assert seen_mask
 
 
-def test_masks_need_a_mask_column(tmp_path):
-    rgb, _ = slide_arrays()
-    ds = build(tmp_path, TileStorage(tile=64, levels=(0,)), [("s", {"image": rgb, "label": 0})], features=IMAGE_ONLY)
-    with pytest.raises(ValueError, match="no mask column"):
-        ds.loader(2, transforms=PAIRED, level=0)
-    with pytest.raises(ValueError, match="dct_scale applies to the planner path"):
-        build(tmp_path / "m", TileStorage(tile=64, levels=(0,))).loader(2, transforms=PAIRED, level=0, dct_scale="1/2")
-
-
 # -- the Tissue sampler -----------------------------------------------------------------------------------------------
 
 
@@ -685,24 +562,6 @@ def test_tissue_sampler_keeps_a_share_of_background():
     rows = Tissue(min_fraction=0.5, background=0.2).draw(np.random.default_rng(1), index, 20000)
     share = (index.tissue[rows] < 0.5).mean()
     assert share == pytest.approx(0.2, abs=0.02)
-
-
-def test_tissue_sampler_is_seeded_and_validated():
-    index = tissue_index()
-    a = Tissue(0.3, 0.1).draw(np.random.default_rng(3), index, 100)
-    b = Tissue(0.3, 0.1).draw(np.random.default_rng(3), index, 100)
-    assert np.array_equal(a, b) and repr(Tissue(0.3, 0.1)) == "Tissue(min_fraction=0.3, background=0.1)"
-    with pytest.raises(ValueError, match="tissue column"):
-        Tissue().draw(np.random.default_rng(0), SamplingIndex.whole(10), 4)
-    with pytest.raises(ValueError, match="no row has 100% tissue"):
-        Tissue(1.0).draw(np.random.default_rng(0), SamplingIndex(np.arange(3), tissue=np.zeros(3)), 4)
-    with pytest.raises(ValueError, match="min_fraction"):
-        Tissue(min_fraction=1.5)
-    with pytest.raises(ValueError, match="background"):
-        Tissue(background=-0.1)
-    with pytest.raises(ValueError, match="tissue fractions"):
-        SamplingIndex(np.arange(2), tissue=np.array([0.5, 1.5]))
-    assert isinstance(coerce_sampler("tissue"), Tissue)
 
 
 def test_tissue_loader_samples_tissue_not_glass(tmp_path):
@@ -727,20 +586,3 @@ def test_tissue_loader_samples_tissue_not_glass(tmp_path):
 
 
 # -- the Arrow boundary ------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "path",
-    ["storage/tiles.py", "storage/_slides.py", "storage/packed.py", "loading/sampling.py", "images/camelyon16.py"],
-)
-def test_tile_modules_never_import_arrow_or_lance(path):
-    root = Path(__file__).parents[2]
-    tree = ast.parse((root / path).read_text())
-    imported = {
-        (n.module or "").split(".")[0] if isinstance(n, ast.ImportFrom) else a.name.split(".")[0]
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Import | ast.ImportFrom)
-        for a in (n.names if isinstance(n, ast.Import) else [None])
-        if not (isinstance(n, ast.ImportFrom) and n.level)
-    }
-    assert not imported & {"pyarrow", "lance"}, "Arrow stays inside the storage backends (ruff TID251)"

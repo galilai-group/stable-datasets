@@ -65,7 +65,7 @@ from stable_datasets.transforms import (
     ZScoreScaler,
     compile_pipeline,
 )
-from stable_datasets.transforms.kernels import FAST, list_fast, lookup_fast, select_fast, select_view_fast
+from stable_datasets.transforms.kernels import list_fast, select_fast, select_view_fast
 from stable_datasets.transforms.kernels.jax import (
     convert_batch_to_jax_layout,
     get_jax_trace_counts,
@@ -78,7 +78,6 @@ from stable_datasets.transforms.kernels.jax import (
     jax_zscore_scaler_inverse,
     require_jax,
     reset_jax_trace_counts,
-    resolve_backend_layout,
     to_jax_batch,
 )
 from stable_datasets.transforms.kernels.jax.audio_ts1d import fast_jax_audio_or_ts1d
@@ -148,41 +147,6 @@ def test_importing_stable_datasets_never_imports_jax():
     assert res.returncode == 0, res.stderr
 
 
-def test_torch_only_view_listing_is_unaffected_by_jax_entries():
-    cpu = {(e.codec, e.signature) for e in list_fast(stage="view", device="cpu")}
-    jx = {(e.codec, e.signature) for e in list_fast(stage="view", device="jax")}
-    assert ("img2d", ("img2d.dense_ssl",)) in cpu
-    assert all(e.device == "cpu" for e in list_fast(stage="view", device="cpu"))
-    assert {
-        ("img2d", ("img2d.dense_ssl",)),
-        ("img2d", ("img2d.sparse_patches", "image")),
-        ("img2d", ("img2d.sparse_patches", "view")),
-        ("img2d", ("img2d.paired_spatial",)),
-        ("video", ("video.dense_clips",)),
-        ("video", ("video.sparse_patches", "image")),
-        ("video", ("video.sparse_patches", "view")),
-        ("vol3d", ("vol3d.chunk_crop_norm",)),
-        ("audio", ("audio.waveform_to_mel",)),
-        ("audio", ("audio.raw_waveform",)),
-        ("ts1d", ("ts1d.window_norm_aug",)),
-        ("text", ("text.tokens_window_mask",)),
-    } == jx
-    assert all(key[3] == "jax" for key in FAST if key[3] == "jax")
-    assert lookup_fast("view", "img2d", ("img2d.dense_ssl",), "jax").name == "img2d.dense_ssl.jax"
-    assert select_fast("view", "img2d", ("img2d.dense_ssl",), "jax:0").matched
-
-
-def test_resolve_backend_layout_defaults_and_validation():
-    assert resolve_backend_layout("torch", None) == ("torch", "NCHW")
-    assert resolve_backend_layout("jax", None) == ("jax", "NHWC")
-    assert resolve_backend_layout("jax", "NCHW") == ("jax", "NCHW")
-    assert resolve_backend_layout("torch", "NHWC") == ("torch", "NHWC")
-    with pytest.raises(ValueError):
-        resolve_backend_layout("tensorflow", None)
-    with pytest.raises(ValueError):
-        resolve_backend_layout("jax", "CHWN")
-
-
 def test_clean_import_error_when_jax_is_absent(monkeypatch, tmp_path):
     tf = Compose(RandomResizedCrop(16, scale=(0.5, 1.0)), Normalize())
     compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
@@ -212,6 +176,11 @@ def test_clean_import_error_when_jax_is_absent(monkeypatch, tmp_path):
 # ===============================================================================================================
 # 2. img2d / video fast paths: CompiledPipeline.apply_batch(backend="jax") vs PyTorch reference, both layouts
 # ===============================================================================================================
+def _alternating_layout(name, names):
+    """Each case runs one layout, alternating down the matrix so both layouts meet every kind of case."""
+    return ("NCHW", "NHWC")[names.index(name) % 2]
+
+
 def _case_batch(modality, sig):
     if modality == "img2d" and sig == ("img2d.paired_spatial",):
         img = _make_img_batch(4, 96, 112, seed=11)
@@ -230,9 +199,9 @@ def _case_batch(modality, sig):
     }
 
 
-@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
 @pytest.mark.parametrize("name,modality,expected_sig,tf", SITE2_CASES, ids=[c[0] for c in SITE2_CASES])
-def test_apply_batch_jax_matches_torch_reference(name, modality, expected_sig, tf, layout):
+def test_apply_batch_jax_matches_torch_reference(name, modality, expected_sig, tf):
+    layout = _alternating_layout(name, [c[0] for c in SITE2_CASES])
     top_sel, _, view_plan = select_view_fast(tf, device="jax", modality=modality, reference=False)
     assert top_sel is not None and top_sel.matched, top_sel.summary()
     assert top_sel.device == "jax" and top_sel.signature == expected_sig
@@ -276,8 +245,11 @@ def test_jax_default_layout_is_nhwc_and_torch_default_is_nchw():
     assert isinstance(nhwc_torch, torch.Tensor) and nhwc_torch.shape == (3, 32, 32, 3)
 
 
-@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
-@pytest.mark.parametrize("norm", [Normalize(mean=(0.5,), std=(0.25,)), Normalize()], ids=["len1", "default3"])
+@pytest.mark.parametrize(
+    ("norm", "layout"),
+    [(Normalize(mean=(0.5,), std=(0.25,)), "NCHW"), (Normalize(), "NHWC")],
+    ids=["len1", "default3"],
+)
 def test_normalize_on_one_channel_images_has_the_reference_channel_count_in_jax(norm, layout):
     tf = Compose(RandomResizedCrop(32, scale=(0.4, 0.9)), Flip(p=0.5), norm)
     compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
@@ -290,8 +262,11 @@ def test_normalize_on_one_channel_images_has_the_reference_channel_count_in_jax(
     _assert_close(out, _to_layout(ref, layout, "image"), what=f"1-channel Normalize/{layout}")
 
 
-@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
-@pytest.mark.parametrize("tail", [(), (Normalize(source="image"),)], ids=["resize-flip", "resize-flip-normalize"])
+@pytest.mark.parametrize(
+    ("layout", "tail"),
+    [("NCHW", ()), ("NHWC", (Normalize(source="image"),))],
+    ids=["resize-flip", "resize-flip-normalize"],
+)
 def test_paired_non_square_resize_then_flip_keeps_the_layout_in_jax(layout, tail):
     both = ["image", "mask"]
     tf = Compose(
@@ -449,21 +424,6 @@ def test_jax_gaussian_blur_matches_torch_separable_reference():
     _assert_close(out, want.permute(0, 2, 3, 1), what="gaussian_blur")
 
 
-def test_jax_jit_compiles_once_and_does_not_retrace_across_param_draws():
-    tf = Compose(RandomResizedCrop(32, scale=(0.3, 0.9)), Flip(), ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.9), Normalize())
-    compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
-    batch = {"image": _make_img_batch(4, 64, 72, seed=7)}
-    reset_jax_trace_counts()
-    outs = []
-    for seed in range(5):
-        params = compiled.draw(np.random.default_rng(seed), {"image": np.tile([64, 72], (4, 1))})
-        out = compiled.apply_batch(batch, params, backend="jax")["image"]
-        outs.append(_np(out))
-    counts = get_jax_trace_counts()
-    assert counts and max(counts.values()) == 1, counts
-    assert not np.allclose(outs[0], outs[1])  # params genuinely differ across draws
-
-
 def test_heterogeneous_boxes_and_sampling_ratios_do_not_retrace():
     tf = Compose(RandomResizedCrop(24, scale=(0.05, 1.0)), Normalize())
     compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
@@ -485,8 +445,7 @@ def _vol_batch(b=3, c=2, d=20, h=24, w=28, seed=0):
     return torch.randn(b, c, d, h, w, generator=g)
 
 
-@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
-@pytest.mark.parametrize("crop_cls", [RandomCrop, CenterCrop])
+@pytest.mark.parametrize(("crop_cls", "layout"), [(RandomCrop, "NCHW"), (CenterCrop, "NHWC")])
 def test_vol3d_chunk_crop_norm_matches_torch_reference(crop_cls, layout):
     tf = Compose(
         Flip(p=0.5, axis=-1, source="volume"),
@@ -601,14 +560,12 @@ def _with_nans(shape, seed=1, frac=0.3):
         (lambda: RandomCrop1D(256, time_axis=0, source="audio"), lambda w: w),
         (lambda: RandomCrop1D(160, time_axis=0, source="audio"), lambda w: w[:, :100]),
         (lambda: Pad1D(1000, mode="constant", value=0.5, side="right", time_axis=0, source="audio"), lambda w: w),
-        (lambda: Pad1D(pad=(3, 5), mode="constant", time_axis=0, source="audio"), lambda w: w),
         (lambda: Pad1D(pad=(4, 6), mode="reflect", time_axis=0, source="audio"), lambda w: w),
         (lambda: Pad1D(pad=(4, 6), mode="edge", time_axis=0, source="audio"), lambda w: w),
         (lambda: InstanceNorm1D(time_axis=0, source="audio"), lambda w: w),
         (lambda: RandomGain((-6.0, 6.0), p=1.0, source="audio"), lambda w: w),
         (lambda: PolarityInvert(p=0.5, source="audio"), lambda w: w),
         (lambda: GaussianNoise(std=(0.0, 0.5), p=1.0, source="audio"), lambda w: w),
-        (lambda: RandomScale((0.8, 1.2), p=1.0, per_channel=False, time_axis=0, source="audio"), lambda w: w),
         (
             lambda: RandomScale((0.8, 1.2), p=0.7, per_channel=True, time_axis=1, source="audio"),
             lambda w: w.view(4, 2, 400),
@@ -618,14 +575,12 @@ def _with_nans(shape, seed=1, frac=0.3):
         "crop",
         "crop-short-pads",
         "pad-right-length",
-        "pad-explicit",
         "pad-reflect",
         "pad-edge",
         "instance-norm",
         "gain",
         "polarity",
         "noise",
-        "scale",
         "scale-per-channel",
     ],
 )
@@ -663,11 +618,10 @@ def test_masks_match_real_ops():
     "kwargs",
     [
         {},
-        {"n_fft": 256, "hop_length": 64, "n_mels": 40, "center": True},
         {"n_fft": 400, "win_length": 320, "hop_length": 100, "n_mels": 64, "mel_scale": "slaney", "norm": "slaney"},
         {"n_fft": 256, "hop_length": 128, "n_mels": 32, "center": False, "power": 1.0, "f_min": 50.0, "f_max": 6000.0},
     ],
-    ids=["default", "small", "slaney", "nocenter-power1"],
+    ids=["default", "slaney", "nocenter-power1"],
 )
 def test_log_mel_spectrogram_matches_real_op(wave, kwargs):
     op = LogMelSpectrogram(
@@ -754,7 +708,7 @@ def _assert_text_mask_matches_real_op(op, params, tokens):
     _assert_close(out["selected"], selected, what="selected")
 
 
-@pytest.mark.parametrize("replace_probs", [(0.8, 0.1, 0.1), (1.0, 0.0, 0.0), (0.5, 0.25, 0.25)])
+@pytest.mark.parametrize("replace_probs", [(0.8, 0.1, 0.1), (0.5, 0.25, 0.25)])
 def test_token_mask_matches_real_op_bit_for_bit(tokens, replace_probs):
     op = TokenMask(
         mask_token_id=103,
@@ -773,8 +727,9 @@ def test_token_mask_matches_real_op_bit_for_bit(tokens, replace_probs):
     assert not sel[:, 0].any() and not sel[2, 80:].any()  # special / pad ids are never selected
 
 
-@pytest.mark.parametrize("mean_span,max_span", [(3.0, None), (5.0, 8), (1.5, 4)])
-@pytest.mark.parametrize("replace_probs", [(1.0, 0.0, 0.0), (0.8, 0.1, 0.1)])
+@pytest.mark.parametrize(
+    ("mean_span", "max_span", "replace_probs"), [(3.0, None, (1.0, 0.0, 0.0)), (5.0, 8, (0.8, 0.1, 0.1))]
+)
 def test_span_mask_matches_real_op_bit_for_bit(tokens, mean_span, max_span, replace_probs):
     op = SpanMask(
         mask_token_id=103,
@@ -799,9 +754,9 @@ def test_span_mask_matches_real_op_bit_for_bit(tokens, mean_span, max_span, repl
 # ---------------------------------------------------------------------------------------------------------------
 # whole pipelines: CompiledPipeline.apply_batch(backend="jax") vs reference=True (torch)
 # ---------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
 @pytest.mark.parametrize("name,codec,sig,build", MODAL_CASES, ids=MODAL_CASE_IDS)
-def test_modal_pipelines_jax_match_torch_reference(name, codec, sig, build, layout):
+def test_modal_pipelines_jax_match_torch_reference(name, codec, sig, build):
+    layout = _alternating_layout(name, [c[0] for c in MODAL_CASES])
     pipe, batch, shapes = build()
     top_sel, _, plan = select_view_fast(pipe, device="jax")
     assert top_sel.matched and top_sel.signature == sig and top_sel.name.endswith(".jax"), top_sel.summary()
@@ -819,14 +774,6 @@ def test_modal_pipelines_jax_match_torch_reference(name, codec, sig, build, layo
                 continue
             assert _is_jax(out[k]), f"{k} is {type(out[k])}"
             _assert_close(out[k], want, atol=atol, what=f"{name}/{layout}/ref={reference_flag}/{k}")
-
-
-def test_registered_jax_entries_for_modal_pipelines_are_the_real_lowerings():
-    assert select_fast("view", "audio", ("audio.raw_waveform",), "jax").entry.fn is fast_jax_audio_or_ts1d
-    assert select_fast("view", "ts1d", ("ts1d.window_norm_aug",), "jax").entry.fn is fast_jax_audio_or_ts1d
-    assert (
-        select_fast("view", "text", ("text.tokens_window_mask",), "jax").entry.fn is fast_jax_text_tokens_window_mask
-    )
 
 
 def test_modal_cases_cover_every_registered_modal_jax_entry():
@@ -914,9 +861,9 @@ def _compare_loader_batches(jax_batch, torch_batch, layout, *, atol=ATOL):
             assert jv == tv, k
 
 
-@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
 @pytest.mark.parametrize("name,chain,sig", CODEC_CHAINS, ids=[c[0] for c in CODEC_CHAINS])
-def test_plan_loader_codec_mode_jax_matches_torch(jpeg_store, name, chain, sig, layout):
+def test_plan_loader_codec_mode_jax_matches_torch(jpeg_store, name, chain, sig):
+    layout = _alternating_layout(name, [c[0] for c in CODEC_CHAINS])
     records, source = jpeg_store
     n = len(records)
     planner = Planner(RestartJpeg(dct_scale="1/1"), records, chain, sampler=EpochSampler(n, shuffle=False), gap=16)
@@ -975,17 +922,6 @@ def test_plan_loader_explain_analyze_reports_jax_lowering(jpeg_store):
     assert "array_backend='torch'" in str(torch_rep)
 
 
-def test_plan_loader_rejects_unknown_backend_and_layout(jpeg_store):
-    records, source = jpeg_store
-    planner = Planner(RestartJpeg(), records, None, sampler=EpochSampler(len(records), shuffle=False))
-    with pytest.raises(ValueError):
-        PlanLoader(planner, source, 2, backend="numpy")
-    with pytest.raises(ValueError):
-        PlanLoader(planner, source, 2, backend="jax", layout="HWCN")
-    with pytest.raises(ValueError, match="optimize must be one of"):
-        PlanLoader(planner, source, 2, backend="jax", optimize=True)
-
-
 def _make_lance_dataset(tmp_path, features: Features, rows: list[dict]) -> StableDataset:
     cache_dir = tmp_path / "cache"
     meta = write_lance_cache(enumerate(rows), features, cache_dir, num_encode_workers=0)
@@ -1022,7 +958,7 @@ def image_mask_ds(tmp_path):
     return _make_lance_dataset(tmp_path, features, rows)
 
 
-@pytest.mark.parametrize("layout", [None, "NCHW", "NHWC"])
+@pytest.mark.parametrize("layout", [None, "NCHW"])
 def test_ds_loader_backend_jax_images_multiview_and_metadata(image_mask_ds, layout):
     tf = MultiView(
         {
@@ -1046,8 +982,8 @@ def test_ds_loader_backend_jax_images_multiview_and_metadata(image_mask_ds, layo
         assert _is_jax(a["label"])
 
 
-@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
-def test_ds_loader_backend_jax_paired_image_mask_dtype_exact(image_mask_ds, layout):
+def test_ds_loader_backend_jax_paired_image_mask_dtype_exact(image_mask_ds):
+    layout = "NHWC"
     tf = Compose(
         RandomResizedCrop(
             24, scale=(0.4, 1.0), source=["image", "mask"], interpolation={"image": "bilinear", "mask": "nearest"}

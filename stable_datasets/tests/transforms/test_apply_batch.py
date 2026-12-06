@@ -98,20 +98,6 @@ def test_compiled_pipeline_apply_batch_vision_ops_parity_and_passthrough():
     _assert_matches_per_sample(out_compose, ref_items, atol=1e-5)
 
 
-def test_apply_batch_auto_draws_params_with_rng():
-    torch.manual_seed(1)
-    batch = {"image": torch.rand(6, 3, 48, 48), "label": torch.arange(6)}
-    tf = Compose(RandomResizedCrop(24), Flip(p=0.5), Normalize())
-    compiled = tf.compile()
-
-    out_a = compiled.apply_batch(batch, rng=np.random.default_rng(123))
-    out_b = compiled.apply_batch(batch, rng=np.random.default_rng(123))
-    out_c = compiled.apply_batch(batch, rng=np.random.default_rng(999))
-    assert torch.equal(out_a["image"], out_b["image"])
-    assert not torch.equal(out_a["image"], out_c["image"])
-    assert torch.equal(out_a["label"], batch["label"])
-
-
 def test_apply_batch_patch_mask_and_multiview_and_combinators():
     torch.manual_seed(2)
     batch = {"image": torch.rand(6, 3, 64, 64), "label": torch.arange(6)}

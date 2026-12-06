@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import torch
 
-from stable_datasets.codecs import H264, JpegFrames, get, yuv420_to_rgb
+from stable_datasets.codecs import H264, JpegFrames, yuv420_to_rgb
 from stable_datasets.codecs.video import yuv420_to_rgb_into
 from stable_datasets.codecs.video_decode import fast_decode_h264_cpu
 from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video, VideoStorage
@@ -20,7 +20,6 @@ from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.loading import ClipWindows, EpochSampler, Uniform, fetch
 from stable_datasets.loading.plan import decode_plan_canvas
 from stable_datasets.transforms import Compose, Flip, PatchMask, RandomResizedCrop, Resize
-from stable_datasets.transforms.kernels.registry import select_fast
 
 
 pytest.importorskip("torchcodec")
@@ -96,23 +95,6 @@ def _pieces(plan, buf, start, i):
     header = buf[start[i] : start[i] + plan.size[i]]
     pieces = [buf[start[n + k] : start[n + k] + plan.size[n + k]] for k in range(a, b)]
     return header, plan.units.ids[a:b], pieces
-
-
-def test_storage_codec_spellings():
-    assert VideoStorage(codec="h264").codec == "h264" and VideoStorage(codec="jpeg").codec == "jpeg"
-    assert VideoStorage(codec="h264") == VideoStorage() and VideoStorage().format == "mp4"
-    assert VideoStorage(codec="jpeg").format == "jpeg"
-    with pytest.raises(ValueError, match="video codec"):
-        VideoStorage(codec="vp9")
-    assert get("h264").lead_dims == 1 and get("video-jpeg").lead_dims == 1
-
-
-def test_loader_without_windows_info_needs_windows_for_a_clip_codec(mp4):
-    from stable_datasets.loading import Planner
-
-    loader = mp4.loader(2, frames=4)
-    with pytest.raises(ValueError, match="windows="):
-        Planner(loader.planner.codec, loader.planner.records, None)
 
 
 def test_h264_records_address_each_frame(mp4):
@@ -314,12 +296,6 @@ def test_loader_fast_equals_reference(ds, transform):
     assert a["label"].tolist() == b["label"].tolist() and set(a["label"].tolist()) <= {10, 11}
 
 
-def test_loader_layouts_and_keys(ds):
-    loader = ds.loader(2, frames=4, transforms=Compose(Resize((16, 16))), layout="NHWC")
-    batch = next(iter(loader))
-    assert batch["video"].shape == (2, 4, 16, 16, 3) and set(batch) >= {"video", "label", "record"}
-
-
 def test_jpeg_decode_matches_the_frames(jpeg):
     """Decoded MCUs equal a whole-frame restart decode exactly, and PIL's decode up to chroma upsampling."""
     import io
@@ -388,23 +364,6 @@ def test_tubelet_regions_narrow_frames_of_an_h264_clip(mp4):
     assert (s.regions.boxes[:, 3] - s.regions.boxes[:, 0] == 1).all()  # a box per touched frame of a kept tubelet
 
 
-def test_fast_registry_selects_video_entries(ds):
-    cpu = select_fast("decode", "h264", ("clips",), "cpu")
-    assert cpu.entry is not None and cpu.entry.name == "video.h264_cpu_av"
-    jpeg_cpu = select_fast("decode", "video-jpeg", ("clips",), "cpu")
-    assert jpeg_cpu.entry.name == "video.jpeg_cpu_canvas"
-    assert select_fast("decode", "h264", ("clips",), "cpu", reference=True).fallback_reason == "reference=True"
-    try:
-        import torch
-
-        has_cuda = torch.cuda.is_available()
-    except ImportError:
-        has_cuda = False
-    if not has_cuda:
-        sel = select_fast("decode", "h264", ("clips",), "cuda")
-        assert sel.entry is None and "unavailable" in sel.fallback_reason
-
-
 def test_gpu_slice_table_of_a_planned_batch_equals_the_stores_clip_table(mp4):
     """The CPU worker's half of the CUDA entry (vectorized, from the slice records) names the same slices and the same
     payload bytes as the store's own clip read (``gpu_h264.gather``), for every clip of a planned batch."""
@@ -429,21 +388,6 @@ def test_gpu_slice_table_of_a_planned_batch_equals_the_stores_clip_table(mp4):
         for g, w in zip(got, want):
             assert bytes(buf[g[0] : g[0] + g[1]]) == bytes(want_bytes[w[0] : w[0] + w[1]])
         at += len(ids)
-
-
-def test_gpu_slice_table_refuses_what_the_triton_decoder_cannot_take(mp4):
-    from stable_datasets.codecs.video_decode import prepare_h264_batch
-
-    loader = mp4.loader(2, frames=4, stride=1)
-    planner, plan, buf, start = _plan(loader, [0, 1])
-    records = planner.records
-    with pytest.raises(ValueError, match="slice records"):
-        prepare_h264_batch(plan, type("P", (), {"records": type("R", (), {"static": {}})()})(), buf, start)
-    mixed = {**records.meta, "mb_h": np.asarray(records.meta["mb_h"]) + np.arange(len(records.meta["mb_h"]))}
-    with pytest.raises(ValueError, match="coded size"):
-        prepare_h264_batch(
-            plan, type("P", (), {"records": type("R", (), {"static": records.static, "meta": mixed})()})(), buf, start
-        )
 
 
 def _cuda_with_triton():

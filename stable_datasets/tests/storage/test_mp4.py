@@ -19,8 +19,8 @@ lance = pytest.importorskip("lance")
 pytest.importorskip("numba")
 pytest.importorskip("torchcodec")
 
-from stable_datasets.storage._mp4_store import Mp4Store, encode, fit
-from stable_datasets.storage._video_build import build_store, video_decoder
+from stable_datasets.storage._mp4_store import Mp4Store, encode
+from stable_datasets.storage._video_build import TorchCodec, build_store
 
 
 @pytest.fixture(scope="module")
@@ -79,7 +79,7 @@ def test_clip_matches_whole_video(store, read):
             assert np.array_equal(s.decode(v, start, 8), whole[start : start + 8])
     ep = lance.dataset(out).to_table(columns=["episode_idx"]).column(0).to_numpy()
     v = int(np.flatnonzero(ep == 0)[0])
-    d = video_decoder()(str(videos[0]), 97)
+    d = TorchCodec(str(videos[0]), 97)
     src = d.frames(list(range(0, d.n, 4)))[:, : s.loc["h"][v], : s.loc["w"][v]].astype(np.float64)
     got = s.decode(v, 0, int(s.n[v])).astype(np.float64)
 
@@ -110,19 +110,10 @@ def test_portrait_reads_back_like_its_source(store):
     s = Mp4Store(out)
     ep = lance.dataset(out).to_table(columns=["episode_idx"]).column(0).to_numpy()
     v = int(np.flatnonzero(ep == 1)[0])
-    d = video_decoder()(str(videos[1]), 97)
+    d = TorchCodec(str(videos[1]), 97)
     src = d.frames(list(range(0, d.n, 4)))[:, :128, :96].astype(np.float64)
     got = s.decode(v, 0, int(s.n[v])).astype(np.float64)
     assert got.shape == src.shape and 10 * np.log10(255**2 / ((got - src) ** 2).mean()) > 20
-
-
-def test_fit():
-    x = np.arange(2 * 6 * 4 * 3, dtype=np.uint8).reshape(2, 6, 4, 3)  # portrait: transposed, then padded
-    y, h, w, tr = fit(x, (4, 8))
-    assert y.shape == (2, 4, 8, 3) and (h, w, tr) == (4, 6, True)
-    assert np.array_equal(y[:, :4, :6], x.transpose(0, 2, 1, 3)) and (y[:, :, 6:] == y[:, :, 5:6]).all()
-    y, h, w, tr = fit(np.zeros((1, 4, 16, 3), np.uint8), (4, 8))  # wider than the canvas: scaled to fit
-    assert y.shape == (1, 4, 8, 3) and (h, w, tr) == (2, 8, False)
 
 
 def test_decode_resized(store):

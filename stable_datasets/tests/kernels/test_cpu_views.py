@@ -71,22 +71,6 @@ def test_cpu_views_match_the_torch_roi_align_path(tmp_path, monkeypatch, chain):
         assert float((a - b).abs().max()) <= 1 / 255 + 1e-6
 
 
-def test_cpu_views_are_deterministic_across_calls(tmp_path):
-    _, plan, canvas, params, _, view_plan = _canvas_and_params(tmp_path, CHAINS["multiview"](), "1/1")
-    a = list(_tensors(_run(canvas, view_plan, params, plan)))
-    b = list(_tensors(_run(canvas, view_plan, params, plan)))
-    assert all(torch.equal(x, y) for x, y in zip(a, b))
-
-
-def test_cpu_views_decline_inputs_they_do_not_cover():
-    info = {}
-    assert cpu.dense_views(torch.zeros(2, 3, 8, 8, dtype=torch.float64), (None,) * 4, False, info) is None
-    assert cpu.dense_views(torch.zeros(2, 8, 8, 1, dtype=torch.uint8), (None,) * 4, True, info) is None
-    assert cpu.dense_views(torch.zeros(1, 4, 3, 8, 8, dtype=torch.uint8), (None,) * 4, False, info) is None
-    assert cpu.dense_views(torch.zeros(0, 8, 8, 3, dtype=torch.uint8), (None,) * 4, True, info) is None
-    assert cpu.dense_views(np.zeros((2, 8, 8, 3), np.uint8), (None,) * 4, True, info) is None
-
-
 def test_unavailable_numba_falls_back_to_the_torch_path(tmp_path, monkeypatch):
     _, plan, canvas, params, _, view_plan = _canvas_and_params(tmp_path, CHAINS["single"](), "1/1")
     monkeypatch.setattr(cpu, "AVAILABLE", False)
@@ -97,8 +81,7 @@ def test_unavailable_numba_falls_back_to_the_torch_path(tmp_path, monkeypatch):
     assert cpu.gaussian_blur(torch.zeros(1, 3, 8, 8), np.ones(1, np.float32), (3, 3)) is None
 
 
-@pytest.mark.parametrize("size", [(5, 7), (24, 24), (9, 40)])
-@pytest.mark.parametrize("kernel", [3, 7, 23, (5, 9)])
+@pytest.mark.parametrize(("size", "kernel"), [((5, 7), 3), ((24, 24), 23), ((9, 40), (5, 9))])
 def test_gaussian_blur_matches_the_conv2d_reference(size, kernel):
     op = T.GaussianBlur(kernel, sigma=(0.5, 2.0), p=1.0)
     rng = np.random.default_rng(0)

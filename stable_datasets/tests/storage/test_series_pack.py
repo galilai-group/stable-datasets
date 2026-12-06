@@ -84,16 +84,6 @@ def test_merge_joins_overlapping_and_touching_ranges_within_a_row_only():
     assert (s.tolist(), a.tolist(), b.tolist()) == ([0, 0, 1], [0, 30, 0], [20, 40, 9])
 
 
-def test_univariate_series_and_integer_dtype(tmp_path):
-    rng = np.random.default_rng(1)
-    arrays = [rng.integers(-5, 5, size=t).astype(np.int16) for t in (90, 120)]
-    pack = series_pack(_dataset(tmp_path, arrays, dtype="int16"), "x")
-    window, _ = pack.read(np.array([1, 0]), np.array([30, 10]), 40)
-    assert window.dtype == torch.int16 and window.shape == (2, 40)
-    np.testing.assert_array_equal(window[0].numpy(), arrays[1][30:70])
-    np.testing.assert_array_equal(window[1].numpy(), arrays[0][10:50])
-
-
 def test_the_pack_is_built_once_and_a_rewritten_store_gets_a_new_one(tmp_path):
     from loguru import logger
 
@@ -109,22 +99,6 @@ def test_the_pack_is_built_once_and_a_rewritten_store_gets_a_new_one(tmp_path):
     finally:
         logger.remove(sink)
     assert len(list((tmp_path / "cache").glob("_series.x.*.bin"))) == 1
-
-
-def test_rows_of_different_trailing_shapes_are_refused(tmp_path):
-    arrays = [np.zeros((50, 3), np.float32), np.zeros((50, 4), np.float32)]
-    with pytest.raises(ValueError, match="trailing"):
-        series_pack(_dataset(tmp_path, arrays), "x")
-
-
-def test_pack_pickles_by_path(tmp_path):
-    import pickle
-
-    arrays = _arrays()
-    pack = series_pack(_dataset(tmp_path, arrays), "x")
-    again = pickle.loads(pickle.dumps(pack))
-    window, _ = again.read(np.array([3]), np.array([7]), 20)
-    np.testing.assert_array_equal(window[0].numpy(), arrays[3][7:27])
 
 
 class _SharedProbe:

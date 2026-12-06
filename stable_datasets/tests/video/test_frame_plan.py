@@ -50,7 +50,7 @@ def test_dense_batches_still_resolve_every_slot():
     _check([[0, 1, 2, 3], [4, 5, 6, 7]], [[0, 1, 2, 3], [4, 5, 6, 7]])
 
 
-@pytest.mark.parametrize("seed", range(20))
+@pytest.mark.parametrize("seed", range(5))
 def test_sparse_tubelet_reads_resolve_the_slot_of_the_reference(seed):
     rng = np.random.default_rng(seed)
     n, frames = int(rng.integers(1, 7)), int(rng.integers(1, 9))

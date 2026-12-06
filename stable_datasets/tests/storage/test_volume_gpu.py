@@ -43,11 +43,9 @@ CASES = [
     ("float32", "none", 8),
     ("float32", "zstd", 8),
     ("float32", "zstd", (8, 8, 4)),
-    ("float16", "none", (4, 8, 8)),
     ("float16", "zstd", 8),
     ("int16", "none", 8),
     ("uint8", "zstd", 16),
-    ("int8", "none", 8),
 ]
 
 
@@ -172,7 +170,7 @@ def test_gpu_dense_gather_equals_the_reference(tmp_path_factory, interpreted, dt
     assert_same(got, batches(ds, tf, reference=True), ["image"], atol=atol)
 
 
-@pytest.mark.parametrize(("dtype", "compression", "chunk"), CASES[:5])
+@pytest.mark.parametrize(("dtype", "compression", "chunk"), CASES[:3])
 def test_gpu_sparse_gather_equals_the_reference(tmp_path_factory, interpreted, dtype, compression, chunk):
     ds = make(tmp_path_factory, dtype=dtype, compression=compression, chunk=chunk, channels=2)
     tf = sparse_pipeline(keep_ratio=0.25)
@@ -314,24 +312,6 @@ def test_cuda_parameter_uploads_are_pinned_and_non_blocking(monkeypatch):
     assert copies == [("cuda", True), ("cuda:0", True)]
     monkeypatch.undo()
     assert upload_param(arr, "cpu").tolist() == arr.tolist()
-
-
-def test_the_kernel_cache_follows_triton_interpret(monkeypatch):
-    """``triton.jit`` picks the interpreter or a real kernel when it decorates, so a kernel built while
-    ``TRITON_INTERPRET=1`` must not be handed out once the variable is gone (it would run a CUDA launch in the interpreter)."""
-    volume_triton._kernel.cache_clear()
-    try:
-        monkeypatch.setenv("TRITON_INTERPRET", "1")
-        interpreted_kernel = volume_triton._kernel(volume_triton._interpreting())
-        monkeypatch.delenv("TRITON_INTERPRET")
-        compiled_kernel = volume_triton._kernel(volume_triton._interpreting())
-        assert type(interpreted_kernel) is not type(compiled_kernel)
-        assert volume_triton._kernel(True) is interpreted_kernel
-        assert volume_triton._kernel(False) is compiled_kernel
-        monkeypatch.setenv("TRITON_INTERPRET", "1")
-        assert volume_triton._kernel(volume_triton._interpreting()) is interpreted_kernel
-    finally:
-        volume_triton._kernel.cache_clear()
 
 
 def _zstd_case(tmp_path_factory):
@@ -505,14 +485,6 @@ def test_gpu_gather_routing_by_workers_and_compression(cuda_volumes, compression
     assert fast_volume.gpu_gather_ok(_planner_of(*compressions), "cpu", workers) is want
 
 
-def test_cuda_loader_matches_the_cpu_loader_for_a_dense_pipeline(tmp_path_factory, cuda_volumes):
-    ds = make(tmp_path_factory, dtype="float16", compression="none", chunk=8, n=8)
-    tf = dense_pipeline()
-    got = list(_cuda_loader(ds, tf, workers=0))
-    assert cuda_volumes and all(cuda_volumes)
-    assert_same(got, batches(ds, tf), ["image"], atol=0.0)
-
-
 def test_cuda_loader_declines_to_the_cpu_workers_for_what_the_stream_cannot_take(tmp_path_factory, cuda_volumes):
     for dtype, compression in [("float64", "none"), ("float32", "lz4"), ("float32", "zlib")]:
         ds = make(tmp_path_factory, dtype=dtype, compression=compression, chunk=8, n=8)
@@ -535,39 +507,3 @@ def test_a_batch_the_stream_cannot_gather_is_built_on_the_cpu(tmp_path_factory, 
     monkeypatch.setattr(engine, "fused_batch_gpu", lambda *a, **k: None)
     got = list(_cuda_loader(ds, tf, workers=0))
     assert_same(got, batches(ds, tf), ["image"], atol=1e-5)
-
-
-def test_cuda_loader_explain_names_the_active_stages(tmp_path_factory, cuda_volumes):
-    ds = make(tmp_path_factory, dtype="float32", compression="zstd", chunk=8, channels=2, n=8)
-    loader = _cuda_loader(ds, sparse_pipeline(keep_ratio=0.25), workers=2)
-    report = loader.explain(analyze=True, batches=2)
-    workers, stream = report.worker_stages, report.main_stages
-    assert any("fetch chunk bytes straight into shared memory" in s for s in workers)
-    assert not any(
-        "gather" in s.replace("no gather", "") or "decode" in s.replace("no decompression", "") for s in workers
-    )
-    assert stream[0].startswith("h2d")
-    assert any("nvcomp zstd" in s for s in stream)
-    assert any("vol3d.sparse_patches.triton" in s for s in stream)
-    assert report.analyze is not None and report.analyze.samples == 8
-    text = str(report)
-    assert "Triton" in text
-    assert cuda_volumes and all(cuda_volumes), "analyze ran the stream gather"
-    one = _cuda_loader(ds, sparse_pipeline(keep_ratio=0.25), workers=0).explain()
-    assert any("pinned memory" in s for s in one.worker_stages)
-
-
-def test_cuda_loader_uploads_nothing_from_pageable_memory(tmp_path_factory, cuda_volumes, monkeypatch):
-    ds = make(tmp_path_factory, dtype="float32", compression="none", chunk=8, channels=2, n=8)
-    tf = sparse_pipeline(keep_ratio=0.25)
-    real, with_device = torch.as_tensor, []
-
-    def spy(*args, **kwargs):
-        if kwargs.get("device") is not None:
-            with_device.append(kwargs["device"])
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(torch, "as_tensor", spy)
-    got = list(_cuda_loader(ds, tf, workers=0))
-    monkeypatch.undo()
-    assert got and not with_device

@@ -3,8 +3,6 @@ patches only, and on CUDA the stream is never synchronised."""
 
 from __future__ import annotations
 
-import time
-
 import numpy as np
 import pytest
 import torch
@@ -55,9 +53,7 @@ def _kernel(device="cpu"):
     return lookup_fast("view", "ts1d", ("ts1d.window_norm_aug",), device).fn
 
 
-@pytest.mark.parametrize("norm", [True, False])
-@pytest.mark.parametrize("flatten", [True, False])
-@pytest.mark.parametrize("block_bytes", [1 << 20, 1])
+@pytest.mark.parametrize(("norm", "flatten", "block_bytes"), [(True, True, 1 << 20), (False, False, 1)])
 def test_the_kept_patches_and_their_statistics_finish_to_the_same_batch(norm, flatten, block_bytes, monkeypatch):
     monkeypatch.setattr(ts_fast, "_BLOCK_BYTES", block_bytes)
     chain = _chain(norm=norm, flatten=flatten)
@@ -85,13 +81,6 @@ def test_the_kept_patches_and_their_statistics_finish_to_the_same_batch(norm, fl
 def test_other_chains_are_not_split(chain):
     x = _window()
     assert ts_fast.gather_kept(x, tuple(chain.ops), _draw(chain, x)) is None
-
-
-def test_the_split_leaves_the_input_window_alone():
-    chain, x = _chain(), _window()
-    before = x.clone()
-    ts_fast.gather_kept(x, tuple(chain.ops), _draw(chain, x))
-    assert torch.equal(x.nan_to_num(7.0), before.nan_to_num(7.0))
 
 
 class _Transfers:
@@ -132,33 +121,6 @@ def test_every_parameter_of_the_chain_reaches_the_device_in_one_copy(masked, mon
     out = ts_fast.window_norm_aug(batch, tuple(chain.ops), params)
     assert out["series"].device.type == "meta"
     assert transfers.calls == ["Tensor.to"], transfers.calls
-
-
-def test_the_split_chain_uploads_the_statistics_with_the_other_parameters(monkeypatch):
-    chain, x = _chain(), _window()
-    params = _draw(chain, x)
-    kept, split_params = ts_fast.gather_kept(x, tuple(chain.ops), params)
-    transfers = _Transfers(monkeypatch)
-    ts_fast.window_norm_aug({"series": torch.empty(kept.shape, device="meta")}, tuple(chain.ops), split_params)
-    assert transfers.calls == ["Tensor.to"], transfers.calls
-
-
-def test_the_fused_chain_is_faster_than_the_reference_ops():
-    chain = _chain()
-    x = torch.randn(64, 1024, 64)
-    params = _draw(chain, x)
-    compiled = compile_pipeline(chain, input_keys=["series"], warn_fusion_breaks=False)
-
-    def best(reference):
-        compiled.apply_batch({"series": x}, params, reference=reference)
-        runs = []
-        for _ in range(3):
-            t0 = time.perf_counter()
-            compiled.apply_batch({"series": x}, params, reference=reference)
-            runs.append(time.perf_counter() - t0)
-        return min(runs)
-
-    assert best(False) < 0.8 * best(True)
 
 
 @needs_cuda

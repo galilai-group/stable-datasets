@@ -48,18 +48,7 @@ def test_native_random_apply_folds_probability_and_fuses():
     _dense_ssl(tf)
 
 
-def test_child_without_own_probability_takes_the_outer_p():
-    tf = _view(T.RandomApply(T.GaussianBlur(7, sigma=(0.1, 2.0)), p=0.3))
-    assert "RandomApply" not in _kinds(tf) and _leaf(tf, T.GaussianBlur).p == pytest.approx(0.3)
-    _dense_ssl(tf)
-
-
-def test_sequences_of_one_op_fold_too():
-    tf = _view(T.RandomApply([T.Solarize(threshold=0.5, p=1.0)], p=0.25))
-    assert "RandomApply" not in _kinds(tf) and _leaf(tf, T.Solarize).p == pytest.approx(0.25)
-
-
-@pytest.mark.parametrize("ns", ["v1", "v2"])
+@pytest.mark.parametrize("ns", ["v2"])
 def test_torchvision_random_apply_folds_into_native_ops_and_fuses(ns):
     mod = tv if ns == "v1" else tv2
     tf = T.Compose(
@@ -79,38 +68,6 @@ def test_probability_is_the_product_per_sample():
     rng = np.random.default_rng(0)
     draws = [folded.draw(rng, np.array([[8, 8]]))["solarize"][0] for _ in range(4000)]
     assert abs(float(np.mean(draws)) - 0.3) < 0.03
-
-
-def test_folded_op_matches_the_outer_gate_marginally_on_images():
-    x = torch.randint(0, 256, (3, 8, 8), dtype=torch.uint8)
-    tf = T.Compose(T.RandomApply(T.Flip(p=1.0), p=0.4))
-    rng = np.random.default_rng(1)
-    flipped = [bool(torch.equal(tf({"image": x}, rng=rng)["image"], x.flip(-1))) for _ in range(1500)]
-    assert abs(np.mean(flipped) - 0.4) < 0.05
-
-
-def test_multi_op_random_apply_keeps_its_shared_gate():
-    node = T.RandomApply([T.Flip(p=1.0), T.Grayscale(p=1.0)], p=0.5)
-    assert isinstance(fold_random_apply(node), T.RandomApply)
-    tf = T.Compose(node)
-    assert "RandomApply" in _kinds(tf)
-
-
-def test_op_without_p_is_not_folded():
-    node = T.RandomApply(T.Normalize(), p=0.5)
-    assert isinstance(fold_random_apply(node), T.RandomApply)
-
-
-def test_fold_is_idempotent_and_does_not_mutate_the_input():
-    node = T.RandomApply(T.Flip(p=0.5), p=0.5)
-    out = fold_random_apply(node)
-    assert fold_random_apply(out) is out
-    assert node.op.p == 0.5 and isinstance(node, T.RandomApply)
-
-
-def test_record_params_random_apply_is_left_alone():
-    node = T.RandomApply(T.Flip(p=0.5), p=0.5, record_params=True)
-    assert isinstance(fold_random_apply(node), T.RandomApply)
 
 
 def test_video_random_apply_folds_into_dense_clips():

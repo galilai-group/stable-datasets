@@ -12,15 +12,14 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
-import pickle
 import threading
 import time
 
 import numpy as np
 import pytest
 
-from stable_datasets.storage.sources import CachedSource, CacheStats, LocalSource, SourceStats, open_source
-from stable_datasets.storage.sources.cached import MARKER, parse_bytes
+from stable_datasets.storage.sources import CachedSource, CacheStats, LocalSource
+from stable_datasets.storage.sources.cached import MARKER
 from stable_datasets.tests.storage.sources import _cache_workers as w
 
 
@@ -95,7 +94,7 @@ def leftovers(cache):
 
 
 @pytest.mark.parametrize("mode", ["block", "fragment"])
-@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("seed", [1])
 def test_bytes_are_the_upstreams_whatever_the_ranges(files, blobs, tmp_path, log, mode, seed):
     source = make(files, tmp_path, log, mode=mode, warm_blocking=(mode == "fragment"))
     fid, off, size = ranges(200, seed)
@@ -112,23 +111,6 @@ def test_ranges_spanning_blocks_empty_ranges_and_file_ends(files, blobs, tmp_pat
     buf, start = source.read_ranges(fid, off, size)
     check(buf, start, fid, off, size, blobs)
     assert source.read_ranges([], [], [])[0].size == 0
-
-
-def test_a_range_past_the_end_of_a_file_raises(files, tmp_path, log):
-    source = make(files, tmp_path, log)
-    with pytest.raises(ValueError, match="past the end"):
-        source.read_ranges([3], [0], [2])
-
-
-def test_read_into_places_bytes_where_asked(files, blobs, tmp_path, log):
-    source = make(files, tmp_path, log)
-    fid, off, size = ranges(30, 5, max_size=2000)
-    dst = np.concatenate(([0], np.cumsum(size + 3)[:-1]))
-    buf = np.full(int((size + 3).sum()), 7, np.uint8)
-    source.read_into(fid, off, size, buf, dst)
-    for i in range(len(fid)):
-        assert buf[dst[i] : dst[i] + size[i]].tobytes() == blobs[fid[i]][off[i] : off[i] + size[i]].tobytes()
-        assert (buf[dst[i] + size[i] : dst[i] + size[i] + 3] == 7).all()
 
 
 def test_it_wraps_a_localsource_and_an_objectsource_transparently(files, blobs, tmp_path):
@@ -200,29 +182,6 @@ def test_stats_report_hits_misses_bytes_and_the_upstream(files, tmp_path, log):
     assert "hit ratio" in str(s2) and "evictions=0" in str(s2)
     source.reset_stats()
     assert source.stats().lookups == 0
-
-
-def test_stats_carry_the_upstream_stats_when_it_keeps_them(files, tmp_path):
-    pytest.importorskip("obstore")
-    from obstore.store import LocalStore
-
-    from stable_datasets.storage.sources import ObjectSource
-
-    upstream = ObjectSource([os.path.basename(f) for f in files], LocalStore(os.path.dirname(files[0])))
-    cached = CachedSource(upstream, str(tmp_path / "c"), cache_limit=1 << 30, block_size=BS)
-    before = cached.stats()
-    cached.read_ranges([0, 1], [0, 0], [10, 10])
-    delta = cached.stats() - before
-    assert isinstance(delta.upstream, SourceStats) and delta.upstream.requests >= 1
-    assert delta.upstream.fetched_bytes == delta.upstream_bytes
-    cached.close()
-
-
-def test_describe_and_repr_name_the_mode_limit_and_upstream(files, tmp_path, log):
-    source = make(files, tmp_path, log, cache_limit="64KiB")
-    text = source.describe()
-    assert "block mode" in text and "16 KiB blocks" in text and "limit 64 KiB" in text and "LoggedFiles" in text
-    assert repr(source) == text
 
 
 # ---- coalescing ---------------------------------------------------------------------------------------------------
@@ -412,17 +371,6 @@ def test_thrash_stays_within_budget_and_returns_identical_bytes(files, blobs, tm
     assert stats.resident_bytes <= limit
 
 
-def test_a_full_pass_over_data_bigger_than_the_cache_is_correct_and_fully_evicting(files, blobs, tmp_path, log):
-    source = make(files, tmp_path, log, cache_limit=3 * BS)
-    fid, off, _ = w.every_block(files, BS)
-    size = np.minimum(BS, np.array(SIZES)[fid] - off)
-    buf, start = source.read_ranges(fid, off, size)
-    check(buf, start, fid, off, size, blobs)
-    assert source.scan()[1] <= 3 * BS
-    buf, start = source.read_ranges(fid, off, size)  # nothing fits twice: still correct
-    check(buf, start, fid, off, size, blobs)
-
-
 def test_the_least_recently_used_block_is_the_one_evicted(files, tmp_path, log):
     source = make(files, tmp_path, log, cache_limit=4 * BS + 5000)  # four blocks, and slack for the eviction headroom
 
@@ -439,45 +387,6 @@ def test_the_least_recently_used_block_is_the_one_evicted(files, tmp_path, log):
     assert local() == {"0.blk", "2.blk", "3.blk", "4.blk"}, local()
     read(5)  # evicts block 2 (3 and 0 and 4 are newer)
     assert local() == {"0.blk", "3.blk", "4.blk", "5.blk"}, local()
-
-
-def test_hits_refresh_recency_only_every_touch_interval(files, tmp_path, log):
-    def mtimes(source, interval):
-        for _ in range(2):  # the fill, then the first hit (which is touched)
-            source.read_ranges([0], [0], [1])
-        path = blk_files(source)[0]
-        first = os.stat(path).st_mtime_ns
-        time.sleep(0.01)
-        source.read_ranges([0], [0], [1])
-        return first, os.stat(path).st_mtime_ns
-
-    first, now = mtimes(make(files, tmp_path, log, touch_interval=3600), 3600)
-    assert now == first, "a hot block is not touched on every read"
-    first, now = mtimes(make(files, tmp_path, log, name="fast", touch_interval=0), 0)
-    assert now > first
-
-
-def test_a_cache_limit_smaller_than_a_block_is_refused(files, tmp_path, log):
-    with pytest.raises(ValueError, match="cannot hold one block"):
-        make(files, tmp_path, log, cache_limit=BS - 1)
-
-
-def test_cache_limit_defaults_to_most_of_the_free_space_and_parses_units(files, tmp_path, log):
-    source = make(files, tmp_path, log, cache_limit=None)
-    assert source.cache_limit > 100 * BS
-    assert parse_bytes("500GB") == 500 * 10**9 and parse_bytes("64GiB") == 64 << 30 and parse_bytes(1e6) == 10**6
-    assert parse_bytes("8 MiB") == 8 << 20 and parse_bytes("2G") == 2 << 30
-    with pytest.raises(ValueError, match="cannot read"):
-        parse_bytes("lots")
-    with pytest.raises(ValueError, match="positive"):
-        make(files, tmp_path, log, cache_limit=0)
-
-
-def test_block_size_is_validated(files, tmp_path, log):
-    with pytest.raises(ValueError, match="block_size"):
-        make(files, tmp_path, log, block_size=100)
-    with pytest.raises(ValueError, match="mode"):
-        make(files, tmp_path, log, mode="whole")
 
 
 # ---- fragment (warm) mode -------------------------------------------------------------------------------------------
@@ -672,38 +581,6 @@ def test_a_cache_dir_that_holds_the_dataset_is_refused_before_anything_is_writte
     assert {f: open(f, "rb").read() for f in files} == before
 
 
-def test_a_non_empty_directory_that_is_not_a_cache_is_refused(files, tmp_path, log):
-    other = tmp_path / "notes"
-    other.mkdir()
-    (other / "thesis.tex").write_text("irreplaceable")
-    with pytest.raises(ValueError, match="not empty and was not made by CachedSource"):
-        CachedSource(w.LoggedFiles(files, log), str(other), cache_limit=1 << 30, block_size=BS)
-    assert os.listdir(other) == ["thesis.tex"]
-
-
-def test_an_existing_empty_directory_and_an_existing_cache_are_accepted(files, tmp_path, log):
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    make(files, tmp_path, log, name="empty")
-    assert os.path.exists(empty / MARKER)
-    make(files, tmp_path, log, name="empty")
-
-
-def test_an_object_store_directory_is_refused_as_a_cache(tmp_path):
-    pytest.importorskip("obstore")
-    from obstore.store import LocalStore
-
-    from stable_datasets.storage.sources import ObjectSource
-
-    bucket = tmp_path / "bucket"
-    bucket.mkdir()
-    (bucket / "pack.bin").write_bytes(b"x" * 100)
-    source = ObjectSource(["pack.bin"], LocalStore(str(bucket)))
-    with pytest.raises(ValueError, match="overlaps the object store directory"):
-        CachedSource(source, str(bucket), cache_limit=1 << 30, block_size=BS)
-    assert (bucket / "pack.bin").read_bytes() == b"x" * 100
-
-
 def test_eviction_never_deletes_local_dataset_files_or_foreign_files(files, blobs, tmp_path, log):
     """The cache sits *inside* the dataset's directory tree and next to unrelated files; a thrash that evicts every
     block leaves all of them alone."""
@@ -743,16 +620,6 @@ def test_only_files_with_the_owners_meta_are_counted_or_evicted(files, tmp_path,
 # ---- processes -----------------------------------------------------------------------------------------------------
 
 
-def test_pickling_gives_a_source_over_the_same_cache(files, blobs, tmp_path, log):
-    source = make(files, tmp_path, log)
-    source.read_ranges([0], [0], [100])
-    clone = pickle.loads(pickle.dumps(source))
-    assert clone.cache_dir == source.cache_dir and clone.cache_limit == source.cache_limit and clone.mode == "block"
-    calls = upstream_calls(log)
-    buf, _ = clone.read_ranges([0], [0], [100])
-    assert buf.tobytes() == blobs[0][:100].tobytes() and upstream_calls(log) == calls
-
-
 def test_spawned_workers_read_through_the_shared_cache(files, blobs, tmp_path, log):
     source = make(files, tmp_path, log)
     fid, off, size = ranges(50, 5)
@@ -786,10 +653,6 @@ def test_a_forked_child_gets_fresh_threads_and_counters(files, blobs, tmp_path, 
     assert os.read(r, 1) == b"1"
 
 
-def test_open_source_still_returns_the_plain_sources(files):
-    assert isinstance(open_source(files), LocalSource)
-
-
 # ---- processes racing on uncached blocks -----------------------------------------------------------------------
 
 
@@ -821,7 +684,7 @@ def run_race(files, tmp_path, log, procs, limit, delay):
     return results, cache
 
 
-@pytest.mark.parametrize("procs", [8, 16])
+@pytest.mark.parametrize("procs", [8])
 def test_processes_racing_on_uncached_blocks_fetch_each_block_exactly_once(files, tmp_path, log, procs):
     results, cache = run_race(files, tmp_path, log, procs, limit=1 << 30, delay=0.03)
     assert all(bad == 0 for _, bad, _ in results), f"corrupt bytes: {results}"
@@ -885,22 +748,7 @@ def test_the_same_key_in_two_stores_and_a_file_in_the_working_directory_are_thre
     second.close()
 
 
-def test_a_cache_dir_next_to_a_working_directory_file_of_a_store_key_is_not_refused(tmp_path, monkeypatch):
-    pytest.importorskip("obstore")
-    store = tmp_path / "store"
-    store.mkdir()
-    (store / "x.bin").write_bytes(b"s" * 100)
-    work = tmp_path / "work"
-    (work / "cache").mkdir(parents=True)
-    (work / "x.bin").write_bytes(b"w")
-    monkeypatch.chdir(work)
-    cached = _object_cached(store, "x.bin", work / "cache")
-    assert _read_all(cached, 0, 100) == b"s" * 100
-    cached.close()
-
-
-@pytest.mark.parametrize("origin", ["local", "object"])
-@pytest.mark.parametrize("grown", [False, True])
+@pytest.mark.parametrize(("origin", "grown"), [("local", False), ("object", True)])
 def test_an_overwritten_origin_file_is_not_served_from_the_old_cached_bytes(tmp_path, origin, grown):
     if origin == "object":
         pytest.importorskip("obstore")

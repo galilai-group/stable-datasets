@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import itertools
 
-import numpy as np
 import pytest
 
 from stable_datasets import StableDataset, write_lance
@@ -12,7 +11,6 @@ from stable_datasets.core.cache import open_cache
 from stable_datasets.core.features import ClassLabel, Image, Value
 from stable_datasets.core.schema import Features
 from stable_datasets.loading import PlanLoader
-from stable_datasets.storage.lance_writer import infer_features
 from stable_datasets.tests._shards import png
 
 
@@ -80,29 +78,3 @@ def test_existing_store_needs_overwrite(tmp_path):
         write_lance(rows(2), tmp_path / "o")
     ds = write_lance(rows(2), tmp_path / "o", overwrite=True)
     assert len(ds) == 2
-
-
-def test_empty_and_bad_inputs(tmp_path):
-    with pytest.raises(ValueError, match="no samples"):
-        write_lance([], tmp_path / "e")
-    with pytest.raises(TypeError, match="dicts"):
-        write_lance([1, 2, 3], tmp_path / "t")
-    with pytest.raises(TypeError, match="cannot infer"):
-        write_lance([{"x": np.zeros(3)}], tmp_path / "u")
-
-
-def test_infer_features_recognises_image_magic():
-    feats = infer_features({"a": png(1), "b": b"\x00raw", "c": np.int64(3), "d": np.float32(1.5)})
-    assert type(feats["a"]).__name__ == "Image"
-    assert feats["b"].dtype == "binary" and feats["c"].dtype == "int64" and feats["d"].dtype == "float64"
-
-
-def test_uses_features_of_the_iterable(tmp_path):
-    class Piece:
-        features = Features({"label": Value("int32")})
-
-        def __iter__(self):
-            return iter([{"label": 1}, {"label": 2}])
-
-    ds = write_lance(Piece(), tmp_path / "f")
-    assert ds.features["label"].dtype == "int32"

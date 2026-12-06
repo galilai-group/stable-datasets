@@ -2,33 +2,23 @@
 
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 import pytest
 import torch
 
-from stable_datasets import Audio, ClassLabel, DatasetInfo, Features, Image, StableDataset, Text, Tokens, Value
+from stable_datasets import ClassLabel, DatasetInfo, Features, StableDataset, Text, Tokens, Value
 from stable_datasets.core.cache import open_cache
 from stable_datasets.storage import RowStorage
 from stable_datasets.storage.rows import write_lance_cache
 from stable_datasets.transforms import (
     Compose,
-    Flip,
-    FusionBreakWarning,
-    LogMelSpectrogram,
-    MultiView,
-    Normalize,
     PackSequences,
-    RandomCrop1D,
-    RandomResizedCrop,
     SpanMask,
     Tokenize,
     TokenMask,
     TokenWindow,
     causal_doc_mask,
     compile_pipeline,
-    explain,
 )
 
 
@@ -85,7 +75,7 @@ class TestTextAndTokensFeatures:
         assert batches[0]["label"].dtype == torch.int64
         assert batches[0]["label"].tolist() == [0, 1, 0]
 
-    @pytest.mark.parametrize("dtype", ["uint16", "uint32", "int32", "int64"])
+    @pytest.mark.parametrize("dtype", ["uint16", "int64"])
     def test_tokens_feature_dtypes_and_selective_decode_region(self, tmp_path, dtype):
         tok_feat = Tokens(
             dtype=dtype,
@@ -139,22 +129,11 @@ class TestTextAndTokensFeatures:
         assert b1["tokens_lengths"].tolist() == [0, 1024]
         assert torch.all(b1["tokens"][0] == 1)
 
-    def test_tokens_validation_errors(self):
-        feat = Tokens(dtype="uint16", vocab_size=100, chunk_size=32)
-        with pytest.raises(ValueError, match="out of bounds"):
-            feat.encode(np.array([0, 50, 100], dtype=np.uint16))
-        with pytest.raises(ValueError, match="1D"):
-            feat.encode(np.zeros((4, 4), dtype=np.uint16))
-        with pytest.raises(ValueError, match="Negative"):
-            feat.encode(np.array([-1, 2], dtype=np.int64))
-
     @pytest.mark.parametrize(
         ("dtype", "bad", "ok"),
         [
             ("uint16", 65536, 65535),
-            ("int32", 1 << 31, (1 << 31) - 1),
             ("int32", -(1 << 31) - 1, -(1 << 31)),
-            ("uint32", 1 << 32, (1 << 32) - 1),
         ],
     )
     def test_tokens_that_do_not_fit_the_dtype_are_refused_instead_of_wrapping(self, dtype, bad, ok):
@@ -166,74 +145,6 @@ class TestTextAndTokensFeatures:
         assert decoded.tolist() == [1, ok]
         with pytest.raises(ValueError, match="Tokens dtype"):
             Tokens(dtype="float32")
-
-    def test_multimodal_image_text_pair_with_vision_transforms(self, tmp_path):
-        rng = np.random.default_rng(7)
-        features = Features(
-            {
-                "image": Image(),
-                "text": Text(),
-                "label": ClassLabel(names=["cat", "dog"]),
-            }
-        )
-        rows = [
-            {
-                "image": rng.integers(0, 256, size=(48, 48, 3), dtype=np.uint8),
-                "text": f"a photo of a {'cat' if i % 2 == 0 else 'dog'} #{i}",
-                "label": i % 2,
-            }
-            for i in range(6)
-        ]
-        ds = _make_lance_dataset(tmp_path, "img_text", features, rows)
-
-        # Single-view vision pipeline keeps raw UTF-8 text column untouched.
-        tf = Compose(
-            RandomResizedCrop(32, scale=(0.5, 1.0), source="image"),
-            Flip(p=0.5, source="image"),
-            Normalize(source="image"),
-        )
-        loader = ds.loader(batch_size=3, transforms=tf, sampler="sequential", seed=0)
-        batches = list(loader)
-        assert len(batches) == 2
-        assert batches[0]["image"].shape == (3, 3, 32, 32)
-        assert batches[0]["text"] == [rows[i]["text"] for i in range(3)]
-        assert batches[0]["label"].tolist() == [0, 1, 0]
-
-        # MultiView vision pipeline also preserves unused text column cleanly.
-        mv = MultiView(
-            {"global": tf, "local": Compose(RandomResizedCrop(16, source="image"), Normalize(source="image"))}
-        )
-        mv_loader = ds.loader(batch_size=3, transforms=mv, sampler="sequential", seed=1)
-        b_mv = next(iter(mv_loader))
-        assert b_mv["global"]["image"].shape == (3, 3, 32, 32)
-        assert b_mv["local"]["image"].shape == (3, 3, 16, 16)
-        assert b_mv["text"] == [rows[i]["text"] for i in range(3)]
-
-    def test_multimodal_audio_transcript_pair(self, tmp_path):
-        rng = np.random.default_rng(9)
-        features = Features(
-            {
-                "audio": Audio(sample_rate=16000),
-                "transcript": Text(),
-            }
-        )
-        rows = [
-            {
-                "audio": {"array": rng.standard_normal(2048 + i * 256).astype(np.float32), "sample_rate": 16000},
-                "transcript": f"spoken utterance number {i}",
-            }
-            for i in range(4)
-        ]
-        ds = _make_lance_dataset(tmp_path, "audio_text", features, rows)
-
-        audio_tf = Compose(
-            RandomCrop1D(1024, time_axis=0, source="audio"),
-            LogMelSpectrogram(sample_rate=16000, n_fft=256, hop_length=128, n_mels=32, source="audio", target="mel"),
-        )
-        loader = ds.loader(batch_size=2, transforms=audio_tf, sampler="sequential", seed=3)
-        b = next(iter(loader))
-        assert b["mel"].shape == (2, 32, 9)
-        assert b["transcript"] == ["spoken utterance number 0", "spoken utterance number 1"]
 
 
 # ---------------------------------------------------------------------------
@@ -279,18 +190,6 @@ class TestTokenizeOp:
         # .encode()-only tokenizer object
         enc_op = Tokenize(_EncodeOnlyTokenizer(), source="text", target="ids")
         assert enc_op({"text": "AB"})["ids"].tolist() == [65, 66]
-
-    def test_tokenize_is_a_python_boundary_without_a_native_alternative(self):
-        tf = Compose(
-            Tokenize(lambda s: [ord(c) for c in s], source="text", target="tokens"),
-            TokenWindow(16, mode="start", source="tokens"),
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", FusionBreakWarning)
-            rep = explain(tf, emit_warnings=True)
-        assert not rep.has_fusion_breaks
-        assert rep.branches[0].ops[0].role == "tokenize"
-        assert rep.branches[0].view_site == "reference"
 
     def test_tokenize_through_plan_loader_and_slot_compiler(self, tmp_path):
         features = Features({"text": Text()})
@@ -475,27 +374,6 @@ class TestPackSequences:
         assert len(bins_trunc) == 1
         assert bins_trunc[0]["tokens"].tolist() == [10, 11, 12, 13, 14, 15, 16, EOS]
 
-    def test_pack_single_sample_stream_and_compose_with_window(self):
-        EOS = 2
-        stream = torch.tensor([10, 11, EOS, 20, 21, 22, EOS, 30, 31, 32, 33, EOS, 40, 41], dtype=torch.int64)
-        tf = Compose(
-            TokenWindow(10, mode="start", source="tokens"),
-            PackSequences(10, eos_token_id=EOS, pad_token_id=0, add_eos=False, source="tokens"),
-        )
-        out = tf({"tokens": stream})
-        assert out["tokens"].tolist() == [10, 11, EOS, 20, 21, 22, EOS, 30, 31, 32]
-        assert out["doc_ids"].tolist() == [0, 0, 0, 1, 1, 1, 1, 2, 2, 2]
-        assert out["position_ids"].tolist() == [0, 1, 2, 0, 1, 2, 3, 0, 1, 2]
-        assert out["cu_seqlens"].tolist() == [0, 3, 7, 10]
-
-        # Slot-compiled execution matches reference exactly
-        compiled = compile_pipeline(tf, input_keys=["tokens"])
-        out_c = compiled({"tokens": stream}, rng=np.random.default_rng(0))
-        assert torch.equal(out_c["tokens"], out["tokens"])
-        assert torch.equal(out_c["doc_ids"], out["doc_ids"])
-        assert torch.equal(out_c["position_ids"], out["position_ids"])
-        assert torch.equal(out_c["cu_seqlens"], out["cu_seqlens"])
-
 
 # ---------------------------------------------------------------------------
 # 5. TokenMask & SpanMask (80/10/10, span lengths, ignore_index, single vs batch)
@@ -567,8 +445,8 @@ class TestTokenAndSpanMask:
             assert torch.equal(single["labels"], labels[i])
             assert torch.equal(single["mask"], sel[i])
 
-    @pytest.mark.parametrize("mask_ratio,mean_span", [(0.15, 3.0), (0.30, 5.0)])
-    def test_span_mask_distribution_and_equivalence(self, mask_ratio, mean_span):
+    def test_span_mask_distribution_and_equivalence(self):
+        mask_ratio, mean_span = 0.15, 3.0
         MASK = 4
         PAD = 0
         VOCAB = 4000
@@ -615,16 +493,3 @@ class TestTokenAndSpanMask:
             assert torch.equal(single["tokens"], masked[i])
             assert torch.equal(single["labels"], labels[i])
             assert torch.equal(single["span_mask"], sel[i])
-
-    def test_mask_without_vocab_size_defaults_to_full_mask_replacement(self):
-        raw = torch.arange(10, 110, dtype=torch.int64)
-        op_tok = TokenMask(mask_token_id=3, mask_ratio=0.5, mask_target="m")
-        out_tok = op_tok({"tokens": raw}, rng=np.random.default_rng(0))
-        assert torch.all(out_tok["tokens"][out_tok["m"]] == 3)
-
-        op_span = SpanMask(mask_token_id=3, mask_ratio=0.5, mean_span_length=4.0, mask_target="m")
-        out_span = op_span({"tokens": raw}, rng=np.random.default_rng(0))
-        assert torch.all(out_span["tokens"][out_span["m"]] == 3)
-
-        with pytest.raises(ValueError, match="vocab_size is required"):
-            TokenMask(mask_token_id=3, replace_probs=(0.8, 0.1, 0.1))

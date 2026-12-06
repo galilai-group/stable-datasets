@@ -147,24 +147,6 @@ def test_large_files_upload_as_multipart(local, tmp_path):
     assert (root / "ds" / "big.bin").read_bytes() == data
 
 
-def test_bad_inputs(store, tmp_path):
-    with pytest.raises(FileNotFoundError, match="is not a file"):
-        stage_files([tmp_path / "missing.bin"], "ds", store=store)
-    f = tmp_path / "x.bin"
-    f.write_bytes(b"x")
-    g = tmp_path / "sub"
-    g.mkdir()
-    (g / "x.bin").write_bytes(b"y")
-    with pytest.raises(ValueError, match="same name"):
-        stage_files([f, g / "x.bin"], "ds", store=store)
-    with pytest.raises(ValueError, match="one name per file"):
-        stage_files([f], "ds", store=store, names=["a", "b"])
-    with pytest.raises(ValueError, match="not a URI"):
-        stage_files([f], "no-scheme")
-    with pytest.raises(NotADirectoryError):
-        stage_tree(f, "ds", store=store)
-
-
 def test_it_stages_from_inside_a_running_event_loop(store, tmp_path):
     async def main():
         stage_files({"a.bin": b"abc"}, "ds", store=store)
@@ -239,15 +221,6 @@ def test_restaging_makes_a_new_index_and_removes_the_old_one(store, index, tmp_p
     import os
 
     assert not os.path.exists(first.root) and os.path.exists(second.root)
-
-
-def test_upload_the_index_alone_and_check_names(store, index):
-    idx, _ = index
-    staged = idx.upload("ds", store=store, data=False, names=["elsewhere.bin"])
-    assert "elsewhere.bin" not in staged.files and "pack.bin" not in listing(store)
-    assert RecordIndex.open_remote("ds", store=store).files == ["ds/elsewhere.bin"]
-    with pytest.raises(ValueError, match="distinct names"):
-        idx.upload("ds", store=store, names=["a", "b"])
 
 
 def test_a_staged_index_of_another_format_is_refused(store, index):

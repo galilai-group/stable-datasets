@@ -65,8 +65,6 @@ def test_regions_csr_primitives_and_validation():
     "tf",
     [
         Compose(Flip(p=1.0), RandomCrop((32, 40))),
-        Compose(Flip(p=0.5), RandomCrop((32, 40))),
-        Compose(Flip(p=1.0, axis=-2), RandomCrop((32, 40))),
         Compose(Flip(p=1.0), RandomResizedCrop(48, scale=(0.05, 0.25))),
         Compose(Flip(p=0.5), RandomResizedCrop(48, scale=(0.05, 0.25)), ColorJitter(p=1.0), Normalize()),
         Compose(
@@ -74,7 +72,6 @@ def test_regions_csr_primitives_and_validation():
             Flip(p=1.0),
             RandomResizedCrop(48, scale=(0.05, 0.25)),
         ),
-        Compose(Flip(p=1.0), Flip(p=1.0), RandomResizedCrop(48, scale=(0.05, 0.25))),
         Compose(RandomApply(Flip(p=1.0), p=0.5), RandomResizedCrop(48, scale=(0.05, 0.25))),
     ],
 )

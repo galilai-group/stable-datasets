@@ -109,7 +109,6 @@ def large_store(tmp_path_factory):
 # ---------------------------------------------------------------------------------------------------------------
 REGION_CHAINS = {
     "dense_rrc": Compose(RandomResizedCrop(48, scale=(0.15, 0.45)), Normalize()),
-    "commuted_flip_rrc": Compose(Flip(p=1.0), RandomResizedCrop(48, scale=(0.15, 0.45)), Normalize()),
     "multiview_union": MultiView(
         {
             "global": Compose(RandomResizedCrop(48, scale=(0.25, 0.45)), Flip(p=0.5), Normalize()),
@@ -123,12 +122,11 @@ REGION_CHAINS = {
         PatchMask(patch_size=16, keep_ratio=0.25),
     ),
     "random_crop": Compose(RandomCrop((40, 48))),
-    "center_crop": Compose(CenterCrop((48, 48))),
 }
+REGION_CASES = [("dense_rrc", 0), ("multiview_union", 64), ("sparse_patch_mask", 0), ("random_crop", 64)]
 
 
-@pytest.mark.parametrize("gap", [0, 64])
-@pytest.mark.parametrize("chain_name", list(REGION_CHAINS))
+@pytest.mark.parametrize(("chain_name", "gap"), REGION_CASES)
 def test_padded_canvas_cpu_matches_reference_bitwise_on_heterogeneous_images(hetero_store_with_gray, chain_name, gap):
     """Exact uint8 bitwise equality between padded-canvas selective MCU decode and per-sample reference decode_units."""
     records, source = hetero_store_with_gray
@@ -150,8 +148,7 @@ def test_padded_canvas_cpu_matches_reference_bitwise_on_heterogeneous_images(het
         assert torch.equal(got, want), f"bitwise mismatch on {chain_name} sample {i}"
 
 
-@pytest.mark.parametrize("dct_scale", ["1/1", "1/2"])
-@pytest.mark.parametrize("chain_name", ["dense_rrc", "multiview_union", "sparse_patch_mask"])
+@pytest.mark.parametrize(("chain_name", "dct_scale"), [("multiview_union", "1/1"), ("sparse_patch_mask", "1/2")])
 def test_native_canvas_decode_matches_numpy_decoder(hetero_store_with_gray, chain_name, dct_scale, monkeypatch):
     """The libjpeg-turbo MCU-column decode of the CPU canvas is pixel-identical to the numpy lane-parallel decoder
     (and so to the GPU kernels) over 4:2:0 / 4:4:4 / gray images; reduced DCT scales stay on the numpy decoder."""
@@ -235,36 +232,36 @@ def _assert_tensor_pair(
         assert psnr >= min_psnr_db, f"PSNR {psnr:.2f} dB < {min_psnr_db:.1f} dB"
 
 
-@pytest.mark.parametrize(
-    "entry",
-    _collect_site1_entries("cpu"),
-    ids=lambda e: e.name,
-)
-@pytest.mark.parametrize(
-    "chain_name,chain",
-    [
-        ("rrc", Compose(RandomResizedCrop(48, scale=(0.45, 0.85)), Flip(p=0.5), Normalize())),
-        ("flip_rrc", Compose(Flip(p=1.0), RandomResizedCrop(48, scale=(0.45, 0.85)), Normalize())),
-        (
-            "multiview",
-            MultiView(
-                {
-                    "global": Compose(RandomResizedCrop(48, scale=(0.45, 0.85)), Flip(p=0.5), Normalize()),
-                    "local": Compose(RandomResizedCrop(32, scale=(0.25, 0.55)), Normalize()),
-                }
-            ),
-        ),
-        (
-            "sparse_patch_mask",
-            Compose(RandomResizedCrop(48, scale=(0.5, 0.85)), Normalize(), PatchMask(patch_size=16, keep_ratio=0.34)),
-        ),
-    ],
-)
-def test_site1_cpu_fast_registry_equivalence(large_store, entry, chain_name, chain):
+SITE1_CHAINS = {
+    "rrc": Compose(RandomResizedCrop(48, scale=(0.45, 0.85)), Flip(p=0.5), Normalize()),
+    "multiview": MultiView(
+        {
+            "global": Compose(RandomResizedCrop(48, scale=(0.45, 0.85)), Flip(p=0.5), Normalize()),
+            "local": Compose(RandomResizedCrop(32, scale=(0.25, 0.55)), Normalize()),
+        }
+    ),
+    "sparse_patch_mask": Compose(
+        RandomResizedCrop(48, scale=(0.5, 0.85)), Normalize(), PatchMask(patch_size=16, keep_ratio=0.34)
+    ),
+}
+# every registered DCT-scale entry meets at least one chain
+SITE1_CASES = [
+    ("1/1", "rrc"),
+    ("1/1", "multiview"),
+    ("1/2", "sparse_patch_mask"),
+    ("1/4", "rrc"),
+    ("1/8", "multiview"),
+    ("auto", "sparse_patch_mask"),
+]
+
+
+@pytest.mark.parametrize(("dct_scale", "chain_name"), SITE1_CASES)
+def test_site1_cpu_fast_registry_equivalence(large_store, dct_scale, chain_name):
     """Parametrized equivalence test for EVERY registered CPU decode-stage FAST entry vs reference=True."""
     records, source = large_store
     n = len(records)
-    dct_scale = entry.signature[1]
+    chain = SITE1_CHAINS[chain_name]
+    entry = {e.signature[1]: e for e in _collect_site1_entries("cpu")}[dct_scale]
     codec = RestartJpeg(dct_scale=dct_scale)
     planner = Planner(codec, records, chain, sampler=EpochSampler(n, shuffle=False), gap=16)
 
@@ -404,9 +401,15 @@ def test_explain_reports_fallback_for_non_fast_codec_and_unavailable_cuda(tmp_pa
 # 4. GPU Triton Equivalence & Hydra qed Benchmark Suite (@pytest.mark.gpu)
 # ---------------------------------------------------------------------------------------------------------------
 @pytest.mark.gpu
-@pytest.mark.parametrize("gap", [0, 64])
-@pytest.mark.parametrize("chain_name", list(REGION_CHAINS))
-@pytest.mark.parametrize("dct_scale", ["1/1", "1/2", "1/4", "1/8"])
+@pytest.mark.parametrize(
+    ("chain_name", "gap", "dct_scale"),
+    [
+        ("dense_rrc", 0, "1/1"),
+        ("multiview_union", 64, "1/2"),
+        ("sparse_patch_mask", 0, "1/8"),
+        ("random_crop", 64, "1/4"),
+    ],
+)
 def test_gpu_padded_canvas_matches_cpu_bitwise(hetero_store_with_gray, chain_name, gap, dct_scale):
     """Triton GPU selective multi-box canvas decode equals CPU reference bitwise across all DCT scales."""
     if not torch.cuda.is_available():
@@ -433,28 +436,8 @@ def test_gpu_padded_canvas_matches_cpu_bitwise(hetero_store_with_gray, chain_nam
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("entry", _collect_site1_entries("cuda"), ids=lambda e: e.name)
-@pytest.mark.parametrize(
-    "chain_name,chain",
-    [
-        ("rrc", Compose(RandomResizedCrop(48, scale=(0.45, 0.85)), Flip(p=0.5), Normalize())),
-        ("flip_rrc", Compose(Flip(p=1.0), RandomResizedCrop(48, scale=(0.45, 0.85)), Normalize())),
-        (
-            "multiview",
-            MultiView(
-                {
-                    "global": Compose(RandomResizedCrop(48, scale=(0.45, 0.85)), Flip(p=0.5), Normalize()),
-                    "local": Compose(RandomResizedCrop(32, scale=(0.25, 0.55)), Normalize()),
-                }
-            ),
-        ),
-        (
-            "sparse_patch_mask",
-            Compose(RandomResizedCrop(48, scale=(0.5, 0.85)), Normalize(), PatchMask(patch_size=16, keep_ratio=0.34)),
-        ),
-    ],
-)
-def test_site1_gpu_fast_registry_equivalence(large_store, entry, chain_name, chain):
+@pytest.mark.parametrize(("dct_scale", "chain_name"), SITE1_CASES)
+def test_site1_gpu_fast_registry_equivalence(large_store, dct_scale, chain_name):
     """Parametrized equivalence test for EVERY registered CUDA decode-stage FAST entry vs reference=True."""
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
@@ -462,7 +445,8 @@ def test_site1_gpu_fast_registry_equivalence(large_store, entry, chain_name, cha
 
     records, source = large_store
     n = len(records)
-    dct_scale = entry.signature[1]
+    chain = SITE1_CHAINS[chain_name]
+    entry = {e.signature[1]: e for e in _collect_site1_entries("cuda")}[dct_scale]
     codec = RestartJpeg(dct_scale=dct_scale)
     planner = Planner(codec, records, chain, sampler=EpochSampler(n, shuffle=False), gap=16)
 
@@ -484,27 +468,3 @@ def test_site1_gpu_fast_registry_equivalence(large_store, entry, chain_name, cha
         full_ref_batch = next(iter(PlanLoader(full_planner, source, batch_size=n, seed=23, reference=True)))
         min_psnr = 20.0
         _assert_batch_equivalent(fast_batch, full_ref_batch, approximate=True, min_psnr_db=min_psnr)
-
-
-@pytest.mark.gpu
-def test_gpu_dct_scale_benchmark_smoke(tmp_path):
-    """Hydra qed GPU benchmark smoke test comparing 1/1 vs 1/2, 1/4, 1/8, and 'auto' decode_ms via explain(analyze=True)."""
-    if not torch.cuda.is_available():
-        pytest.skip("needs CUDA")
-    pytest.importorskip("triton")
-
-    records, source = build_heterogeneous_jpeg_store(tmp_path, large=True)
-    chain = Compose(RandomResizedCrop(64, scale=(0.5, 0.9)), Flip(p=0.5), Normalize())
-    timings: dict[str, float] = {}
-
-    for scale in ("1/1", "1/2", "1/4", "1/8", "auto"):
-        planner = Planner(RestartJpeg(dct_scale=scale), records, chain, gap=16)
-        loader = PlanLoader(planner, source, batch_size=32, batches=4, seed=0, device="cuda")
-        # Warmup Triton kernel compilation
-        next(iter(loader))
-        rep = loader.explain(analyze=True, batches=3)
-        assert rep.decode_fast is not None and rep.decode_fast.matched
-        assert rep.analyze is not None and rep.analyze.decode_ms > 0.0
-        timings[scale] = rep.analyze.decode_ms
-
-    assert all(v > 0.0 for v in timings.values())

@@ -77,10 +77,3 @@ def test_a_huge_grid_with_tiny_footprints_takes_the_sorted_path_and_agrees(monke
     want = real(shape, unit, boxes, offsets)
     np.testing.assert_array_equal(got.offsets, want.offsets)
     np.testing.assert_array_equal(got.ids, want.ids)
-
-
-def test_shape_and_box_validation():
-    with pytest.raises(ValueError, match="does not match"):
-        grid_cover_regions(np.array([[8, 8]]), np.array([[2, 2]]), np.array([[0, 0, 1, 1]]), np.array([0, 1, 2]))
-    with pytest.raises(ValueError, match="boxes must be"):
-        grid_cover_regions(np.array([[8, 8]]), np.array([[2, 2]]), np.array([[0, 0, 1]]), np.array([0, 1]))

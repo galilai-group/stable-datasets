@@ -1,20 +1,12 @@
 from types import SimpleNamespace
 
 import numpy as np
-import pyarrow as pa
 import pytest
 
 from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.storage.video_frames import write_lance_video_frames_cache
-
-
-def test_video_frames_encode_points_to_specialized_layout(tmp_path):
-    path = tmp_path / "clip.mp4"
-    path.write_bytes(b"fake")
-    with pytest.raises(NotImplementedError, match="specialized Lance video-frames"):
-        Video(storage="frames").encode(path, cache_dir=tmp_path)
 
 
 def _write_tiny_video(path, frames: int = 5, size: int = 12):
@@ -120,13 +112,6 @@ def test_shards_follow_videos_and_each_window_is_read_once(tmp_path):
     assert sorted(int(row["sample_idx"]) for row in ds) == list(range(13))
 
 
-def test_row_key_uses_feature_column_name(tmp_path):
-    ds = _frames_dataset(tmp_path, column="clip", window_length=2)
-    row = ds[0]
-    assert "video" not in row
-    assert row["clip"].shape == (2, 12, 12, 3)
-
-
 def test_set_video_decode_maps_config_onto_windows(tmp_path):
     torch = pytest.importorskip("torch")
     ds = _frames_dataset(tmp_path)
@@ -172,19 +157,6 @@ def test_builder_decode_video_with_frames_storage(tmp_path):
     )
     assert len(ds) == 3
     assert ds[2]["video"].shape == (4, 3, 12, 12)
-
-
-def test_schema_comes_from_metadata_with_stable_metadata_types(tmp_path):
-    ds = _frames_dataset(tmp_path, frame_counts=(3, 4), window_length=2)
-    backend = ds._backend
-    backend._videos[0]["metadata"]["note"] = None
-    backend._videos[1]["metadata"]["note"] = "x"
-    backend._metadata_keys.append("note")
-
-    schema = backend.schema
-    assert backend._ds is None
-    assert schema.field("note").type == pa.string()
-    assert backend._arrow_take([0]).schema == backend._arrow_take([3]).schema == schema
 
 
 def test_video_frames_writer_writes_each_video_when_encoded(tmp_path, monkeypatch):

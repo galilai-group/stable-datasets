@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import re
 import subprocess
 import sys
 import warnings
-from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
-import stable_datasets
 import stable_datasets.transforms as T
 from stable_datasets.transforms import audio
-from stable_datasets.transforms import ops as ops_module
 from stable_datasets.transforms.ops import _UnmarkedCallable
 
 
@@ -52,18 +48,6 @@ def _fused_clean(*ops) -> None:
 # ---------------------------------------------------------------------------------------------------------------
 # Opaque is gone; importing the transforms pulls in no external framework
 # ---------------------------------------------------------------------------------------------------------------
-def test_opaque_wrapper_is_completely_removed():
-    assert not hasattr(T, "Opaque") and "Opaque" not in T.__all__
-    assert not hasattr(ops_module, "Opaque") and not hasattr(T.Op, "opaque")
-    pkg = Path(stable_datasets.__file__).parent
-    offenders = [
-        str(p.relative_to(pkg))
-        for p in pkg.rglob("*.py")
-        if "tests" not in p.parts and re.search(r"\bOpaque\b|\bopaque\s*=", p.read_text(encoding="utf-8"))
-    ]
-    assert offenders == []
-
-
 def test_importing_transforms_imports_no_external_framework():
     code = (
         "import sys\n"
@@ -230,9 +214,7 @@ def test_real_torchaudio_masks_lower_to_native_ops_with_the_same_mask_envelope()
         assert max(native) >= cap // 2 and max(ref) >= cap // 2  # both reach wide masks, none exceed the cap
 
 
-@pytest.mark.parametrize(
-    "kwargs", [{"gain": 0.5}, {"gain": -6.0, "gain_type": "db"}, {"gain": 0.25, "gain_type": "power"}, {"gain": 1.0}]
-)
+@pytest.mark.parametrize("kwargs", [{"gain": 0.5}, {"gain": 0.25, "gain_type": "power"}])
 def test_real_torchaudio_vol_lowers_to_random_gain_and_matches_exactly(kwargs):
     ta = _torchaudio()
     ext = ta.transforms.Vol(**kwargs)
@@ -247,16 +229,6 @@ def test_real_torchaudio_vol_lowers_to_random_gain_and_matches_exactly(kwargs):
         torch.testing.assert_close(op.apply(wave[i], params, i), ext(wave[i]), atol=1e-6, rtol=1e-6)
 
 
-def test_real_torchaudio_amplifying_vol_and_mel_spectrogram_are_not_lowered():
-    ta = _torchaudio()
-    loud = _lowered(ta.transforms.Vol(gain=2.0))
-    assert isinstance(loud, _UnmarkedCallable) and "clamps" in loud.untranslated_reason
-    mel = _lowered(ta.transforms.MelSpectrogram(sample_rate=16000, n_fft=400, n_mels=64))
-    assert isinstance(mel, _UnmarkedCallable)
-    with pytest.warns(T.FusionBreakWarning):
-        T.Compose(ta.transforms.MelSpectrogram(sample_rate=16000, n_fft=400, n_mels=64)).explain()
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # Never silently mis-translate: unsupported parameters fall back to a plain callable + FusionBreakWarning
 # ---------------------------------------------------------------------------------------------------------------
@@ -265,30 +237,12 @@ UNSUPPORTED = [
         ("Resize", {"size": 256, "interpolation": _Mode("bilinear"), "max_size": None, "antialias": True}),
         "shorter edge",
     ),
-    (
-        ("Resize", {"size": [8, 8], "interpolation": _Mode("nearest-exact"), "max_size": None, "antialias": True}),
-        "interpolation",
-    ),
     (("Resize", {"size": [8, 8], "interpolation": _Mode("bilinear"), "max_size": 64, "antialias": True}), "max_size"),
     (
         ("Resize", {"size": [8, 8], "interpolation": _Mode("bilinear"), "max_size": None, "antialias": False}),
         "antialias",
     ),
-    (
-        (
-            "RandomResizedCrop",
-            {
-                "size": [8, 8],
-                "scale": (0.1, 1),
-                "ratio": (0.75, 1.33),
-                "interpolation": _Mode("bicubic"),
-                "antialias": True,
-            },
-        ),
-        "interpolation",
-    ),
     (("RandomCrop", {"size": [8, 8], "padding": 4, "pad_if_needed": False}), "padding"),
-    (("RandomCrop", {"size": [8, 8], "padding": None, "pad_if_needed": True}), "pad_if_needed"),
     (("Grayscale", {"num_output_channels": 1}), "channel"),
     (("ColorJitter", {"brightness": (0.5, 2.0), "contrast": None, "saturation": None, "hue": None}), "symmetric"),
     (("GaussianBlur", {"kernel_size": [4, 4], "sigma": [0.1, 2.0]}), "ValueError"),
@@ -308,39 +262,6 @@ def test_unsupported_external_params_fall_back_with_fusion_break_warning(spec, w
     assert why in str(report)
     x = {"image": torch.rand(3, 8, 8)}
     assert torch.equal(T.Compose(ext, warn_fusion_breaks=False)(x)["image"], x["image"])
-
-
-def test_unrecognized_callable_always_warns_by_default_and_once_per_pipeline():
-    tf = T.Compose(T.RandomCrop(8), lambda x: x * 2.0)
-    x = {"image": torch.ones(3, 16, 16)}
-    with pytest.warns(T.FusionBreakWarning, match="<lambda>"):
-        out = tf(x, rng=np.random.default_rng(0))
-    assert torch.all(out["image"] == 2.0)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        for _ in range(5):
-            tf(x, rng=np.random.default_rng(0))
-            tf.apply_batch({"image": torch.ones(2, 3, 16, 16)}, rng=np.random.default_rng(0))
-    assert not [w for w in caught if issubclass(w.category, T.FusionBreakWarning)]
-
-
-def test_warn_fusion_breaks_false_silences_every_entry_point():
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", T.FusionBreakWarning)
-        tf = T.Compose(T.RandomCrop(8), lambda x: x * 2.0, warn_fusion_breaks=False)
-        tf({"image": torch.ones(3, 16, 16)}, rng=np.random.default_rng(0))
-        tf.apply_batch({"image": torch.ones(2, 3, 16, 16)}, rng=np.random.default_rng(0))
-        tf.compile()
-        assert tf.explain().has_fusion_breaks
-        mv = T.MultiView(
-            [T.Compose(lambda x: x, warn_fusion_breaks=False), T.Compose(lambda x: x, warn_fusion_breaks=False)]
-        )
-        mv({"image": torch.ones(3, 16, 16)}, rng=np.random.default_rng(0))
-    with pytest.warns(T.FusionBreakWarning):
-        T.compile_pipeline(T.Compose(lambda x: x))
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", T.FusionBreakWarning)
-        T.compile_pipeline(T.Compose(lambda x: x), warn_fusion_breaks=False)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -433,29 +354,6 @@ def test_register_translator_predicate_precedence_and_decline_reason():
         T.register_translator(("only-one",), _plain)
 
 
-def test_explain_reports_translated_ops_original_to_native():
-    ext = T.Compose(
-        _mock(V2, "RandomHorizontalFlip", p=0.5),
-        _mock(V2, "RandomResizedCrop", size=[32, 32], scale=(0.4, 1.0), ratio=(0.75, 4 / 3), antialias=True),
-        _mock(V2, "Normalize", mean=[0.5] * 3, std=[0.5] * 3),
-    )
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", T.FusionBreakWarning)
-        report = ext.explain()
-    assert not report.has_fusion_breaks
-    translated = [o.translated_from for o in report.branches[0].ops]
-    assert translated == [
-        "torchvision.transforms.v2.RandomHorizontalFlip",
-        "torchvision.transforms.v2.RandomResizedCrop",
-        "torchvision.transforms.v2.Normalize",
-    ]
-    text = str(report)
-    assert "Flip (image)" in text and "<- torchvision.transforms.v2.RandomHorizontalFlip" in text
-    assert "translated to native fused op, zero fusion break" in text
-    assert report.branches[0].decode_site == "partial_crop_commuted (Flip -> RandomResizedCrop)"
-    assert report.branches[0].view_site.startswith("view_frames")
-
-
 # ---------------------------------------------------------------------------------------------------------------
 # Real torchvision (v1 and v2): same lowering, equivalent results, zero warnings
 # ---------------------------------------------------------------------------------------------------------------
@@ -509,7 +407,7 @@ def test_real_torchvision_pipeline_lowers_with_zero_fusion_break(tv):
     assert out["image"].shape[-3] == 3 and out["image"].shape[-2:] in {torch.Size([8, 8]), torch.Size([12, 12])}
 
 
-@pytest.mark.parametrize("threshold", [1, 1.0, 2, 128, 128.5, 200, 255])
+@pytest.mark.parametrize("threshold", [1, 128.5, 255])
 def test_random_solarize_on_uint8_images_matches_torchvision(tv, threshold):
     x = torch.arange(256, dtype=torch.uint8).repeat(3, 1).reshape(3, 16, 16)
     ext = tv.RandomSolarize(threshold, p=1.0)

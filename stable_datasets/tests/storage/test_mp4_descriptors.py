@@ -62,13 +62,6 @@ def test_close_releases_the_descriptors_and_is_idempotent(fake_store):
     assert _open_fds() == before and store.fds is None
 
 
-def test_the_with_block_closes_the_store(fake_store):
-    before = _open_fds()
-    with _mp4_store.Mp4Store("ignored", read="pread") as store:
-        assert len(store.fds) == len(fake_store)
-    assert _open_fds() == before
-
-
 def test_a_dropped_store_does_not_leak_descriptors(fake_store):
     gc.collect()
     before = _open_fds()

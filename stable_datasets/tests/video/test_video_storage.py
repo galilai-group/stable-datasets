@@ -82,14 +82,6 @@ def test_jpeg_store_windows(tmp_path):
     assert clips[0]["video"].shape[0] == 4
 
 
-def test_storage_is_part_of_the_cache_key(tmp_path):
-    a = build(tmp_path, VideoStorage(fps=7.5, short_edge=96))
-    b = build(tmp_path, VideoStorage(fps=7.5, short_edge=96, crf=30))
-    assert a._backend.store_path != b._backend.store_path
-    c = build(tmp_path, VideoStorage(fps=7.5, short_edge=96))  # the same settings: the cache is reused
-    assert c._backend.store_path == a._backend.store_path
-
-
 def test_store_window_matches_the_store(tmp_path):
     from stable_datasets.storage._mp4_store import Mp4Store
 

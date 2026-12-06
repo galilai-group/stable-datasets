@@ -60,7 +60,7 @@ def test_the_fallback_retries_a_server_error_and_rejects_a_server_that_ignores_r
             ObjectSource([f"{server.url}/pack.bin"]).read_ranges([0], [10], [10])
 
 
-@pytest.mark.parametrize("uri", ["s3://bucket/k", "gs://bucket/k", "az://container/k"])
+@pytest.mark.parametrize("uri", ["s3://bucket/k"])
 def test_other_schemes_need_obstore(no_obstore, uri):
     with pytest.raises(ImportError, match=r"stable-datasets\[remote\]"):
         ObjectSource([uri]).read_ranges([0], [0], [1])

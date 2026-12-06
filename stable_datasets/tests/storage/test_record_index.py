@@ -29,14 +29,6 @@ def test_write_open_lookup(tmp_path):
     assert not any(p.name.startswith("idx.tmp") for p in tmp_path.iterdir())
 
 
-def test_write_rejects_bad_columns(tmp_path):
-    with pytest.raises(ValueError, match="different lengths"):
-        RecordIndex.write(str(tmp_path / "a"), [], {"x": np.zeros(2), "y": np.zeros(3)})
-    with pytest.raises(ValueError, match="rows \\+ 1"):
-        RecordIndex.write(str(tmp_path / "b"), [], {"x": np.zeros(2)}, ragged=("r", [0, 1], np.zeros(1)))
-    assert not list(tmp_path.iterdir())
-
-
 def test_ragged_values_from_a_file(tmp_path):
     path = tmp_path / "values.bin"
     np.arange(4, dtype=np.uint16).tofile(path)

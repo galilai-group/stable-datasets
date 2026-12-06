@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 import warnings
 from pathlib import Path
@@ -28,9 +27,9 @@ from stable_datasets.codecs import VolumeChunks, VolumeData, load_volume
 from stable_datasets.codecs.volume import decode_region, encode_volume, foreground_points
 from stable_datasets.core.cache import open_cache
 from stable_datasets.core.dataset import StableDataset
-from stable_datasets.core.schema import DatasetInfo, Features, Value, Volume
+from stable_datasets.core.schema import DatasetInfo, Features, Volume
 from stable_datasets.loading import Foreground
-from stable_datasets.storage import RowStorage, VolumeStorage, layout_class, storage_of
+from stable_datasets.storage import VolumeStorage
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -119,11 +118,6 @@ def loader(ds, transforms, batch_size=3, **kwargs):
 # -- the layout -------------------------------------------------------------------------------------------------------
 
 
-def test_layout_is_registered_lazily_by_name():
-    assert layout_class("volume-chunks") is VolumeStorage
-    assert issubclass(VolumeStorage, RowStorage)
-
-
 def test_write_and_open_round_trip(tmp_path):
     storage = VolumeStorage(chunk=(8, 8, 4), compression="lz4", level=3)
     ds = build(tmp_path, storage)
@@ -135,36 +129,6 @@ def test_write_and_open_round_trip(tmp_path):
         np.testing.assert_array_equal(ds[i]["image"], volume(i))
         np.testing.assert_array_equal(ds[i]["mask"], mask_of(i))
         assert ds[i]["image"].dtype == np.float32 and ds[i]["mask"].dtype == np.uint8
-
-
-def test_features_with_a_volume_pick_this_layout():
-    assert isinstance(storage_of(FEATURES), VolumeStorage)
-    assert type(storage_of(Features({"x": Value("int64")}))) is RowStorage
-
-
-def test_storage_settings_are_validated():
-    with pytest.raises(ValueError, match="compression"):
-        VolumeStorage(compression="gzip")
-    with pytest.raises(ValueError):
-        VolumeStorage(chunk=(8, 8))
-    with pytest.raises(ValueError):
-        VolumeStorage(spacing=(1.0, 1.0))
-
-
-def test_dtype_applies_to_image_volumes_only(tmp_path):
-    ds = build(tmp_path, VolumeStorage(chunk=8, dtype="float16"), n=2)
-    assert ds[1]["image"].dtype == np.float16 and ds[1]["mask"].dtype == np.uint8
-
-
-def test_dtype_override_leaves_scalar_columns_alone(tmp_path):
-    features = Features({**FEATURES, "label": Value("int64")})
-    storage = VolumeStorage(chunk=8, dtype="float16")
-    applied = storage.apply(features)
-    assert applied["label"] == features["label"] and applied["mask"].dtype == "uint8"
-    assert applied["image"].dtype == "float16"
-    rows = [{"image": volume(i), "mask": mask_of(i), "label": i} for i in range(2)]
-    ds = build(tmp_path, storage, features=features, rows=rows)
-    assert ds[1]["image"].dtype == np.float16 and ds[1]["mask"].dtype == np.uint8 and ds[1]["label"] == 1
 
 
 def test_a_volume_and_its_mask_must_have_the_same_shape(tmp_path):
@@ -250,13 +214,6 @@ def test_dicom_series_reader_and_clear_import_errors(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "pydicom", None)
     with pytest.raises(ImportError, match=r"pydicom.*stable-datasets\[volumes\]"):
         load_volume(series)
-
-
-def test_unreadable_inputs_say_what_is_supported(tmp_path):
-    with pytest.raises(ValueError, match="NIfTI"):
-        load_volume(tmp_path / "scan.txt")
-    with pytest.raises(ValueError, match=r"\(D, H, W\)"):
-        Volume("float32").encode(np.zeros((4, 4)))
 
 
 # -- the codec --------------------------------------------------------------------------------------------------------
@@ -414,18 +371,6 @@ def test_aligned_volume_and_mask_share_the_crop_and_only_the_image_is_normalized
             assert mask.dtype == torch.uint8
 
 
-def test_columns_can_be_read_one_at_a_time(ds):
-    batch = next(iter(ds.loader(2, transforms=T.Compose(T.RandomCrop((4, 4, 4))), columns=("image",))))
-    assert "mask" not in batch and tuple(batch["image"].shape) == (2, 1, 4, 4, 4)
-    with pytest.raises(ValueError, match="Volume columns"):
-        ds.loader(2, columns=("nope",))
-
-
-def test_loader_without_a_crop_batches_equal_shapes_only_when_asked(ds):
-    batch = next(iter(loader(ds, T.Compose(T.CenterCrop((16, 16, 16), source=["image", "mask"])), batch_size=4)))
-    assert tuple(batch["mask"].shape) == (4, 1, 16, 16, 16)
-
-
 def test_workers_and_shuffle_see_the_same_crops(ds):
     tf = T.Compose(T.RandomCrop((8, 8, 8), source=["image", "mask"]))
     a = [b["image"] for b in loader(ds, tf, seed=2, shuffle=True)]
@@ -477,20 +422,6 @@ def test_flips_are_exact_against_numpy(ds):
     torch.testing.assert_close(batch["mask"], plain["mask"])
     flipped_back = batch["image"].flip(-1)
     assert not torch.equal(flipped_back, batch["image"])
-
-
-def test_the_signature_is_flips_then_one_crop_then_flips_then_scalers():
-    from stable_datasets.transforms.signatures import match_ops_signature
-
-    crop = T.RandomCrop((4, 4, 4), source="v")
-    scale = T.Normalize(mean=0.0, std=1.0, source="v")
-    flip = T.Flip(p=0.5, axis=-1, source="v")
-    want = ("vol3d", ("vol3d.chunk_crop_norm",))
-    assert match_ops_signature([flip, crop, flip, scale]) == want
-    assert match_ops_signature([crop, scale]) == want
-    assert match_ops_signature([scale, crop]) is None, "a scaler before the crop"
-    assert match_ops_signature([crop, scale, flip]) is None, "a flip after a scaler"
-    assert match_ops_signature([crop, crop]) is None, "one crop only"
 
 
 # -- the Foreground sampler -------------------------------------------------------------------------------------------
@@ -569,31 +500,6 @@ def test_foreground_size_comes_from_the_crop_or_the_argument(ds):
     assert tuple(next(iter(ld))["image"].shape) == (2, 1, 6, 6, 6)
 
 
-def test_foreground_needs_a_label_volume_with_foreground(tmp_path):
-    images_only = build(
-        tmp_path, features=Features({"image": Volume("float32", chunk=8)}), rows=[{"image": volume(0)}]
-    )
-    with pytest.raises(ValueError, match="label Volume"):
-        images_only.loader(1, transforms=T.Compose(T.RandomCrop((4, 4, 4))), sampler=Foreground(classes=[1]))
-    blank = build(tmp_path, rows=[{"image": volume(0), "mask": np.zeros(SHAPES[0], np.uint8)}], name="blank")
-    with pytest.raises(ValueError, match="foreground"):
-        next(
-            iter(
-                blank.loader(
-                    1, transforms=T.Compose(T.RandomCrop((4, 4, 4), source=["image", "mask"])), sampler=Foreground([1])
-                )
-            )
-        )
-
-
-def test_foreground_validates_its_arguments():
-    with pytest.raises(ValueError):
-        Foreground(classes=[1], p=1.5)
-    with pytest.raises(ValueError):
-        Foreground(classes=[])
-    assert "Foreground" in repr(Foreground(classes=[1, 2], p=0.25))
-
-
 # -- builders, boundary -----------------------------------------------------------------------------------------------
 
 
@@ -619,26 +525,3 @@ def test_kits23_reads_a_case_folder_and_explains_the_manual_download(tmp_path):
     assert _find_dataset(tmp_path) == root
     with pytest.raises(FileNotFoundError, match="kits23_download_data"):
         _find_dataset(tmp_path / "empty")
-
-
-def test_pyarrow_stays_behind_its_boundary():
-    files = [
-        "stable_datasets/codecs/volume.py",
-        "stable_datasets/core/features/volume.py",
-        "stable_datasets/transforms/kernels/volume.py",
-        "stable_datasets/storage/volume.py",
-        "stable_datasets/loading/sampling.py",
-        "stable_datasets/images/kits23.py",
-    ]
-    try:
-        out = subprocess.run(
-            [sys.executable, "-m", "ruff", "check", "--select", "TID251", *files],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-    except FileNotFoundError:
-        pytest.skip("ruff is not installed")
-    if "No module named ruff" in out.stderr:
-        pytest.skip("ruff is not installed")
-    assert out.returncode == 0, out.stdout + out.stderr

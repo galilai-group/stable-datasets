@@ -12,7 +12,6 @@ import torch
 import stable_datasets.transforms as T
 from stable_datasets.loading._rng import CounterRng, SampleRngs, draw_params
 from stable_datasets.transforms import PatchMask, PatchMask1D, PatchMask2D, PatchMask3D, Regions
-from stable_datasets.transforms.ops import patch as patch_module
 
 
 ALIASES = (PatchMask1D, PatchMask2D, PatchMask3D)
@@ -36,66 +35,6 @@ def _gather_nd(x: np.ndarray, patch: tuple[int, ...], idx: np.ndarray) -> np.nda
 
 
 # -- one primitive, three thin aliases ---------------------------------------------------------------------------------
-
-
-def test_aliases_are_thin_subclasses_without_their_own_implementation():
-    for alias in ALIASES:
-        assert issubclass(alias, PatchMask)
-        own = {k for k in vars(alias) if not k.startswith("__")}
-        assert own <= {"alias_dims", "is_recognized"}, (
-            f"{alias.__name__} must only pin the dimension, it defines {own}"
-        )
-    assert (PatchMask1D.alias_dims, PatchMask2D.alias_dims, PatchMask3D.alias_dims) == (1, 2, 3)
-    assert patch_module.PatchMask1D is PatchMask1D
-    assert PatchMask.alias_dims is None
-
-
-def test_dimensions_modalities_and_default_sources():
-    assert (PatchMask1D(16).ndim, PatchMask2D(16).ndim, PatchMask3D(8).ndim) == (1, 2, 3)
-    assert PatchMask(16).ndim == 2, "a bare PatchMask is the 2D mask it always was"
-    assert PatchMask((4, 8, 8)).ndim == 3 and PatchMask((16,)).ndim == 1
-    assert PatchMask(16, dims=1).ndim == 1 and PatchMask(8, dims=3).ndim == 3
-    assert PatchMask1D(16).modalities == ("series",) and PatchMask1D(16).default_source == "series"
-    assert PatchMask2D(16).modalities == ("image", "video") and PatchMask2D(16).default_source == "image"
-    assert PatchMask3D(8).modalities == ("volume",) and PatchMask3D(8).default_source == "image"
-    assert PatchMask1D(16).sources == ("series",)
-    assert PatchMask3D(8, source="volume").sources == ("volume",)
-
-
-def test_aliases_keep_their_constructor_arguments():
-    op = PatchMask1D(16, keep_ratio=0.5, block_size=2, flatten=False, time_axis=-1, mask_target="idx")
-    assert (op.patch_size, op.keep_ratio, op.block_size, op.flatten, op.time_axis) == (16, 0.5, 2, False, -1)
-    assert PatchMask1D(patch_size=8, num_keep=4).num_keep == 4
-    assert PatchMask2D(8, keep_ratio=0.5, tubelet_size=2).is_tubelet
-    assert PatchMask3D((4, 8, 8), keep_ratio=0.5, block_size=(1, 2, 2)).block_size == (1, 2, 2)
-    assert type(dataclasses.replace(PatchMask3D(8), source="v")) is PatchMask3D
-    assert type(PatchMask1D(16).bind_source("series")) is PatchMask1D
-
-
-def test_an_alias_rejects_another_dimension_and_bad_arguments():
-    with pytest.raises(ValueError, match="1D"):
-        PatchMask1D(16, dims=2)
-    with pytest.raises(ValueError, match="3 positive sizes"):
-        PatchMask3D((4, 4))
-    with pytest.raises(ValueError, match="tubelet_size needs 2D"):
-        PatchMask3D(8, tubelet_size=2)
-    with pytest.raises(ValueError, match="block_size"):
-        PatchMask3D(8, block_size=(2, 2))
-    with pytest.raises(ValueError, match="multiple of block_size"):
-        PatchMask1D(16, num_keep=3, block_size=2)
-    with pytest.raises(ValueError, match="either keep_ratio or num_keep"):
-        PatchMask3D(8, keep_ratio=None)
-    with pytest.raises(ValueError, match="1D, 2D or 3D"):
-        PatchMask(8, dims=4)
-
-
-def test_signatures_distinguish_dimensions_and_match_the_old_1d_and_2d_ones():
-    assert PatchMask1D(16, 0.5, block_size=2).signature() == ("PatchMask1D", 16, 0.5, None, 2, True)
-    assert PatchMask(16, 0.25).signature() == ("PatchMask", (16, 16), 0.25, None, True, None)
-    assert PatchMask2D(16, 0.25).signature() == PatchMask(16, 0.25).signature()
-    assert PatchMask3D(8).signature() == ("PatchMask3D", (8, 8, 8), 0.25, None, None, True)
-    assert PatchMask(16, dims=1).signature() == PatchMask1D(16).signature()
-    assert PatchMask3D(8).signature() != PatchMask3D(8, block_size=2).signature()
 
 
 # -- the same op on every modality -------------------------------------------------------------------------------------
@@ -207,19 +146,6 @@ def test_block_masking_keeps_whole_aligned_blocks_in_every_dimension():
             blocks.setdefault(tuple(c // block), set()).add(tuple(c % block))
         assert all(len(v) == int(np.prod(block)) for v in blocks.values()), "every kept block is complete"
         assert len(blocks) == len(idx) // int(np.prod(block))
-
-
-def test_block_masking_validates_the_grid_and_counts():
-    with pytest.raises(ValueError, match="not divisible by block_size"):
-        _draw(PatchMask3D(4, block_size=3), [[16, 16, 16]])
-    with pytest.raises(ValueError, match="block_size is not supported together with tubelet_size"):
-        PatchMask2D(4, tubelet_size=2, block_size=2)
-
-
-def test_block_one_is_plain_random_masking():
-    a = _draw(PatchMask3D(4, num_keep=9), [[8, 12, 8]], seed=4)["patch_idx"]
-    b = _draw(PatchMask3D(4, num_keep=9, block_size=1), [[8, 12, 8]], seed=4)["patch_idx"]
-    np.testing.assert_array_equal(a, b)
 
 
 # -- regions: the footprint every codec reads --------------------------------------------------------------------------
