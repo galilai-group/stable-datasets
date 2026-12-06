@@ -67,8 +67,6 @@ remote = ["obstore>=0.8"]
 
 # Benchmark dependencies (SSL evaluation suite)
 benchmarks = [
-    "psutil",
-    "datasets",
     "torchvision",
     # Pinned because upstream renames APIs between patch releases; Dependabot opens a PR for each new release.
     "stable-pretraining==0.1.8",
@@ -76,7 +74,7 @@ benchmarks = [
     "hydra-submitit-launcher>=1.2",
     "hydra-joblib-launcher>=1.2",
     "omegaconf>=2.3",
-    "tabulate",
+    "wandb",
 ]
 
 # Development tools. The tests also need every optional runtime extra.
@@ -85,25 +83,18 @@ dev = [
     "pytest",
     "coverage",
     "pytest-cov",
-    "pytest-rich",
     "pytest-split",
     "hypothesis",  # codec and storage fuzz/property tests
-    "codecov",
     "pre-commit",
     "ruff",
-    "transformers",
     "torchaudio",
-    "wandb",
 ]
 
 # Documentation tools
 docs = [
     "sphinx",
     "sphinxawesome-theme",
-    "sphinx-gallery",
-    "sphinx-book-theme",
     "matplotlib",
-    "memory_profiler",
     "sphinx_design",
     "myst-parser",
 ]

@@ -75,7 +75,6 @@ autodoc_mock_imports = [
     "obstore",
     "hydra",
     "omegaconf",
-    "psutil",
     "stable_pretraining",
 ]
 
