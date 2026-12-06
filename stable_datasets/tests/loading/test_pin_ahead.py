@@ -29,27 +29,19 @@ class _Item:
         return self
 
 
-def test_batches_come_out_in_order_and_are_pinned_on_several_threads():
+def test_batches_come_out_in_order_pinned_on_several_threads_and_the_copies_overlap():
     _Item.seen = set()
-    items = [_Item(i, delay=0.02) for i in range(12)]
-    out = list(pin_ahead(iter(items), "cpu", threads=3))
-    assert [x.i for x in out] == list(range(12))
+    t0 = time.perf_counter()
+    out = list(pin_ahead(iter([_Item(i, delay=0.05) for i in range(9)]), "cpu", threads=3))
+    assert time.perf_counter() - t0 < 9 * 0.05 * 0.6
+    assert [x.i for x in out] == list(range(9))
     assert len(_Item.seen) == 3 and all(n.startswith("sds-pin") for n in _Item.seen)
 
 
-def test_the_copies_overlap():
-    items = [_Item(i, delay=0.05) for i in range(9)]
-    t0 = time.perf_counter()
-    list(pin_ahead(iter(items), "cpu", threads=3))
-    assert time.perf_counter() - t0 < 9 * 0.05 * 0.6
-
-
-def test_an_empty_source_and_a_short_one():
+def test_empty_short_and_failing_sources():
     assert list(pin_ahead(iter([]), "cpu")) == []
     assert [x.i for x in pin_ahead(iter([_Item(0)]), "cpu", threads=3)] == [0]
 
-
-def test_a_failure_while_pinning_is_raised_to_the_consumer():
     class Bad(_Item):
         def pin_memory(self):
             raise RuntimeError("no memory")
@@ -125,13 +117,6 @@ def test_images_use_the_data_loaders_pin_thread(tmp_path, cuda_pinning):
     assert cuda_pinning == []
 
 
-def test_a_masked_eeg_batch_under_16_mb_uses_the_data_loaders_pin_thread(tmp_path, cuda_pinning):
-    loader = _series_loader(_wide_ds(tmp_path), _eeg_tf(mask=True), 256)
-    assert loader._shipped_batch_bytes() == 256 * 1024 * 8 * 4 < PIN_AHEAD_MIN_BYTES, "kept patches only"
-    assert loader.pin_memory and not loader._pin_ahead()
-    assert loader._build_data_loader().pin_memory is True
-
-
 @pytest.mark.usefixtures("fake_cuda")
 def test_a_dense_eeg_batch_of_16_mb_or_more_uses_pin_ahead_and_not_the_data_loader(
     tmp_path, cuda_pinning, monkeypatch
@@ -153,8 +138,10 @@ def test_a_dense_eeg_batch_of_16_mb_or_more_uses_pin_ahead_and_not_the_data_load
     assert len(cuda_pinning) == 1 and cuda_pinning[0].type == "cuda"
 
 
-@pytest.mark.parametrize("batch, mask, ahead", [(128, False, True), (127, False, False), (512, True, True)])
-def test_the_threshold_is_16_mb_of_shipped_bytes(tmp_path, cuda_pinning, batch, mask, ahead):
+@pytest.mark.parametrize("batch, mask, ahead", [(127, False, False), (128, False, True), (256, True, False)])
+def test_the_threshold_is_16_mb_of_shipped_bytes_and_masks_ship_kept_patches_only(
+    tmp_path, cuda_pinning, batch, mask, ahead
+):
     loader = _series_loader(_wide_ds(tmp_path), _eeg_tf(mask=mask), batch)
     assert (loader._shipped_batch_bytes() >= PIN_AHEAD_MIN_BYTES) is ahead
     assert loader._pin_ahead() is ahead

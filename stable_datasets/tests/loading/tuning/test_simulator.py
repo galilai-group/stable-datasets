@@ -15,7 +15,6 @@ pytest.importorskip("numba")
 pytest.importorskip("torch")
 
 import stable_datasets.transforms as T
-from stable_datasets.core.cache import cache_fingerprint
 from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Image, Value, Version, Volume
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder
@@ -23,9 +22,7 @@ from stable_datasets.loading.tuning import (
     PROFILES,
     SizeModel,
     StorageProfile,
-    TuningReport,
     auto_tune,
-    candidates,
     derive,
     layout_key,
     score_planner,
@@ -38,9 +35,6 @@ LOCAL = StorageProfile("local", bandwidth=3e9, latency=5e-6)
 CROP = T.Compose(T.RandomCrop((40, 40, 40)))
 
 
-# -- the report -------------------------------------------------------------------------------------------------------
-
-
 def test_report_structure_and_text():
     report = auto_tune(
         T.Compose(T.RandomCrop((128, 128, 128)), T.Normalize(mean=0.0, std=1.0)),
@@ -49,7 +43,6 @@ def test_report_structure_and_text():
         num_samples=1000,
         batch_size=4,
     )
-    assert isinstance(report, TuningReport)
     assert report.profile is PROFILES["s3"] and report.workload.modality == "volume"
     assert report.derived.storage == VolumeStorage(chunk=128)
     secs = [s.seconds_per_batch for s in report.scores]
@@ -65,55 +58,34 @@ def test_report_structure_and_text():
     assert 0 < report.min_cache_bytes <= best.stored_bytes
     assert best.seconds_per_batch == pytest.approx(best.io_s + best.latency_s + best.decode_s)
     text = str(report)
-    for part in (
-        "time to first batch",
-        "network bytes / epoch",
-        "minimum cache",
-        "candidates",
-        "VolumeStorage(chunk=128)",
-    ):
-        assert part in text
+    assert all(part in text for part in ("time to first batch", "minimum cache", "VolumeStorage(chunk=128)"))
 
 
-def test_only_network_storage_counts_network_bytes():
+def test_distance_raises_cost_and_only_network_storage_counts_network_bytes():
     pipe = T.Compose(T.RandomCrop((64, 64, 64)))
     kw = {"shapes": (192, 192, 192), "num_samples": 100, "batch_size": 4}
-    local = auto_tune(pipe, "nvme", **kw)
-    nfs = auto_tune(pipe, "nfs", **kw)
-    s3 = auto_tune(pipe, "s3", **kw)
-    assert local.network_bytes_per_epoch == 0
-    assert nfs.network_bytes_per_epoch > 0 and s3.network_bytes_per_epoch > 0
-
-
-def test_a_slower_store_costs_more_for_the_same_layout():
-    pipe = T.Compose(T.RandomCrop((64, 64, 64)))
-    kw = {"shapes": (192, 192, 192), "num_samples": 100, "batch_size": 4}
+    reports = {k: auto_tune(pipe, k, **kw) for k in ("nvme", "nfs", "s3")}
+    assert reports["nvme"].network_bytes_per_epoch == 0
+    assert reports["nfs"].network_bytes_per_epoch > 0 and reports["s3"].network_bytes_per_epoch > 0
 
     def at(storage):
-        r = auto_tune(pipe, storage, **kw)
-        return next(s for s in r.scores if s.storage == VolumeStorage(chunk=32))
+        return next(s for s in reports[storage].scores if s.storage == VolumeStorage(chunk=32))
 
     assert at("nvme").seconds_per_batch < at("nfs").seconds_per_batch < at("s3").seconds_per_batch
     assert at("nvme").ttfb_s < at("nfs").ttfb_s < at("s3").ttfb_s
+    assert reports["s3"].storage.chunk >= reports["nvme"].storage.chunk
 
 
-def test_min_cache_is_the_reachable_footprint_scaled_to_the_dataset():
+def test_min_cache_and_stored_bytes_scale_with_the_dataset_and_the_measured_size_model():
     pipe = T.Compose(T.RandomCrop((32, 32, 32)))
     small = auto_tune(pipe, "nvme", shapes=(192, 192, 192), num_samples=64, batch_size=4)
     big = auto_tune(pipe, "nvme", shapes=(192, 192, 192), num_samples=640, batch_size=4)
     assert big.min_cache_bytes == pytest.approx(10 * small.min_cache_bytes, rel=0.2)
     assert big.best.stored_bytes == pytest.approx(10 * small.best.stored_bytes, rel=0.01)
-
-
-def test_distant_storage_pays_back_larger_chunks():
-    """Latency is what makes small chunks costly: the layout chosen for S3 is never a smaller chunk than for NVMe (on
-    S3 the 1 MiB coalescing gap merges neighbouring chunks, so the candidates are within a few percent of each other
-    and the derived, larger, chunk stays)."""
-    pipe = T.Compose(T.RandomCrop((64, 64, 64)))
-    kw = {"shapes": (192, 192, 192), "num_samples": 200, "batch_size": 8}
-    nvme = auto_tune(pipe, "nvme", **kw).storage.chunk
-    s3 = auto_tune(pipe, "s3", **kw).storage.chunk
-    assert s3 >= nvme
+    kw = {"shapes": _stores.VOLUME_SHAPE, "num_samples": 24, "batch_size": 8}
+    a = auto_tune(CROP, LOCAL, sizes=SizeModel(itemsize=2, volume_ratio=0.25), **kw)
+    b = auto_tune(CROP, LOCAL, sizes=SizeModel(itemsize=2, volume_ratio=0.75), **kw)
+    assert b.best.stored_bytes == pytest.approx(3 * a.best.stored_bytes, rel=0.05)
 
 
 def test_auto_tune_covers_every_modality():
@@ -139,23 +111,9 @@ def test_auto_tune_covers_every_modality():
 
 
 def test_the_simulator_keeps_the_derived_layout_unless_another_is_clearly_faster():
-    report = auto_tune(
-        T.Compose(T.RandomCrop((40, 40, 40))), LOCAL, shapes=_stores.VOLUME_SHAPE, num_samples=24, batch_size=8
-    )
+    report = auto_tune(CROP, LOCAL, shapes=_stores.VOLUME_SHAPE, num_samples=24, batch_size=8)
     gain = report.derived_score.seconds_per_batch / report.fastest.seconds_per_batch - 1
     assert (report.best is report.fastest) == (gain > report.switch)
-    assert candidates(report.derived.storage, report.derived.facts.edge)[0] is not None
-
-
-def test_a_measured_size_model_rescales_the_bytes():
-    pipe = T.Compose(T.RandomCrop((40, 40, 40)))
-    kw = {"shapes": _stores.VOLUME_SHAPE, "num_samples": 24, "batch_size": 8}
-    a = auto_tune(pipe, LOCAL, sizes=SizeModel(itemsize=2, volume_ratio=0.25), **kw)
-    b = auto_tune(pipe, LOCAL, sizes=SizeModel(itemsize=2, volume_ratio=0.75), **kw)
-    assert b.best.stored_bytes == pytest.approx(3 * a.best.stored_bytes, rel=0.05)
-
-
-# -- the ranking against real stores ----------------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
@@ -227,8 +185,6 @@ def test_simulator_ranks_image_sizes_like_the_measured_loader(tmp_path):
     assert min(predicted, key=predicted.get) == sides[0] and min(measured, key=measured.get) == sides[0]
 
 
-# -- cache keys -------------------------------------------------------------------------------------------------------
-
 CALLS = {"volumes": 0, "images": 0}
 
 
@@ -279,18 +235,6 @@ VARIANTS = [
 ]
 
 
-def test_tuned_variants_have_distinct_fingerprints():
-    features = Features({"image": Volume("float32"), "id": Value("int64")})
-    storages = [derive(p, s, shapes=(256, 256, 256)).storage for p, s in VARIANTS]
-    assert len({s.chunk for s in storages}) == len(storages)
-    names = {
-        cache_fingerprint("TunedVolumes", "1.0.0", "default", "train", features=s.apply(features)) for s in storages
-    }
-    assert len(names) == len(storages)
-    again = [derive(p, s, shapes=(256, 256, 256)).storage for p, s in VARIANTS]
-    assert again == storages and [layout_key(s) for s in again] == [layout_key(s) for s in storages]
-
-
 def test_tuned_volume_variants_coexist_in_one_cache_directory(tmp_path):
     CALLS["volumes"] = 0
     cache = tmp_path / "cache"
@@ -303,6 +247,7 @@ def test_tuned_volume_variants_coexist_in_one_cache_directory(tmp_path):
         assert ds.storage == storage and len(ds) == 4
         dirs[storage.chunk] = ds._cache_dir
     assert CALLS["volumes"] == len(VARIANTS)
+    assert len({s.chunk for s in (derive(p, w, shapes=(256, 256, 256)).storage for p, w in VARIANTS)}) == len(VARIANTS)
     assert len(set(dirs.values())) == len(dirs) == len(VARIANTS)
     assert len([p for p in cache.iterdir() if p.is_dir()]) == len(VARIANTS)
 

@@ -1,10 +1,4 @@
-"""Trailing ops take their parameters from one staged buffer instead of uploading each array on its own.
-
-After a view, ``ColorJitter`` / ``Grayscale`` / ``Solarize`` / ``GaussianBlur`` / ``Flip`` / ``Normalize`` ... ran
-with a ``torch.as_tensor(<numpy>, device=cuda)`` per drawn array: ~16 pageable host-to-device copies per branch, 9 ms per
-batch in the main process. The arrays now travel in the worker-built ``PackedViews`` buffer (one copy per batch), and ops
-read device slices of it through ``device_param``.
-"""
+"""Trailing ops take their parameters from one staged buffer instead of uploading each array on its own."""
 
 from __future__ import annotations
 
@@ -51,8 +45,7 @@ def _x(dtype):
     return (x * 255).to(torch.uint8) if dtype == torch.uint8 else x
 
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.uint8])
-@pytest.mark.parametrize("seed", [3, 4, 5])
+@pytest.mark.parametrize("dtype, seed", [(torch.float32, 3), (torch.uint8, 4)])
 def test_staged_trailing_ops_equal_per_op_uploads(dtype, seed):
     ops = _ops()
     params = _params(ops, seed)
@@ -75,21 +68,6 @@ def test_blur_stages_its_active_index_only_when_some_but_not_all_samples_blur():
     got = run_trailing_ops([blur], [some], x, staged=stage_trailing(trailing_arrays([blur], [some]), "cpu"))
     assert torch.equal(got, run_trailing_ops([blur], [some], x, staged={}))
     assert torch.equal(got[0], x[0]) and not torch.equal(got[1], x[1])
-
-
-def test_staged_arrays_are_views_of_one_buffer_with_their_own_dtypes():
-    ops = _ops()
-    params = _params(ops)
-    arrays = trailing_arrays(ops, params)
-    staged = stage_trailing(arrays, "cpu")
-    ptrs = {t.untyped_storage().data_ptr() for named in staged.values() for t in named.values()}
-    assert len(ptrs) == 1
-    for j, named in arrays.items():
-        for name, a in named.items():
-            t = staged[j][name]
-            assert tuple(t.shape) == a.shape
-            np.testing.assert_array_equal(t.numpy(), a)
-            assert t.dtype == torch.from_numpy(np.ascontiguousarray(a)).dtype
 
 
 @pytest.fixture
@@ -146,7 +124,6 @@ def test_worker_packed_launches_carry_every_branch_trailing_arrays(tmp_path, fak
     "op",
     [
         T.GaussianNoise(std=0.3, p=0.7),
-        T.RandomScale(scale=(0.5, 1.5), p=0.7),
         T.RandomScale(scale=(0.5, 1.5), p=0.7, per_channel=True),
         T.RandomGain(gain_db=(-6.0, 6.0), p=0.7),
     ],

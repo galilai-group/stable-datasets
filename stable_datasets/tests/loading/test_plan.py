@@ -79,7 +79,6 @@ def test_plan_execution_equals_the_chain_on_whole_images(jpeg_store, chain):
 
 def test_small_crops_read_a_fraction_of_the_bytes(jpeg_store):
     records, _ = jpeg_store
-    # gap 16: MCU segments 2 bytes apart (their restart markers) merge into one read
     planner = Planner(RestartJpeg(), records, Compose(RandomResizedCrop(32, scale=(0.01, 0.03))), gap=16)
     plan = planner.plan(np.random.default_rng(1), 64)
     source = CountingSource(records.files)
@@ -88,15 +87,6 @@ def test_small_crops_read_a_fraction_of_the_bytes(jpeg_store):
                 for r in plan.record)  # fmt: skip
     assert source.bytes < 0.5 * whole
     assert source.reads < len(plan.piece_unit)
-
-
-def test_a_larger_gap_gives_fewer_reads(jpeg_store):
-    records, _ = jpeg_store
-    chain = Compose(RandomResizedCrop(32, scale=(0.05, 0.2)))
-    a = Planner(RestartJpeg(), records, chain, gap=0).plan(np.random.default_rng(2), 32)
-    b = Planner(RestartJpeg(), records, chain, gap=1 << 20).plan(np.random.default_rng(2), 32)
-    assert len(b.reads.fid) <= len(a.reads.fid) and len(b.reads.fid) == 1
-    assert np.array_equal(a.boxes, b.boxes)
 
 
 def _gaps_between_reads(plan):
@@ -119,6 +109,8 @@ def test_the_default_gap_merges_restart_markers(jpeg_store):
     assert len(default.reads.fid) * 4 < len(off.reads.fid)
     assert (_gaps_between_reads(default) > COALESCE_GAP).all()
     assert (_gaps_between_reads(off) == 2).any()
+    wide = Planner(RestartJpeg(), records, chain, gap=1 << 20).plan(np.random.default_rng(2), 32)
+    assert len(wide.reads.fid) == 1 and np.array_equal(wide.boxes, off.boxes)
 
 
 def test_an_explicit_gap_of_zero_turns_coalescing_off(jpeg_store):

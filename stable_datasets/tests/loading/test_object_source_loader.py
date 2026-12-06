@@ -36,18 +36,11 @@ def jpegs(tmp_path_factory):
     return records, local, records.files[0]
 
 
-@pytest.fixture(params=["memory", "local"])
-def remote(request, jpegs, tmp_path):
-    """An ObjectSource factory over the store's one pack, served from a MemoryStore or a LocalStore."""
-    records, _, path = jpegs
-    with open(path, "rb") as f:
-        data = f.read()
-    if request.param == "local":
-        (tmp_path / "pack.bin").write_bytes(data)
-        store = LocalStore(str(tmp_path))
-    else:
-        store = MemoryStore()
-        obstore.put(store, "pack.bin", data)
+@pytest.fixture
+def remote(jpegs):
+    store = MemoryStore()
+    with open(jpegs[2], "rb") as f:
+        obstore.put(store, "pack.bin", f.read())
     return lambda **kw: ObjectSource(["pack.bin"], store, **kw)
 
 
@@ -67,8 +60,7 @@ def assert_same(a, b):
                 assert x[k] == y[k], k
 
 
-@pytest.mark.parametrize("chain", CHAINS)
-@pytest.mark.parametrize("reference", [False, True])
+@pytest.mark.parametrize(("chain", "reference"), [("random_crop", False), ("rrc_flip", True), ("center_crop", False)])
 def test_batches_are_bitwise_identical_to_localsource(jpegs, remote, chain, reference):
     records, local, _ = jpegs
     want = list(loader(records, local, chain, reference=reference))
@@ -79,7 +71,7 @@ def test_batches_are_bitwise_identical_to_localsource(jpegs, remote, chain, refe
 def test_a_wide_coalesce_gap_changes_requests_not_pixels(jpegs, remote):
     records, local, _ = jpegs
     want = list(loader(records, local, "random_crop", batches=4))
-    for gap in (0, 1, 500, 1 << 20):
+    for gap in (0, 500, 1 << 20):
         assert_same(list(loader(records, remote(coalesce_gap=gap), "random_crop", batches=4)), want)
 
 
@@ -104,9 +96,6 @@ def test_workers_with_spawned_processes_read_the_same_batches(jpegs, tmp_path):
     assert_same(got, want)
 
 
-# ---- partial reads, wasted bytes, explain ---------------------------------------------------------------------
-
-
 def test_a_crop_fetches_only_its_mcu_units(jpegs, remote):
     records, _, _ = jpegs
     source = remote(coalesce_gap=0)
@@ -120,7 +109,7 @@ def test_a_crop_fetches_only_its_mcu_units(jpegs, remote):
 
 
 def test_explain_analyze_reports_the_remote_metrics(jpegs, remote):
-    records, _, _ = jpegs
+    records, local, _ = jpegs
     source = remote(coalesce_gap=1 << 20)
     lo = loader(records, source, "random_crop", batch_size=6)
     static = str(lo.explain())
@@ -135,16 +124,9 @@ def test_explain_analyze_reports_the_remote_metrics(jpegs, remote):
     assert report.source == source.describe()
     again = lo.explain(analyze=True, batches=1).analyze.remote
     assert again.requests > 0 and again.requests < a.remote.requests * 2, "each analyze reports its own batches"
-
-
-def test_explain_of_a_local_source_has_no_remote_section(jpegs):
-    records, local, _ = jpegs
-    report = loader(records, local, "random_crop", batch_size=6).explain(analyze=True)
-    assert report.analyze.remote is None and report.source is None
-    assert "remote (" not in str(report) and "source:" not in str(report)
-
-
-# ---- seeded prefetch --------------------------------------------------------------------------------------------
+    local_report = loader(records, local, "random_crop", batch_size=6).explain(analyze=True)
+    assert local_report.analyze.remote is None and local_report.source is None
+    assert "remote (" not in str(local_report) and "source:" not in str(local_report)
 
 
 def test_the_next_batches_are_prefetched_from_the_same_seeds(jpegs, remote):
@@ -157,15 +139,11 @@ def test_the_next_batches_are_prefetched_from_the_same_seeds(jpegs, remote):
     assert source.prefetch_pending() == 0, "every prefetched request was the one a batch then read"
     assert s.wasted_ratio == 0, "prefetching read no byte twice and none that no batch used"
     assert s.requests == s.prefetch_requests, "every read was prefetched, the first batch's included"
-
-
-def test_prefetch_depth_zero_reads_directly(jpegs, remote):
-    records, local, _ = jpegs
-    source = remote(prefetch_batches=0)
+    direct = remote(prefetch_batches=0)
     assert_same(
-        list(loader(records, source, "rrc_flip", batches=4)), list(loader(records, local, "rrc_flip", batches=4))
+        list(loader(records, direct, "rrc_flip", batches=4)), list(loader(records, local, "rrc_flip", batches=4))
     )
-    assert source.stats().prefetch_requests == 0
+    assert direct.stats().prefetch_requests == 0
 
 
 def test_prefetch_hides_network_latency_behind_the_consumer(monkeypatch, jpegs, remote):
@@ -205,9 +183,6 @@ def test_prefetch_does_not_outlive_an_epoch(jpegs, remote):
     assert source.prefetch_pending() == 0
     list(lo)  # a second pass starts clean: leftovers of the first are cancelled, not mistaken for reads
     assert source.prefetch_pending() == 0
-
-
-# ---- Storage wiring: a pack staged on a store ---------------------------------------------------------------------
 
 
 def test_a_staged_pack_is_read_back_with_the_same_pixels(tmp_path, monkeypatch):

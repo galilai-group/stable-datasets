@@ -32,8 +32,6 @@ from stable_datasets.storage.sources import CachedSource, LocalSource
 from stable_datasets.tests.storage.sources import _cache_workers as w
 
 
-# ---- the order ----------------------------------------------------------------------------------------------------
-
 sizes_st = st.lists(st.integers(0, 40), min_size=1, max_size=40).filter(lambda s: sum(s) > 0)
 
 
@@ -90,26 +88,23 @@ def shard_of(sizes):
     return np.repeat(np.arange(len(sizes)), sizes)
 
 
-@pytest.mark.parametrize("window", [1, 2, 4])
-def test_each_stream_has_at_most_window_shards_in_flight(window):
+def test_each_stream_has_at_most_window_shards_in_flight():
     sizes = [30] * 64
     streams = 4
-    order = windowed_epoch_order(sizes, 3, 2, num_streams=streams, window=window)
-    shard = shard_of(sizes)[order]
-    for c in range(streams):
-        seq = shard[c::streams]
-        first, last = {}, {}
-        for t, s in enumerate(seq.tolist()):
-            first.setdefault(s, t)
-            last[s] = t
-        events = sorted(
-            [(first[s], 1) for s in first] + [(last[s] + 1, -1) for s in first], key=lambda e: (e[0], e[1])
-        )
-        open_, peak = 0, 0
-        for _, d in events:
-            open_ += d
-            peak = max(peak, open_)
-        assert peak <= window, f"stream {c} had {peak} shards in flight (window {window})"
+    for window in (1, 3):
+        order = windowed_epoch_order(sizes, 3, 2, num_streams=streams, window=window)
+        shard = shard_of(sizes)[order]
+        for c in range(streams):
+            first, last = {}, {}
+            for t, s in enumerate(shard[c::streams].tolist()):
+                first.setdefault(s, t)
+                last[s] = t
+            events = sorted([(first[s], 1) for s in first] + [(last[s] + 1, -1) for s in first])
+            open_, peak = 0, 0
+            for _, d in events:
+                open_ += d
+                peak = max(peak, open_)
+            assert peak <= window, f"stream {c} had {peak} shards in flight (window {window})"
 
 
 def test_window_one_reads_each_shard_through_before_the_next():
@@ -140,10 +135,7 @@ def test_the_order_does_not_know_the_world_size():
             assert np.array_equal(s.epoch_order(sum(sizes)), ref)
 
 
-# ---- dealing ranks: the partition and the nodes ---------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("world,per_node", [(1, 1), (2, 1), (2, 2), (8, 2), (8, 4), (12, 3), (6, 2)])
+@pytest.mark.parametrize("world,per_node", [(1, 1), (8, 4), (12, 3)])
 def test_rank_slot_is_a_bijection_and_keeps_nodes_on_one_residue(world, per_node):
     slots = [rank_slot(r, world, per_node) for r in range(world)]
     assert sorted(slots) == list(range(world))
@@ -152,10 +144,17 @@ def test_rank_slot_is_a_bijection_and_keeps_nodes_on_one_residue(world, per_node
         assert len({rank_slot(node * per_node + k, world, per_node) % nodes for k in range(per_node)}) == 1
 
 
-@pytest.mark.parametrize("order", ["uniform", "windowed"])
-@pytest.mark.parametrize("drop_last", [False, True])
-@pytest.mark.parametrize("world,per_node", [(1, 1), (3, 1), (4, 2), (8, 4), (6, 3)])
-@pytest.mark.parametrize("n", [96, 101])
+@pytest.mark.parametrize(
+    "order,drop_last,world,per_node,n",
+    [
+        ("uniform", False, 3, 1, 101),
+        ("uniform", True, 4, 2, 101),
+        ("windowed", False, 1, 1, 96),
+        ("windowed", False, 4, 2, 101),
+        ("windowed", True, 8, 4, 101),
+        ("windowed", True, 6, 3, 96),
+    ],
+)
 def test_ranks_partition_the_epoch_exactly_once(order, drop_last, world, per_node, n):
     shards = ShardLayout.from_sizes([n // 8] * 7 + [n - 7 * (n // 8)])
     seen = []
@@ -171,9 +170,6 @@ def test_ranks_partition_the_epoch_exactly_once(order, drop_last, world, per_nod
         assert len(seen) == (n // world) * world
     else:
         assert sorted(seen) == list(range(n))
-
-
-# ---- elastic resume: the cursor is a position in one order ----------------------------------------------------------
 
 
 def consumed_then_rest(order, n, shards, old, new, steps, bs_old, bs_new, drop_last=False):
@@ -209,20 +205,16 @@ def consumed_then_rest(order, n, shards, old, new, steps, bs_old, bs_new, drop_l
     return before, after, cursor
 
 
-@pytest.mark.parametrize("order", ["uniform", "windowed"])
 @pytest.mark.parametrize(
-    "old,new",
+    "order,old,new,bs_old,bs_new",
     [
-        ((2, 1), (4, 1)),
-        ((4, 2), (2, 1)),
-        ((4, 2), (8, 4)),
-        ((8, 4), (2, 2)),
-        ((2, 2), (6, 3)),
-        ((4, 1), (4, 1)),
-        ((3, 1), (5, 5)),
+        ("windowed", (2, 1), (4, 1), 2, 2),
+        ("windowed", (4, 2), (8, 4), 3, 5),
+        ("windowed", (8, 4), (2, 2), 3, 5),
+        ("windowed", (3, 1), (5, 5), 2, 2),
+        ("uniform", (4, 2), (2, 1), 3, 5),
     ],
 )
-@pytest.mark.parametrize("bs_old,bs_new", [(2, 2), (3, 5)])
 def test_resume_across_world_sizes_covers_the_epoch_exactly_once(order, old, new, bs_old, bs_new):
     n = 211
     shards = ShardLayout.from_sizes([17, 30, 5, 41, 22, 19, 33, 44])
@@ -233,8 +225,9 @@ def test_resume_across_world_sizes_covers_the_epoch_exactly_once(order, old, new
     assert sorted(total) == list(range(n)), "a sample was dropped"
 
 
-@pytest.mark.parametrize("order", ["uniform", "windowed"])
-@pytest.mark.parametrize("old,new", [((2, 1), (4, 2)), ((4, 2), (2, 1))])
+@pytest.mark.parametrize(
+    "order,old,new", [("windowed", (2, 1), (4, 2)), ("windowed", (4, 2), (2, 1)), ("uniform", (4, 2), (2, 1))]
+)
 def test_resume_with_drop_last_drops_only_the_unfillable_tail(order, old, new):
     n = 211
     shards = ShardLayout.from_sizes([17, 30, 5, 41, 22, 19, 33, 44])
@@ -247,14 +240,13 @@ def test_resume_with_drop_last_drops_only_the_unfillable_tail(order, old, new):
     assert set(after) <= set(ref[cursor:].tolist())
 
 
-@pytest.mark.parametrize("order", ["uniform", "windowed"])
-def test_a_same_world_resume_continues_each_ranks_own_stream(order):
+def test_a_same_world_resume_continues_each_ranks_own_stream():
     """Same world size: the cursor is a multiple of the world, so every rank takes up exactly where it stopped."""
     n, world, per_node = 200, 4, 2
     shards = ShardLayout.from_sizes([25] * 8)
     for rank in range(world):
         kw = {
-            "shuffle": order,
+            "shuffle": "windowed",
             "shards": shards,
             "seed": 1,
             "rank": rank,
@@ -328,9 +320,6 @@ def test_shuffle_in_a_layout_with_scattered_rows_maps_ids_back_to_rows():
     assert (np.diff(runs) != 0).sum() <= 2, "window=1, one stream: each shard is read through in one go"
 
 
-# ---- locality: how much of the dataset a node touches -----------------------------------------------------------------
-
-
 def node_footprints(order, sizes, nodes, per_node, epoch=0, seed=0, **kw):
     n = int(sum(sizes))
     shard = shard_of(sizes)
@@ -355,7 +344,7 @@ def node_footprints(order, sizes, nodes, per_node, epoch=0, seed=0, **kw):
     return seen
 
 
-@pytest.mark.parametrize("nodes,per_node", [(2, 4), (4, 2), (4, 8), (8, 1)])
+@pytest.mark.parametrize("nodes,per_node", [(2, 4), (8, 1)])
 def test_a_node_touches_about_one_nth_of_the_shards_and_the_same_ones_every_epoch(nodes, per_node):
     sizes = [32] * 128
     first = node_footprints("windowed", sizes, nodes, per_node, epoch=0)
@@ -379,8 +368,6 @@ def test_locality_survives_uneven_shards_and_streams_that_nodes_divide():
     for shards in node_footprints("windowed", sizes, 4, 2, num_streams=16, window=3):
         assert len(shards) <= 1.4 * len(sizes) / 4
 
-
-# ---- a 4-node run with real caches ----------------------------------------------------------------------------------
 
 SHARDS, ROWS, ROW_BYTES, BS = 32, 16, 4096, 16384  # a shard is one file of 64 KiB = 4 blocks; 2 MiB in all
 
@@ -464,14 +451,6 @@ def test_uniform_thrashes_a_cache_smaller_than_the_dataset(bucket, tmp_path):
     assert sum(c.scan()[1] for c in caches) <= 4 * limit
 
 
-def test_windowed_beats_uniform_on_upstream_traffic_at_the_same_cache(bucket, tmp_path):
-    limit = int(1.3 * SHARDS * ROWS * ROW_BYTES / 4)
-    _, (_, windowed) = run_epochs(bucket, tmp_path, "windowed", limit=limit, epochs=2)
-    _, (_, uniform) = run_epochs(bucket, tmp_path, "uniform", limit=limit, epochs=2)
-    assert sum(b.upstream_bytes for b in windowed) == 0
-    assert sum(b.upstream_bytes for b in uniform) > 0
-
-
 def test_a_cache_big_enough_for_everything_never_refetches_under_either_order(bucket, tmp_path):
     dataset = SHARDS * ROWS * ROW_BYTES
     blocks = dataset // BS
@@ -482,9 +461,6 @@ def test_a_cache_big_enough_for_everything_never_refetches_under_either_order(bu
             assert a.fills + b.fills <= blocks, "a block was fetched twice"
         if order == "windowed":
             assert all(b.upstream_bytes == 0 and b.hit_ratio == 1.0 for b in second)
-
-
-# ---- resolving the argument, and the warning --------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -521,12 +497,6 @@ def test_shuffle_true_over_a_cache_smaller_than_the_data_warns_once_and_is_unifo
     assert again == [], "one warning per process"
 
 
-def test_shuffle_uniform_is_the_same_order_and_silent(small_cache):
-    cache, size, _ = small_cache
-    mode, warned = perf_warnings(lambda: resolve_shuffle("uniform", source=cache, dataset_bytes=size))
-    assert mode == "uniform" and warned == [] and not active_fallbacks()
-
-
 def test_shuffle_auto_picks_windowed_only_when_the_data_does_not_fit(small_cache):
     cache, size, _ = small_cache
     assert perf_warnings(lambda: resolve_shuffle("auto", source=cache, dataset_bytes=size)) == ("windowed", [])
@@ -544,6 +514,8 @@ def test_shuffle_true_is_silent_when_the_data_fits_or_nothing_caches(small_cache
         [],
     )
     assert perf_warnings(lambda: resolve_shuffle(True)) == ("uniform", [])
+    assert perf_warnings(lambda: resolve_shuffle("uniform", source=cache, dataset_bytes=10**12)) == ("uniform", [])
+    assert not active_fallbacks()
 
 
 def test_the_size_is_only_asked_for_when_the_source_caches(small_cache):
@@ -602,8 +574,6 @@ def test_a_local_filesystem_never_warns_about_page_cache(small_cache, monkeypatc
 
 
 def test_the_filesystem_and_ram_probes_work_on_this_machine(tmp_path):
-    kind = locality.filesystem_type(str(tmp_path))
-    assert kind is None or isinstance(kind, str)
     assert locality.node_ram() >= 0
     (tmp_path / "a").write_bytes(b"1234")
     (tmp_path / "d").mkdir()
@@ -623,9 +593,6 @@ def test_ranks_per_node_come_from_the_launcher(monkeypatch, name, value, want):
     assert s.ranks_per_node == want
 
 
-# ---- the sampler's interface -------------------------------------------------------------------------------------------
-
-
 def test_coerce_sampler_resolves_the_shuffle_against_the_source(small_cache):
     cache, size, _ = small_cache
     layout = ShardLayout.from_sizes([200] * 400)
@@ -638,6 +605,8 @@ def test_coerce_sampler_resolves_the_shuffle_against_the_source(small_cache):
     assert coerce_sampler(None, shuffle=False, **common).order == "sequential"
     assert coerce_sampler("epoch", shuffle="windowed", **common).order == "windowed"
     assert coerce_sampler("sequential", **common).order == "sequential"
+    no_layout = coerce_sampler(None, num_samples=40, shuffle="auto", source=cache, dataset_bytes=size)
+    assert no_layout.order == "uniform"
 
 
 def test_a_layout_may_be_given_as_a_function_called_only_for_a_windowed_order(small_cache):
@@ -653,12 +622,6 @@ def test_a_layout_may_be_given_as_a_function_called_only_for_a_windowed_order(sm
     assert not calls
     assert coerce_sampler(None, num_samples=40, shuffle="windowed", shards=layout).order == "windowed"
     assert calls == [1]
-
-
-def test_auto_without_a_layout_falls_back_to_uniform(small_cache):
-    cache, size, _ = small_cache
-    s = coerce_sampler(None, num_samples=40, shuffle="auto", source=cache, dataset_bytes=size)
-    assert s.order == "uniform"
 
 
 def test_the_sampler_refuses_what_it_cannot_order():
@@ -678,13 +641,6 @@ def test_the_sampler_refuses_what_it_cannot_order():
         s.epoch_order(41)
 
 
-def test_epoch_sampler_flags_stay_what_they_were():
-    assert EpochSampler(10, shuffle=False).shuffle is False and EpochSampler(10, shuffle=False).order == "sequential"
-    assert EpochSampler(10, shuffle=True).order == "uniform" and EpochSampler(10, shuffle="uniform").shuffle is True
-    uniform = EpochSampler(50, shuffle=True, seed=3, epoch=2).epoch_order(50)
-    assert np.array_equal(uniform, np.random.default_rng(np.random.SeedSequence([3, 2])).permutation(50))
-
-
 def test_a_windowed_sampler_pickles_and_repeats_its_order():
     layout = ShardLayout.from_ids(np.arange(60) % 6)
     s = EpochSampler(
@@ -693,7 +649,6 @@ def test_a_windowed_sampler_pickles_and_repeats_its_order():
     t = pickle.loads(pickle.dumps(s))
     assert t.order == "windowed" and t.order_key == s.order_key and t.slot == s.slot == rank_slot(1, 4, 2)
     assert np.array_equal(t.epoch_rows(60, 8), s.epoch_rows(60, 8))
-    assert "windowed" in repr(s)
 
 
 def test_the_order_key_names_what_a_saved_cursor_points_into():

@@ -127,44 +127,24 @@ def _tensors(obj):
     return out
 
 
-MAKERS = {"volume-bytes": _volume_bytes, "jpeg-clips": _jpeg_clips, "h264-clips": _h264_clips}
-SRC_MAKERS = {"view": _view_batch, "hybrid": _hybrid_batch}
+MAKERS = [_volume_bytes, _jpeg_clips, _h264_clips, _view_batch, _hybrid_batch]
 
 
-@pytest.mark.parametrize("packed", [False, True], ids=["plain", "packed"])
-@pytest.mark.parametrize("kind", MAKERS)
-def test_every_tensor_of_a_staged_batch_is_pinned_and_unchanged(fake_pinning, kind, packed):
+@pytest.mark.parametrize("make", MAKERS, ids=lambda m: m.__name__.strip("_"))
+def test_every_tensor_of_a_staged_batch_is_pinned_and_unchanged_plain_or_packed(fake_pinning, make):
     pinned, _ = fake_pinning
-    make = MAKERS[kind]
-    want, got = make(3), make(3)
-    if packed:
-        got = pack_staged(got)
-        assert isinstance(got, PackedStaged), "the small tensors travel as one buffer"
-    out = got.pin_memory()
-    assert isinstance(out, StagedBatch) and out.kind == "codec" and out.index == 3
-    tensors = _tensors(out)
-    assert tensors and all(t.untyped_storage().data_ptr() in pinned for t in tensors), "every tensor is page-locked"
-    for a, b in zip(_tensors(want), tensors):
-        assert a.dtype == b.dtype and torch.equal(a, b)
-
-
-@pytest.mark.parametrize("packed", [False, True], ids=["plain", "packed"])
-@pytest.mark.parametrize("kind", SRC_MAKERS)
-def test_the_source_tensors_of_a_view_or_hybrid_batch_are_pinned_and_unchanged(fake_pinning, kind, packed):
-    pinned, _ = fake_pinning
-    make = SRC_MAKERS[kind]
-    want, got = make(5), make(5)
-    if packed:
-        got = pack_staged(got)
-        assert isinstance(got, PackedStaged)
-    out = got.pin_memory()
-    assert isinstance(out, StagedBatch) and out.kind == kind and out.index == 5
-    name = "image" if kind == "view" else "canvas"
-    assert out.src[name].untyped_storage().data_ptr() in pinned and out.src[name].is_pinned()
-    assert not out.src[name].is_cuda
-    for a, b in zip(_tensors(want), _tensors(out)):
-        assert a.dtype == b.dtype and torch.equal(a, b)
-    assert all(t.untyped_storage().data_ptr() in pinned for t in _tensors(out))
+    for packed in (False, True):
+        want, got = make(3), make(3)
+        if packed:
+            got = pack_staged(got)
+            assert isinstance(got, PackedStaged), "the small tensors travel as one buffer"
+        out = got.pin_memory()
+        assert isinstance(out, StagedBatch) and out.kind == want.kind and out.index == 3
+        tensors = _tensors(out)
+        assert tensors and all(t.untyped_storage().data_ptr() in pinned for t in tensors)
+        assert not any(t.is_cuda for t in tensors)
+        for a, b in zip(_tensors(want), tensors):
+            assert a.dtype == b.dtype and torch.equal(a, b)
 
 
 def test_staging_that_is_already_pinned_is_not_copied_again(fake_pinning, monkeypatch):

@@ -4,11 +4,14 @@ import pytest
 from stable_datasets.loading import ClassBalanced, ClipWindows, SamplingIndex, Uniform, Weighted
 
 
-def test_weighted_follows_weights():
+def test_weighted_follows_weights_and_uniform_is_seeded():
     index = SamplingIndex(np.arange(4), weight=np.array([0.0, 1.0, 3.0, 0.0]))
     rows = Weighted().draw(np.random.default_rng(0), index, 40_000)
     counts = np.bincount(rows, minlength=4) / len(rows)
     assert counts[0] == 0 and counts[3] == 0 and abs(counts[2] - 0.75) < 0.01
+    whole = SamplingIndex.whole(10)
+    a = Uniform().draw(np.random.default_rng(5), whole, 50)
+    assert np.array_equal(a, Uniform().draw(np.random.default_rng(5), whole, 50)) and a.max() < 10
 
 
 def test_class_balanced_draws_each_label_equally():
@@ -16,12 +19,6 @@ def test_class_balanced_draws_each_label_equally():
     rows = ClassBalanced().draw(np.random.default_rng(0), SamplingIndex(np.arange(100), label=label), 30_000)
     freq = np.bincount(label[rows]) / len(rows)
     assert np.allclose(freq, 1 / 3, atol=0.015)
-
-
-def test_uniform_is_seeded():
-    index = SamplingIndex.whole(10)
-    a = Uniform().draw(np.random.default_rng(5), index, 50)
-    assert np.array_equal(a, Uniform().draw(np.random.default_rng(5), index, 50)) and a.max() < 10
 
 
 def test_clip_windows_strided_every_start():
@@ -52,14 +49,11 @@ def test_clip_windows_start_is_seeded_and_fits():
     assert w.start(np.random.default_rng(1), np.array([5]), np.array([12])).tolist() == [5]  # exactly one window
 
 
-def test_clip_windows_errors():
+def test_bad_windows_indexes_and_samplers():
     with pytest.raises(ValueError, match="no video has"):
         ClipWindows(frames=8).index([3, 4])
     with pytest.raises(ValueError, match="mode"):
         ClipWindows(frames=2, mode="all")
-
-
-def test_bad_indexes_and_samplers():
     with pytest.raises(ValueError, match="rows"):
         SamplingIndex(np.arange(3), label=np.arange(2))
     with pytest.raises(ValueError, match=">= 0"):

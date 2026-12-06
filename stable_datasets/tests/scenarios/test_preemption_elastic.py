@@ -1,11 +1,4 @@
-"""Slurm-style preemption and elastic restart, end to end.
-
-A job trains, is killed mid-epoch (its iterators and loaders are simply dropped), and a *new* process-equivalent set of
-loaders resumes from the checkpointed ``state_dict()``. The oracle is the uninterrupted run of the same loader with
-``workers=0``: sampling and augmentation are stateless per sample, so the resumed run must reproduce the remaining
-samples and their augmentation tensors bit for bit, with no sample dropped or repeated, whatever topology it restarts
-with. Ranks are simulated by one loader per rank, advanced in lockstep like DDP.
-"""
+"""Slurm-style preemption and elastic restart, end to end."""
 
 from __future__ import annotations
 
@@ -20,7 +13,6 @@ from stable_datasets.tests.scenarios import _support as S
 SEED = S.SEED
 
 
-# -- (a) identical topology ---------------------------------------------------------------------------------------
 def test_midepoch_preemption_restart_is_bit_exact_with_identical_topology(image_ds, make_loader):
     ws, bs, k = 2, 4, 3
     tf = lambda: S.dino_tf(24, 12)  # noqa: E731  (2 global + 6 local views per sample)
@@ -46,7 +38,6 @@ def test_midepoch_preemption_restart_is_bit_exact_with_identical_topology(image_
     assert all(s["samples_consumed"] == 50 for s in final), "the resumed epoch ran to its end"
 
 
-# -- (b) elastic topology -------------------------------------------------------------------------------------------
 def test_elastic_restarts_change_world_size_batch_size_and_workers(small_image_ds, make_loader):
     n = 192
     tf = lambda: S.aug_tf(8)  # noqa: E731
@@ -78,7 +69,6 @@ def test_elastic_restarts_change_world_size_batch_size_and_workers(small_image_d
     S.assert_samples_equal(got, want, "every sample keeps its augmentation across 2 -> 4 -> 1 ranks")
 
 
-# -- (c) crash rollback to a periodic checkpoint ------------------------------------------------------------------
 def test_crash_rolls_back_to_an_earlier_periodic_checkpoint(image_ds, make_loader):
     bs, every, crash_at = 4, 2, 5
     tf = lambda: S.jepa_tf(32, 8, 0.25)  # noqa: E731  (PatchMask draws a different subset for every sample)
@@ -110,7 +100,6 @@ def test_crash_rolls_back_to_an_earlier_periodic_checkpoint(image_ds, make_loade
     S.assert_partition([seen[:2], after_older], 50)
 
 
-# -- (d) Lightning / SPT resume order ------------------------------------------------------------------------------
 class DataModule:
     """The slice of a Lightning ``LightningDataModule`` that checkpoints the loader."""
 
@@ -191,7 +180,6 @@ def test_lightning_resume_order_load_state_dict_then_idempotent_set_epoch(image_
     S.assert_batches_equal(S.drain(fifth.loader), want[2], "a finished epoch resumes in epoch + 1")
 
 
-# -- (e) independent validation loader ----------------------------------------------------------------------------
 def _val_tf():
     return T.Compose(T.CenterCrop(24), T.Normalize())
 

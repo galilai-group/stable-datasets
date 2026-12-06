@@ -26,29 +26,28 @@ def _tf(**kw):
     return T.Compose(T.RandomCrop(16), lambda x: x * 0.5, **kw)
 
 
-@pytest.mark.parametrize("reference", [False, True])
-def test_loader_warns_once_for_fusion_breaks_by_default(ds, reference):
-    with pytest.warns(T.FusionBreakWarning, match="<lambda>") as rec:
-        loader = ds.loader(4, transforms=_tf(), shuffle=False, reference=reference)
-    assert len([w for w in rec if issubclass(w.category, T.FusionBreakWarning)]) == 1
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", T.FusionBreakWarning)
-        batches = list(loader)  # no per-batch spam
-    assert len(batches) == 2 and batches[0]["image"].shape == (4, 3, 16, 16)
+def test_loader_warns_once_for_fusion_breaks_by_default(ds):
+    for reference in (False, True):
+        with pytest.warns(T.FusionBreakWarning, match="<lambda>") as rec:
+            loader = ds.loader(4, transforms=_tf(), shuffle=False, reference=reference)
+        assert len([w for w in rec if issubclass(w.category, T.FusionBreakWarning)]) == 1
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", T.FusionBreakWarning)
+            batches = list(loader)  # no per-batch spam
+        assert len(batches) == 2 and batches[0]["image"].shape == (4, 3, 16, 16)
 
 
-@pytest.mark.parametrize("entry", ["loader", "from_dataset", "compose_flag"])
-def test_warn_fusion_breaks_false_is_silent_everywhere(ds, entry):
+def test_warn_fusion_breaks_false_is_silent_everywhere(ds):
     with warnings.catch_warnings():
         warnings.simplefilter("error", T.FusionBreakWarning)
-        if entry == "loader":
-            loader = ds.loader(4, transforms=_tf(), warn_fusion_breaks=False)
-        elif entry == "from_dataset":
-            loader = PlanLoader.from_dataset(ds, 4, transforms=_tf(), warn_fusion_breaks=False)
-        else:
-            loader = ds.loader(4, transforms=_tf(warn_fusion_breaks=False))
-        assert loader.warn_fusion_breaks is (entry == "compose_flag")
-        assert len(list(loader)) == 2
+        loaders = [
+            ds.loader(4, transforms=_tf(), warn_fusion_breaks=False),
+            PlanLoader.from_dataset(ds, 4, transforms=_tf(), warn_fusion_breaks=False),
+            ds.loader(4, transforms=_tf(warn_fusion_breaks=False)),
+        ]
+        for loader in loaders:
+            assert len(list(loader)) == 2
+    assert [loader.warn_fusion_breaks for loader in loaders] == [False, False, True]
 
 
 def test_loader_lowers_external_callables_with_zero_warnings(ds):

@@ -1,9 +1,12 @@
+import gzip
 import hashlib
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from stable_datasets.core import utils
 from stable_datasets.core.dataset import StableDataset, StableDatasetDict
@@ -179,25 +182,33 @@ class _TinyArchiveBuilder(BaseDatasetBuilder):
             yield i, {"x": i}
 
 
-def test_base_builder_returns_datasetdict_when_split_is_none(tmp_path):
-    ds = _TinyLocalBuilder(split=None, processed_cache_dir=str(tmp_path))
-    assert isinstance(ds, StableDatasetDict)
-    assert set(ds.keys()) == {"train", "test"}
+def _dummy_builder(**attrs):
+    """A BaseDatasetBuilder subclass with a one-int-column schema; ``attrs`` override the class body."""
+
+    def _info(self):
+        return DatasetInfo(features=Features({"x": Value("int32")}))
+
+    def _iter_examples(self, data_path, split):
+        yield 0, {"x": 0}
+
+    return type("_Dummy", (BaseDatasetBuilder,), {"_info": _info, "_iter_examples": _iter_examples, **attrs})
 
 
-def test_base_builder_returns_dataset_when_split_is_set(tmp_path):
-    ds = _TinyLocalBuilder(split="train", processed_cache_dir=str(tmp_path))
-    assert isinstance(ds, StableDataset)
-    assert len(ds) == 3
+def test_base_builder_returns_a_dict_without_a_split_and_a_dataset_with_one(tmp_path):
+    both = _TinyLocalBuilder(split=None, processed_cache_dir=str(tmp_path))
+    assert isinstance(both, StableDatasetDict) and set(both.keys()) == {"train", "test"}
+    one = _TinyLocalBuilder(split="train", processed_cache_dir=str(tmp_path))
+    assert isinstance(one, StableDataset) and len(one) == 3
+    assert one.download()._stable_datasets_processed_cache_dir == tmp_path
+    assert [d for d in tmp_path.iterdir() if d.is_dir()]
 
 
 def test_base_builder_allows_runtime_source_override(tmp_path):
     ds = _TinyDynamicSourceBuilder(split="train", processed_cache_dir=str(tmp_path))
-    assert isinstance(ds, StableDataset)
-    assert len(ds) == 1
+    assert isinstance(ds, StableDataset) and len(ds) == 1
 
 
-def test_base_builder_decode_video_constructor_sugar(tmp_path):
+def test_base_builder_decode_video_constructor_sugar_and_datasetdict(tmp_path):
     video_path = tmp_path / "clip.mp4"
     video_path.write_bytes(b"builder video")
 
@@ -206,119 +217,92 @@ def test_base_builder_decode_video_constructor_sugar(tmp_path):
 
     config = VideoDecodeConfig(num_frames=1, decode_fn=decode_fn)
     via_constructor = _TinyVideoBuilder(
-        video_path,
-        split="train",
-        processed_cache_dir=tmp_path / "processed_a",
-        decode_video=config,
+        video_path, split="train", processed_cache_dir=tmp_path / "processed_a", decode_video=config
     )
     via_method = _TinyVideoBuilder(
-        video_path,
-        split="train",
-        processed_cache_dir=tmp_path / "processed_b",
+        video_path, split="train", processed_cache_dir=tmp_path / "processed_b"
     ).set_video_decode(config)
-
     assert via_constructor[0]["video"] == via_method[0]["video"] == "1:builder video"
 
-
-def test_base_builder_decode_video_applies_to_datasetdict(tmp_path):
-    video_path = tmp_path / "clip.mp4"
-    video_path.write_bytes(b"builder video")
-
-    def decode_fn(ref, config, *, row=None, sample_index=None):
-        return f"split-value:{row['x']}"
-
-    datasets = _TinyVideoBuilder(
-        video_path,
-        split=None,
-        processed_cache_dir=tmp_path / "processed",
-        decode_video=VideoDecodeConfig(num_frames=1, decode_fn=decode_fn),
-    )
-
-    assert datasets["train"][0]["video"] == "split-value:1"
-    assert datasets["test"][0]["video"] == "split-value:2"
-
-
-def test_base_builder_decode_video_rejects_non_video_dataset(tmp_path):
+    datasets = _TinyVideoBuilder(video_path, split=None, processed_cache_dir=tmp_path / "all", decode_video=config)
+    assert datasets["train"][0]["video"] == "1:builder video" and datasets["test"][0]["video"] == "2:builder video"
     with pytest.raises(ValueError, match="must exist and be a Video feature"):
-        _TinyLocalBuilder(
-            split="train",
-            processed_cache_dir=tmp_path,
-            decode_video=VideoDecodeConfig(num_frames=1),
-        )
+        _TinyLocalBuilder(split="train", processed_cache_dir=tmp_path, decode_video=config)
 
 
-def test_base_builder_processed_cache_dir_is_used(tmp_path):
-    ds = _TinyLocalBuilder(split="train", processed_cache_dir=str(tmp_path)).download()
-    # Verify that sharded cache directories were created in the specified directory.
-    shard_dirs = [d for d in tmp_path.iterdir() if d.is_dir()]
-    assert len(shard_dirs) > 0
-
-    # stable-datasets also exposes the processed cache location as a convenience attribute.
-    assert getattr(ds, "_stable_datasets_processed_cache_dir") == tmp_path
-
-
-def test_base_builder_passes_download_dir_to_bulk_download(tmp_path, monkeypatch):
-    import stable_datasets.core.utils as utils
-
+@pytest.fixture
+def downloaded_urls(tmp_path, monkeypatch):
+    """Replaces ``bulk_download`` with a fake that records the (deduplicated) specs it was asked for."""
     seen = {}
 
-    def _fake_bulk_download(urls, dest_folder, checksums=None):
-        seen["dest_folder"] = str(dest_folder)
-        # Return fake local paths; _iter_examples ignores data_path.
-        return [tmp_path / f"fake_{i}.bin" for i in range(len(list(urls)))]
+    def fake(urls, dest_folder, checksums=None):
+        urls = list(urls)
+        seen.update(urls=urls, dest_folder=str(dest_folder))
+        return [tmp_path / f"fake_{i}.bin" for i in range(len(urls))]
 
-    monkeypatch.setattr(utils, "bulk_download", _fake_bulk_download)
+    monkeypatch.setattr(utils, "bulk_download", fake)
+    return seen
 
+
+def test_base_builder_passes_download_dir_to_bulk_download(tmp_path, downloaded_urls):
     download_dir = tmp_path / "raw_downloads"
-    _ = _TinyBaseSplitBuilder(
-        split="train",
-        processed_cache_dir=str(tmp_path / "processed"),
-        download_dir=str(download_dir),
+    _TinyBaseSplitBuilder(
+        split="train", processed_cache_dir=str(tmp_path / "processed"), download_dir=str(download_dir)
     ).download()
-    assert seen["dest_folder"] == str(download_dir)
+    assert downloaded_urls["dest_folder"] == str(download_dir)
 
 
-def test_normalize_download_info_from_string():
-    info = BaseDatasetBuilder._normalize_download_info("https://example.com/file.bin")
-    assert isinstance(info, DownloadInfo)
-    assert info.url == "https://example.com/file.bin"
-    assert info.fallbacks == []
+@pytest.mark.parametrize(
+    ("builder", "kinds", "fallbacks"),
+    [
+        (_dummy_builder(VERSION=Version("0.0.0"), SOURCE=_TinyBaseSplitBuilder.SOURCE), 2, [[], []]),
+        (_TinyFallbackSplitBuilder, 1, [["https://mirror.example.com/file.bin"]]),
+        (_TinyMixedAssetBuilder, 2, [[], ["https://mirror.example.com/test.bin"]]),
+    ],
+    ids=["plain", "duplicate-fallback-spec", "mixed"],
+)
+def test_base_builder_normalizes_and_deduplicates_asset_specs(tmp_path, downloaded_urls, builder, kinds, fallbacks):
+    inst = object.__new__(builder)
+    inst._raw_download_dir = tmp_path
+    inst.__init__()
+    inst._split_generators()
+    specs = downloaded_urls["urls"]
+    assert len(specs) == kinds and all(isinstance(spec, DownloadInfo) for spec in specs)
+    assert [spec.fallbacks for spec in specs] == fallbacks
 
 
-def test_normalize_download_info_preserves_explicit_downloadinfo():
-    explicit = DownloadInfo(url="https://example.com/file.bin", fallbacks=["https://mirror.example.com/file.bin"])
-    normalized = BaseDatasetBuilder._normalize_download_info(explicit)
-    assert normalized is explicit
+def test_base_builder_dedupes_one_url_shared_by_splits_and_maps_val_to_validation(tmp_path, downloaded_urls):
+    shared = SimpleNamespace(url="https://example.com/file.bin")
+    source = DatasetSource(
+        homepage="https://example.com",
+        citation="TBD",
+        assets={"val": shared.url, "test": shared.url},
+    )
+    inst = object.__new__(_dummy_builder(VERSION=Version("0.0.0"), SOURCE=source))
+    inst._raw_download_dir = tmp_path
+    inst.__init__()
+    splits = inst._split_generators()
+    assert [d.url for d in downloaded_urls["urls"]] == [shared.url]
+    assert {g.name for g in splits} == {Split.VALIDATION, Split.TEST}
 
 
-def test_base_builder_requires_version():
+def test_base_builder_rejects_invalid_declarations(tmp_path):
     with pytest.raises(TypeError):
-
-        class _MissingVersion(BaseDatasetBuilder):
-            SOURCE = DatasetSource(
-                homepage="https://example.com",
-                citation="TBD",
-                assets={"train": "https://example.com/train.bin"},
-            )
-
-            def _info(self):
-                return DatasetInfo(features=Features({"x": Value("int32")}))
-
-            def _iter_examples(self, data_path, split):
-                yield 0, {"x": 0}
-
-
-def test_base_builder_requires_source_or_source_override():
+        _dummy_builder(SOURCE=_TinyBaseSplitBuilder.SOURCE)  # no VERSION
     with pytest.raises(TypeError):
-
-        class _MissingSource(BaseDatasetBuilder):
-            VERSION = Version("0.0.0")
-
-            def _info(self):
-                return DatasetInfo(features=Features({"x": Value("int32")}))
-
-            def _iter_examples(self, data_path, split):
-                yield 0, {"x": 0}
+        _dummy_builder(VERSION=Version("0.0.0"))  # neither SOURCE nor _source()
+    with pytest.raises(TypeError, match="DatasetSource"):
+        _dummy_builder(VERSION=Version("0.0.0"), SOURCE={"homepage": "https://example.com", "citation": "TBD"})
+    bad = _dummy_builder(
+        VERSION=Version("0.0.0"), _source=lambda self: {"homepage": "x", "citation": "y", "assets": {}}
+    )
+    with pytest.raises(TypeError):
+        bad(split="train", processed_cache_dir=str(tmp_path))
+    empty = _dummy_builder(
+        VERSION=Version("0.0.0"), SOURCE=DatasetSource(homepage="https://example.com", citation="TBD", assets={})
+    )
+    with pytest.raises(ValueError):
+        empty(split="train", processed_cache_dir=str(tmp_path)).download()
 
 
 def test_dataset_source_validates_its_fields():
@@ -337,676 +321,175 @@ def test_dataset_source_validates_its_fields():
         DatasetSource(homepage="https://example.com", assets={})
 
 
-def test_base_builder_rejects_a_dict_source():
-    with pytest.raises(TypeError, match="DatasetSource"):
-
-        class _DictSource(BaseDatasetBuilder):
-            VERSION = Version("0.0.0")
-            SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
-
-
-def test_base_builder_source_override_must_return_a_dataset_source(tmp_path):
-    class _BadSource(BaseDatasetBuilder):
-        VERSION = Version("0.0.0")
-
-        def _source(self):
-            return {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
-
-        def _info(self):
-            return DatasetInfo(features=Features({"x": Value("int32")}))
-
-        def _iter_examples(self, data_path, split):
-            yield 0, {"x": 0}
-
-    with pytest.raises(TypeError):
-        _BadSource(split="train", processed_cache_dir=str(tmp_path))
-
-
-def test_base_builder_empty_urls_raises(tmp_path):
-    class _EmptyUrls(BaseDatasetBuilder):
-        VERSION = Version("0.0.0")
-        SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
-
-        def _info(self):
-            return DatasetInfo(features=Features({"x": Value("int32")}))
-
-        def _iter_examples(self, data_path, split):
-            yield 0, {"x": 0}
-
-    with pytest.raises(ValueError):
-        _EmptyUrls(split="train", processed_cache_dir=str(tmp_path)).download()
-
-
-def test_base_builder_maps_val_to_validation(monkeypatch, tmp_path):
-    import stable_datasets.core.utils as utils
-
-    class _ValSplit(BaseDatasetBuilder):
-        VERSION = Version("0.0.0")
-        SOURCE = DatasetSource(
-            homepage="https://example.com",
-            citation="TBD",
-            assets={"val": "https://example.com/all.bin"},
-        )
-
-        def _info(self):
-            return DatasetInfo(features=Features({"x": Value("int32")}))
-
-        def _iter_examples(self, data_path, split):
-            yield 0, {"x": 0}
-
-    def _fake_bulk_download(urls, dest_folder, checksums=None):
-        return [tmp_path / "fake.bin" for _ in list(urls)]
-
-    monkeypatch.setattr(utils, "bulk_download", _fake_bulk_download)
-
-    # Bypass __new__; directly test split generator mapping.
-    inst = object.__new__(_ValSplit)
-    inst._raw_download_dir = tmp_path
-    inst.__init__()
-    splits = inst._split_generators()
-    assert len(splits) == 1
-    assert splits[0].name == Split.VALIDATION
-
-
-def test_base_builder_deduplicates_urls(monkeypatch, tmp_path):
-    import stable_datasets.core.utils as utils
-
-    class _SharedUrl(BaseDatasetBuilder):
-        VERSION = Version("0.0.0")
-        SOURCE = DatasetSource(
-            homepage="https://example.com",
-            citation="TBD",
-            assets={"train": "https://example.com/file.bin", "test": "https://example.com/file.bin"},
-        )
-
-        def _info(self):
-            return DatasetInfo(features=Features({"x": Value("int32")}))
-
-        def _iter_examples(self, data_path, split):
-            yield 0, {"x": 0}
-
-    seen = {}
-
-    def _fake_bulk_download(urls, dest_folder, checksums=None):
-        urls = list(urls)
-        seen["urls"] = urls
-        return [tmp_path / f"fake_{i}.bin" for i in range(len(urls))]
-
-    monkeypatch.setattr(utils, "bulk_download", _fake_bulk_download)
-
-    inst = object.__new__(_SharedUrl)
-    inst._raw_download_dir = tmp_path
-    inst.__init__()
-    _ = inst._split_generators()
-    assert len(seen["urls"]) == 1
-    assert isinstance(seen["urls"][0], DownloadInfo)
-    assert seen["urls"][0].url == "https://example.com/file.bin"
-
-
-def test_base_builder_deduplicates_downloadinfo_specs(monkeypatch, tmp_path):
-    import stable_datasets.core.utils as utils
-
-    seen = {}
-
-    def _fake_bulk_download(urls, dest_folder, checksums=None):
-        urls = list(urls)
-        seen["urls"] = urls
-        return [tmp_path / f"fake_{i}.bin" for i in range(len(urls))]
-
-    monkeypatch.setattr(utils, "bulk_download", _fake_bulk_download)
-
-    inst = object.__new__(_TinyFallbackSplitBuilder)
-    inst._raw_download_dir = tmp_path
-    inst.__init__()
-    _ = inst._split_generators()
-    assert len(seen["urls"]) == 1
-    assert isinstance(seen["urls"][0], DownloadInfo)
-    assert seen["urls"][0].fallbacks == ["https://mirror.example.com/file.bin"]
-
-
-def test_base_builder_accepts_mixed_asset_specs(monkeypatch, tmp_path):
-    import stable_datasets.core.utils as utils
-
-    seen = {}
-
-    def _fake_bulk_download(urls, dest_folder, checksums=None):
-        urls = list(urls)
-        seen["urls"] = urls
-        return [tmp_path / f"fake_{i}.bin" for i in range(len(urls))]
-
-    monkeypatch.setattr(utils, "bulk_download", _fake_bulk_download)
-
-    inst = object.__new__(_TinyMixedAssetBuilder)
-    inst._raw_download_dir = tmp_path
-    inst.__init__()
-    _ = inst._split_generators()
-    assert [type(url).__name__ for url in seen["urls"]] == ["DownloadInfo", "DownloadInfo"]
-
-
-# STABLE_DATASETS_CACHE_DIR env variable tests
-
-
-def test_get_cache_dir_returns_default_when_env_unset(monkeypatch):
+def test_cache_dirs_follow_the_env_var_and_default_to_the_home_directory(monkeypatch):
     monkeypatch.delenv(utils.CACHE_DIR_ENV_VAR, raising=False)
     assert utils._get_cache_dir() == utils.DEFAULT_CACHE_DIR
-
-
-def test_get_cache_dir_returns_env_value_when_set(monkeypatch):
-    monkeypatch.setenv(utils.CACHE_DIR_ENV_VAR, "/tmp/my_cache")
-    assert utils._get_cache_dir() == "/tmp/my_cache"
-
-
-def test_default_dest_folder_respects_env(monkeypatch):
-    custom = "/tmp/custom_stable"
-    monkeypatch.setenv(utils.CACHE_DIR_ENV_VAR, custom)
-    assert utils._default_dest_folder() == Path(custom) / "downloads"
-
-
-def test_default_processed_cache_dir_respects_env(monkeypatch):
-    custom = "/tmp/custom_stable"
-    monkeypatch.setenv(utils.CACHE_DIR_ENV_VAR, custom)
-    assert utils._default_processed_cache_dir() == Path(custom) / "processed"
-
-
-def test_default_dest_folder_uses_default_when_env_unset(monkeypatch):
-    monkeypatch.delenv(utils.CACHE_DIR_ENV_VAR, raising=False)
-    expected = Path.home() / ".stable-datasets" / "downloads"
-    assert utils._default_dest_folder() == expected
-
-
-def test_default_processed_cache_dir_uses_default_when_env_unset(monkeypatch):
-    monkeypatch.delenv(utils.CACHE_DIR_ENV_VAR, raising=False)
-    expected = Path.home() / ".stable-datasets" / "processed"
-    assert utils._default_processed_cache_dir() == expected
-
-
-def test_env_cache_dir_with_tilde_expansion(monkeypatch):
+    assert utils._default_dest_folder() == Path.home() / ".stable-datasets" / "downloads"
+    assert utils._default_processed_cache_dir() == Path.home() / ".stable-datasets" / "processed"
+    monkeypatch.setenv(utils.CACHE_DIR_ENV_VAR, "/tmp/custom_stable")
+    assert utils._get_cache_dir() == "/tmp/custom_stable"
+    assert utils._default_dest_folder() == Path("/tmp/custom_stable") / "downloads"
+    assert utils._default_processed_cache_dir() == Path("/tmp/custom_stable") / "processed"
     monkeypatch.setenv(utils.CACHE_DIR_ENV_VAR, "~/my_datasets_cache")
-    expected = Path.home() / "my_datasets_cache" / "downloads"
-    assert utils._default_dest_folder() == expected
+    assert utils._default_dest_folder() == Path.home() / "my_datasets_cache" / "downloads"
 
 
-class _FakeRaw:
-    """Stand-in for ``response.raw``: ``download`` streams the bytes from it undecoded."""
+class _ScriptedResponse:
+    """A ``requests`` response; ``body`` is what the server sent, ``decoded`` what ``iter_content`` would give."""
 
-    def __init__(self, chunks):
-        self.chunks = chunks
+    def __init__(self, status_code, body=b"", headers=None, decoded=None):
+        self.status_code, self.body, self.decoded = status_code, body, decoded
+        self.headers = {"content-length": str(len(body)), **(headers or {})}
 
-    def stream(self, amt, decode_content=None):
-        return iter(self.chunks)
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code}", response=self)
 
+    def iter_content(self, chunk_size=8192):
+        return iter([self.body if self.decoded is None else self.decoded])
 
-def test_download_resume_sends_range_header(tmp_path, monkeypatch):
-    """When a .tmp file exists, download should send a Range header."""
-    from stable_datasets.core.utils import download
+    @property
+    def raw(self):
+        body = self.body
+        return SimpleNamespace(stream=lambda *args, **kwargs: iter([body]))
 
-    dest_folder = tmp_path / "downloads"
-    dest_folder.mkdir()
+    def __enter__(self):
+        return self
 
-    # Pre-create a partial .tmp file
-    url = "https://example.com/file.bin"
-    p = Path("file.bin")
-    h = hashlib.sha256(url.encode("utf-8")).hexdigest()[:10]
-    tmp_file = dest_folder / f"{p.stem}.{h}{p.suffix}.tmp"
-    tmp_file.write_bytes(b"partial")
-
-    seen_headers = {}
-
-    class FakeResponse:
-        status_code = 200
-        headers = {"content-length": "100"}
-
-        def raise_for_status(self):
-            pass
-
-        raw = _FakeRaw([b"x" * 100])
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    class FakeSession:
-        def __init__(self):
-            self.headers = {}
-
-        def update(self, d):
-            self.headers.update(d)
-
-        def get(self, url, stream=True, allow_redirects=True, timeout=None, headers=None):
-            seen_headers.update(headers or {})
-            return FakeResponse()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    FakeSession.headers = MagicMock()
-    FakeSession.headers.update = lambda d: None
-
-    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.core.utils.FileLock"):
-            try:
-                download(url, dest_folder=dest_folder, progress_bar=False)
-            except Exception:
-                pass  # We only care about the Range header
-
-    assert "Range" in seen_headers
-    assert seen_headers["Range"] == f"bytes={len(b'partial')}-"
+    def __exit__(self, *a):
+        pass
 
 
-def test_download_resume_fallback_on_200(tmp_path, monkeypatch):
-    """When server returns 200 (ignoring Range), download starts over."""
-    from stable_datasets.core.utils import download
+class _ScriptedSession:
+    """Plays the scripted responses (or raises the scripted errors) in order, recording each request."""
 
-    dest_folder = tmp_path / "downloads"
-    dest_folder.mkdir()
+    def __init__(self, script):
+        self.script = list(script)
+        self.urls, self.requests = [], []
+        self.headers = {}
 
-    url = "https://example.com/file2.bin"
-    p = Path("file2.bin")
-    h = hashlib.sha256(url.encode("utf-8")).hexdigest()[:10]
-    dest = dest_folder / f"{p.stem}.{h}{p.suffix}"
-    # Ensure no leftover dest
-    if dest.exists():
-        dest.unlink()
+    def get(self, url, headers=None, **kwargs):
+        self.urls.append(url)
+        self.requests.append(dict(headers or {}))
+        step = self.script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
 
-    content = b"fullcontent"
+    def __enter__(self):
+        return self
 
-    class FakeResponse:
-        status_code = 200
-        headers = {"content-length": str(len(content))}
-
-        def raise_for_status(self):
-            pass
-
-        raw = _FakeRaw([content])
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    class FakeSession:
-        headers = {}
-
-        def update(self, d):
-            pass
-
-        def get(self, url, **kwargs):
-            return FakeResponse()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    FakeSession.headers = MagicMock()
-    FakeSession.headers.update = lambda d: None
-
-    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.core.utils.FileLock"):
-            result = download(url, dest_folder=dest_folder, progress_bar=False)
-
-    # File should contain the full content (not appended)
-    assert result.read_bytes() == content
+    def __exit__(self, *a):
+        pass
 
 
-def test_download_keeps_bytes_of_content_encoded_file(tmp_path):
-    """A .tgz served with ``Content-Encoding: gzip`` is saved as sent, not decompressed."""
-    import gzip
+URL = "https://example.com/file.bin"
+COMPLETE = b"complete-file"
 
-    from stable_datasets.core.utils import download
 
-    url = "https://example.com/archive.tgz"
-    tar_bytes = b"tar archive contents " * 50
-    sent = gzip.compress(tar_bytes)
-
-    class FakeResponse:
-        status_code = 200
-        headers = {"content-length": str(len(sent)), "content-encoding": "gzip"}
-        raw = _FakeRaw([sent])
-
-        def raise_for_status(self):
-            pass
-
-        def iter_content(self, chunk_size=8192):
-            # What requests yields: the body decompressed per Content-Encoding.
-            return iter([tar_bytes])
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    class FakeSession:
-        def __init__(self):
-            self.headers = {}
-
-        def get(self, url, **kwargs):
-            return FakeResponse()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    session = FakeSession()
+def _download(tmp_path, script, *, partial=None, url=URL, **kwargs):
+    """Run ``download`` against scripted responses; ``partial`` pre-creates the ``.tmp`` file of an earlier attempt."""
+    if partial is not None:
+        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:10]
+        (tmp_path / f"file.{digest}.bin.tmp").write_bytes(partial)
+    session = _ScriptedSession(script)
     with patch("stable_datasets.core.utils.requests.Session", return_value=session):
-        with patch("stable_datasets.core.utils.FileLock"):
-            result = download(url, dest_folder=tmp_path, progress_bar=False)
-
-    assert result.read_bytes() == sent
-    # Hosts that compress on the fly are asked for the plain file instead.
-    assert session.headers["Accept-Encoding"] == "identity"
-
-
-def test_download_uses_fallback_url(tmp_path):
-    from stable_datasets.core.utils import download
-
-    dest_folder = tmp_path / "downloads"
-    dest_folder.mkdir()
-
-    primary = "https://primary.example.com/file.bin"
-    fallback = "https://mirror.example.com/file.bin"
-    content = b"fallback-content"
-    seen = []
-
-    class FakeResponse:
-        status_code = 200
-        headers = {"content-length": str(len(content))}
-
-        def raise_for_status(self):
-            pass
-
-        raw = _FakeRaw([content])
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    class FakeSession:
-        def __init__(self):
-            self.headers = {}
-
-        def get(self, url, **kwargs):
-            seen.append(url)
-            if url == primary:
-                raise RuntimeError("primary down")
-            return FakeResponse()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.core.utils.FileLock"):
-            result = download(primary, dest_folder=dest_folder, progress_bar=False, fallbacks=[fallback])
-
-    assert seen == [primary, fallback]
-    assert result.read_bytes() == content
-
-
-def test_download_raises_aggregated_error_when_all_candidates_fail(tmp_path):
-    from stable_datasets.core.utils import download
-
-    dest_folder = tmp_path / "downloads"
-    dest_folder.mkdir()
-
-    primary = "https://primary.example.com/file.bin"
-    fallback = "https://mirror.example.com/file.bin"
-
-    class FakeSession:
-        def __init__(self):
-            self.headers = {}
-
-        def get(self, url, **kwargs):
-            raise RuntimeError(f"failed: {url}")
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.core.utils.FileLock"):
-            with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs"):
-                download(primary, dest_folder=dest_folder, progress_bar=False, fallbacks=[fallback])
-
-
-def _failing_session(errors):
-    """A fake ``requests.Session`` whose ``get`` raises each error in *errors* in turn."""
-    errors = list(errors)
-    seen = []
-
-    class FakeSession:
-        def __init__(self):
-            self.headers = {}
-
-        def get(self, url, **kwargs):
-            seen.append(url)
-            raise errors.pop(0)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    return FakeSession(), seen
+        return utils.download(url, dest_folder=tmp_path, progress_bar=False, **kwargs), session
 
 
 def _http_error(status):
-    import requests
-
-    response = MagicMock(status_code=status)
-    return requests.HTTPError(f"{status} error", response=response)
+    return requests.HTTPError(f"{status} error", response=MagicMock(status_code=status))
 
 
-def test_download_raises_host_unreachable_when_every_candidate_has_network_errors(tmp_path):
-    import requests
-
-    primary = "https://down.example.com/file.bin"
-    fallback = "https://also-down.example.com/file.bin"
-    session, seen = _failing_session([requests.ConnectionError("no route"), _http_error(503)])
-
-    # one attempt per URL: this checks how failures are classified, not the retries
-    with (
-        patch.object(utils, "_DOWNLOAD_ATTEMPTS", 1),
-        patch("stable_datasets.core.utils.requests.Session", return_value=session),
-    ):
-        with patch("stable_datasets.core.utils.FileLock"):
-            with pytest.raises(utils.HostUnreachableError, match="Failed to download from all candidate URLs"):
-                utils.download(primary, dest_folder=tmp_path, progress_bar=False, fallbacks=[fallback])
-
-    assert seen == [primary, fallback]
+@pytest.fixture
+def no_sleep(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(utils.time, "sleep", sleeps.append)
+    return sleeps
 
 
-def test_download_404_is_not_host_unreachable(tmp_path):
-    import requests
-
-    primary = "https://down.example.com/file.bin"
-    fallback = "https://moved.example.com/file.bin"
-    session, _ = _failing_session([requests.ConnectionError("no route"), _http_error(404)])
-
-    # one attempt per URL: this checks how failures are classified, not the retries
-    with (
-        patch.object(utils, "_DOWNLOAD_ATTEMPTS", 1),
-        patch("stable_datasets.core.utils.requests.Session", return_value=session),
-    ):
-        with patch("stable_datasets.core.utils.FileLock"):
-            with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs") as excinfo:
-                utils.download(primary, dest_folder=tmp_path, progress_bar=False, fallbacks=[fallback])
-
-    # A 404 means a URL is wrong, not that the host is down.
-    assert not isinstance(excinfo.value, utils.HostUnreachableError)
+def test_download_resumes_with_a_range_header_and_restarts_when_the_server_ignores_it(tmp_path):
+    result, session = _download(tmp_path, [_ScriptedResponse(200, b"fullcontent")], partial=b"partial")
+    assert session.requests == [{"Range": "bytes=7-"}]
+    assert result.read_bytes() == b"fullcontent", "a 200 answer replaces the partial file instead of appending"
 
 
-def test_download_validates_checksum_on_fallback(tmp_path):
-    from stable_datasets.core.utils import download
+def test_download_keeps_bytes_of_content_encoded_file(tmp_path):
+    sent = gzip.compress(b"tar archive contents " * 50)
+    response = _ScriptedResponse(200, sent, {"content-encoding": "gzip"}, decoded=b"decompressed")
+    result, session = _download(tmp_path, [response])
+    assert result.read_bytes() == sent and result.with_suffix(result.suffix + ".lock").exists()
+    assert session.headers["Accept-Encoding"] == "identity"
 
-    dest_folder = tmp_path / "downloads"
-    dest_folder.mkdir()
 
-    primary = "https://primary.example.com/file.bin"
+def test_download_416_on_a_complete_tmp_validates_and_renames(tmp_path):
+    checksum = f"sha256:{hashlib.sha256(COMPLETE).hexdigest()}"
+    script = [_ScriptedResponse(416, headers={"content-range": "bytes */13"})]
+    result, session = _download(tmp_path, script, partial=COMPLETE, checksum=checksum)
+    assert result.read_bytes() == COMPLETE and session.requests == [{"Range": "bytes=13-"}]
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("partial", [COMPLETE, b"corrupt-bytes"], ids=["good", "corrupt"])
+def test_download_416_without_a_total_validates_the_checksum(tmp_path, partial):
+    checksum = f"sha256:{hashlib.sha256(COMPLETE).hexdigest()}"
+    if partial == COMPLETE:
+        assert (
+            _download(tmp_path, [_ScriptedResponse(416)], partial=partial, checksum=checksum)[0].read_bytes()
+            == COMPLETE
+        )
+    else:
+        with pytest.raises(ValueError, match="Checksum mismatch"):
+            _download(tmp_path, [_ScriptedResponse(416)], partial=partial, checksum=checksum)
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_download_416_on_a_stale_tmp_restarts(tmp_path, no_sleep):
+    script = [_ScriptedResponse(416, headers={"content-range": "bytes */13"}), _ScriptedResponse(200, COMPLETE)]
+    result, session = _download(tmp_path, script, partial=b"stale-bytes-longer-than-file")
+    assert result.read_bytes() == COMPLETE and session.requests == [{"Range": "bytes=28-"}, {}]
+
+
+def test_download_uses_the_fallback_url_and_validates_its_checksum(tmp_path):
     fallback = "https://mirror.example.com/file.bin"
-    content = b"checksum-on-fallback"
-    expected = hashlib.sha256(content).hexdigest()
-
-    class FakeResponse:
-        status_code = 200
-        headers = {"content-length": str(len(content))}
-
-        def raise_for_status(self):
-            pass
-
-        raw = _FakeRaw([content])
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    class FakeSession:
-        def __init__(self):
-            self.headers = {}
-
-        def get(self, url, **kwargs):
-            if url == primary:
-                raise RuntimeError("primary down")
-            return FakeResponse()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.core.utils.FileLock"):
-            result = download(
-                primary,
-                dest_folder=dest_folder,
-                progress_bar=False,
-                fallbacks=[fallback],
-                checksum=f"sha256:{expected}",
-            )
-
-    assert result.read_bytes() == content
+    checksum = f"sha256:{hashlib.sha256(COMPLETE).hexdigest()}"
+    script = [RuntimeError("primary down"), _ScriptedResponse(200, COMPLETE)]
+    result, session = _download(tmp_path, script, fallbacks=[fallback], checksum=checksum)
+    assert session.urls == [URL, fallback] and result.read_bytes() == COMPLETE
 
 
-def test_checksum_validation_passes(tmp_path):
-    from stable_datasets.core.utils import download
-
-    dest_folder = tmp_path / "downloads"
-    dest_folder.mkdir()
-
-    content = b"hello world"
-    sha = hashlib.sha256(content).hexdigest()
-    checksum = f"sha256:{sha}"
-
-    url = "https://example.com/check.bin"
-
-    class FakeResponse:
-        status_code = 200
-        headers = {"content-length": str(len(content))}
-
-        def raise_for_status(self):
-            pass
-
-        raw = _FakeRaw([content])
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    class FakeSession:
-        headers = {}
-
-        def update(self, d):
-            pass
-
-        def get(self, url, **kwargs):
-            return FakeResponse()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    FakeSession.headers = MagicMock()
-    FakeSession.headers.update = lambda d: None
-
-    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.core.utils.FileLock"):
-            result = download(url, dest_folder=dest_folder, progress_bar=False, checksum=checksum)
-
-    assert result.read_bytes() == content
+def test_a_checksum_mismatch_deletes_the_file_and_raises(tmp_path):
+    with pytest.raises(ValueError, match="Checksum mismatch"):
+        _download(tmp_path, [_ScriptedResponse(200, COMPLETE)], checksum=f"sha256:{'0' * 64}")
+    assert [p for p in tmp_path.iterdir() if p.suffix != ".lock"] == []
 
 
-def test_checksum_mismatch_deletes_and_raises(tmp_path):
-    from stable_datasets.core.utils import download
+@pytest.mark.parametrize(
+    ("errors", "unreachable"),
+    [
+        ([requests.ConnectionError("no route"), _http_error(503)], True),
+        ([requests.ConnectionError("no"), _http_error(404)], False),
+    ],
+    ids=["network-errors", "404-means-wrong-url"],
+)
+def test_download_classifies_the_failure_of_every_candidate(tmp_path, errors, unreachable):
+    fallback = "https://mirror.example.com/file.bin"
+    with patch.object(
+        utils, "_DOWNLOAD_ATTEMPTS", 1
+    ):  # one attempt per URL: this is about classification, not retries
+        with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs") as excinfo:
+            _download(tmp_path, errors, fallbacks=[fallback])
+    assert isinstance(excinfo.value, utils.HostUnreachableError) == unreachable
 
-    dest_folder = tmp_path / "downloads"
-    dest_folder.mkdir()
 
-    content = b"hello world"
-    wrong_checksum = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-
-    url = "https://example.com/bad.bin"
-
-    class FakeResponse:
-        status_code = 200
-        headers = {"content-length": str(len(content))}
-
-        def raise_for_status(self):
-            pass
-
-        raw = _FakeRaw([content])
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    class FakeSession:
-        headers = {}
-
-        def update(self, d):
-            pass
-
-        def get(self, url, **kwargs):
-            return FakeResponse()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    FakeSession.headers = MagicMock()
-    FakeSession.headers.update = lambda d: None
-
-    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.core.utils.FileLock"):
-            with pytest.raises(ValueError, match="Checksum mismatch"):
-                download(url, dest_folder=dest_folder, progress_bar=False, checksum=wrong_checksum)
+def test_download_retries_transient_errors_with_backoff_but_not_client_errors(tmp_path, no_sleep):
+    script = [requests.ConnectionError("reset"), _ScriptedResponse(503), _ScriptedResponse(200, b"payload")]
+    result, _ = _download(tmp_path, script)
+    assert result.read_bytes() == b"payload" and no_sleep == [1.0, 2.0]
+    no_sleep.clear()
+    with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs"):
+        _, session = _download(tmp_path, [_ScriptedResponse(404)], url="https://example.com/g.bin")
+    assert no_sleep == []
 
 
 @pytest.fixture
@@ -1023,181 +506,17 @@ def archive_builder(tmp_path, monkeypatch):
     return downloads
 
 
-def test_split_manifest_skips_download_on_cached_load(tmp_path, archive_builder):
-    first = _TinyArchiveBuilder(split=None, processed_cache_dir=tmp_path)
-    assert set(first) == {"train", "test"}
-    assert _TinyArchiveBuilder.split_generator_calls == 1
-
-    second = _TinyArchiveBuilder(split=None, processed_cache_dir=tmp_path)
-    assert _TinyArchiveBuilder.split_generator_calls == 1
-    assert len(archive_builder) == 1
-    assert len(second["train"]) == 3
-    assert len(_TinyArchiveBuilder(split="test", processed_cache_dir=tmp_path)) == 2
-    assert _TinyArchiveBuilder.split_generator_calls == 1
-
-
-def test_split_manifest_builds_only_requested_split(tmp_path, archive_builder):
-    train = _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path)
-    assert len(train) == 3
+def test_split_manifest_skips_download_on_cached_load_and_builds_only_the_requested_split(tmp_path, archive_builder):
+    first = _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path)
+    assert len(first) == 3 and _TinyArchiveBuilder.split_generator_calls == 1
     cache_dirs = sorted(p.name for p in tmp_path.iterdir() if p.is_dir())
     assert len(cache_dirs) == 1 and "_train_" in cache_dirs[0]
-
     _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path)
     assert _TinyArchiveBuilder.split_generator_calls == 1
     _TinyArchiveBuilder(split="test", processed_cache_dir=tmp_path).download()
     assert _TinyArchiveBuilder.split_generator_calls == 2
-    _TinyArchiveBuilder(split=None, processed_cache_dir=tmp_path)
-    assert _TinyArchiveBuilder.split_generator_calls == 2
-
-
-def test_split_manifest_rejects_unknown_split_without_download(tmp_path, archive_builder):
-    _TinyArchiveBuilder(split="train", processed_cache_dir=tmp_path).download()
+    both = _TinyArchiveBuilder(split=None, processed_cache_dir=tmp_path)
+    assert _TinyArchiveBuilder.split_generator_calls == 2 and len(both["train"]) == 3 and len(archive_builder) == 2
     with pytest.raises(ValueError, match="Split 'validation' not found.*splits.json"):
         _TinyArchiveBuilder(split="validation", processed_cache_dir=tmp_path)
-    assert _TinyArchiveBuilder.split_generator_calls == 1
-
-
-class _ScriptedResponse:
-    def __init__(self, status_code, body=b"", headers=None):
-        self.status_code = status_code
-        self.body = body
-        self.headers = {"content-length": str(len(body)), **(headers or {})}
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            import requests
-
-            raise requests.HTTPError(f"{self.status_code}", response=self)
-
-    def iter_content(self, chunk_size=8192):
-        return iter([self.body])
-
-    @property
-    def raw(self):  # download() streams the undecoded bytes
-        body = self.body
-
-        class _Raw:
-            def stream(self, chunk_size=8192, decode_content=True):
-                return iter([body])
-
-        return _Raw()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        pass
-
-
-class _ScriptedSession:
-    """Return the scripted responses in order and record the request headers."""
-
-    def __init__(self, script):
-        self.script = list(script)
-        self.requests = []
-        self.headers = {}
-
-    def get(self, url, headers=None, **kwargs):
-        self.requests.append(dict(headers or {}))
-        step = self.script.pop(0)
-        if isinstance(step, Exception):
-            raise step
-        return step
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        pass
-
-
-def _partial_download(tmp_path, content):
-    from stable_datasets.core.utils import download
-
-    url = "https://example.com/file.bin"
-    dest_folder = tmp_path / "downloads"
-    dest_folder.mkdir()
-    h = hashlib.sha256(url.encode("utf-8")).hexdigest()[:10]
-    tmp_file = dest_folder / f"file.{h}.bin.tmp"
-    tmp_file.write_bytes(content)
-
-    def run(session):
-        with patch("stable_datasets.core.utils.requests.Session", return_value=session):
-            return download(
-                url,
-                dest_folder=dest_folder,
-                progress_bar=False,
-                checksum=f"sha256:{hashlib.sha256(b'complete-file').hexdigest()}",
-            )
-
-    return tmp_file, run
-
-
-def test_download_416_on_complete_tmp_validates_and_renames(tmp_path):
-    tmp_file, run = _partial_download(tmp_path, b"complete-file")
-    session = _ScriptedSession([_ScriptedResponse(416, headers={"content-range": "bytes */13"})])
-
-    result = run(session)
-
-    assert result.read_bytes() == b"complete-file"
-    assert not tmp_file.exists()
-    assert session.requests == [{"Range": "bytes=13-"}]
-
-
-def test_download_416_without_total_validates_checksum(tmp_path):
-    tmp_file, run = _partial_download(tmp_path, b"complete-file")
-    assert run(_ScriptedSession([_ScriptedResponse(416)])).read_bytes() == b"complete-file"
-    assert not tmp_file.exists()
-
-
-def test_download_416_without_total_rejects_bad_checksum(tmp_path):
-    tmp_file, run = _partial_download(tmp_path, b"corrupt-bytes")
-    with pytest.raises(ValueError, match="Checksum mismatch"):
-        run(_ScriptedSession([_ScriptedResponse(416)]))
-    assert not tmp_file.exists()
-
-
-def test_download_416_on_stale_tmp_restarts(tmp_path, monkeypatch):
-    monkeypatch.setattr(utils.time, "sleep", lambda _: None)
-    _, run = _partial_download(tmp_path, b"stale-bytes-longer-than-file")
-    session = _ScriptedSession(
-        [
-            _ScriptedResponse(416, headers={"content-range": "bytes */13"}),
-            _ScriptedResponse(200, body=b"complete-file"),
-        ]
-    )
-
-    assert run(session).read_bytes() == b"complete-file"
-    assert session.requests == [{"Range": "bytes=28-"}, {}]
-
-
-def test_download_retries_transient_errors_with_backoff(tmp_path, monkeypatch):
-    import requests
-
-    from stable_datasets.core.utils import download
-
-    sleeps = []
-    monkeypatch.setattr(utils.time, "sleep", sleeps.append)
-    session = _ScriptedSession(
-        [
-            requests.ConnectionError("reset"),
-            _ScriptedResponse(503),
-            _ScriptedResponse(200, body=b"payload"),
-        ]
-    )
-    with patch("stable_datasets.core.utils.requests.Session", return_value=session):
-        result = download("https://example.com/f.bin", dest_folder=tmp_path, progress_bar=False)
-
-    assert result.read_bytes() == b"payload"
-    assert sleeps == [1.0, 2.0]
-
-
-def test_download_does_not_retry_client_errors(tmp_path, monkeypatch):
-    from stable_datasets.core.utils import download
-
-    monkeypatch.setattr(utils.time, "sleep", lambda _: pytest.fail("unexpected retry"))
-    session = _ScriptedSession([_ScriptedResponse(404)])
-    with patch("stable_datasets.core.utils.requests.Session", return_value=session):
-        with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs"):
-            download("https://example.com/f.bin", dest_folder=tmp_path, progress_bar=False)
-    assert len(session.requests) == 1
+    assert _TinyArchiveBuilder.split_generator_calls == 2

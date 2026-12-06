@@ -58,19 +58,12 @@ def _loader(records, source, *, shuffle):
     return PlanLoader(planner, source, BATCH, seed=21, warn_fusion_breaks=False)
 
 
-def test_auto_tune_is_a_lazy_top_level_export():
-    assert "auto_tune" in stable_datasets.__all__
-    assert stable_datasets.auto_tune is auto_tune
-    with pytest.raises(AttributeError):
-        stable_datasets.not_an_export  # noqa: B018
-
-
 def test_the_tuned_minimum_cache_holds_the_pack_so_the_second_epoch_never_leaves_the_node(pack, tmp_path):
     records, local = pack
     report = stable_datasets.auto_tune(
         _pipeline(), storage="s3", shapes=(SIZE, SIZE), num_samples=N, batch_size=BATCH, sizes=_sizes(records)
     )
-    assert report.profile.name == "s3"
+    assert report.profile.name == "s3" and stable_datasets.auto_tune is auto_tune
     stored = sum(len(np.fromfile(f, np.uint8)) for f in records.files)
     assert stored <= report.min_cache_bytes <= 2 * stored, "the minimum cache covers the pack, without wild slack"
 

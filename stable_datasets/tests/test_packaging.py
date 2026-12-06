@@ -8,10 +8,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def test_import_and_iterate_without_torch():
-    code = """
+NO_TORCH = """
 import sys
 
 class _Block:
@@ -20,7 +17,13 @@ class _Block:
             raise ImportError(f"blocked {name}")
 
 sys.meta_path.insert(0, _Block())
+"""
 
+
+def test_import_and_iterate_without_torch():
+    code = (
+        NO_TORCH
+        + """
 import stable_datasets.core.utils
 from stable_datasets import Features, StableDataset, Value
 
@@ -30,6 +33,7 @@ ds = StableDataset.from_dict({"x": [1, 2, 3]}, features)
 assert [row["x"] for row in ds] == [1, 2, 3]
 assert "torch" not in sys.modules
 """
+    )
     subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT)
 
 
@@ -57,35 +61,25 @@ def test_each_subpackage_imports_first_in_a_fresh_interpreter(module):
 
 
 def test_star_import_works_without_torch():
-    code = """
-import sys
-
-class _Block:
-    def find_spec(self, name, path=None, target=None):
-        if name == "torch" or name.startswith("torch."):
-            raise ImportError(f"blocked {name}")
-
-sys.meta_path.insert(0, _Block())
-
+    code = (
+        NO_TORCH
+        + """
 namespace = {}
 exec("from stable_datasets import *", namespace)
 assert "StableDataset" in namespace and "auto_tune" in namespace and "write_lance" in namespace
 assert "DatasetMixer" not in namespace and "stream_shards" not in namespace
 """
+    )
     subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT)
 
 
-def test_star_import_exports_every_name_with_torch():
+def test_star_import_and_dir_list_the_lazy_names_with_torch():
     pytest.importorskip("torch")
-    namespace = {}
-    exec("from stable_datasets import *", namespace)
-    assert {"DatasetMixer", "stream_shards", "auto_tune", "write_lance"} <= set(namespace)
-
-
-def test_lazy_names_are_listed_by_dir():
     import stable_datasets
     from stable_datasets import loading, storage
 
-    assert {"auto_tune", "stream_shards", "write_lance", "DatasetMixer"} <= set(dir(stable_datasets))
-    assert set(loading.__all__) <= set(dir(loading))
-    assert set(storage.__all__) <= set(dir(storage))
+    namespace = {}
+    exec("from stable_datasets import *", namespace)
+    lazy = {"DatasetMixer", "stream_shards", "auto_tune", "write_lance"}
+    assert lazy <= set(namespace) and lazy <= set(dir(stable_datasets))
+    assert set(loading.__all__) <= set(dir(loading)) and set(storage.__all__) <= set(dir(storage))

@@ -68,19 +68,13 @@ def test_pack_moves_every_small_tensor_into_one_buffer_and_unpack_restores_them(
         assert a.dtype == b.dtype and a.shape == b.shape and torch.equal(a, b)
     small = [t for t in _tensors(got) if t.numel() * t.element_size() < COALESCE_BYTES and t.numel()]
     assert len({t.untyped_storage().data_ptr() for t in small}) == 1
+    assert all(t.data_ptr() % t.element_size() == 0 for t in _tensors(got) if t.numel()), "aligned for every dtype"
 
 
 def test_pack_leaves_a_batch_without_small_tensors_alone():
     staged = StagedBatch("ready", batch={"image": torch.zeros(COALESCE_BYTES, dtype=torch.uint8), "n": 1})
     assert pack_staged(staged) is staged
     assert unpack_staged(staged) is staged
-
-
-def test_packed_views_are_aligned_for_every_dtype():
-    got = unpack_staged(pack_staged(_staged()))
-    for t in _tensors(got):
-        if t.numel():
-            assert t.data_ptr() % t.element_size() == 0
 
 
 def test_pin_memory_pins_one_small_buffer_and_each_large_tensor(monkeypatch):

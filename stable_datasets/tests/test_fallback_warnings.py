@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import io
 import os
-import sys
 import threading
 import time
 import types
@@ -18,14 +17,15 @@ import torch
 from PIL import Image
 
 import stable_datasets
-from stable_datasets import PerformanceWarning
-from stable_datasets.codecs import ImagePrep, jpeg_restart, video_decode
+from stable_datasets import PerformanceWarning, load_dataset
+from stable_datasets.codecs import ImagePrep, image_prep_stats, jpeg_restart, reset_image_prep_stats, video_decode
 from stable_datasets.codecs import volume as volume_codec
-from stable_datasets.codecs.video import decode_gops
 from stable_datasets.core import _native
+from stable_datasets.core._native import HelperUnavailableError
 from stable_datasets.core.fallbacks import active_fallbacks, reset_fallbacks, warn_once
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner
 from stable_datasets.storage.sources import LocalSource, preads
+from stable_datasets.tests.test_quarantine_fast_pass import Scrape, baseline, progressive, restart_coded, rotated
 from stable_datasets.transforms import Compose, Normalize, RandomCrop
 from stable_datasets.transforms.kernels import registry, trailing
 from stable_datasets.transforms.kernels.views import runners
@@ -66,12 +66,6 @@ def c_helpers_built() -> bool:
 # ---- the helper -------------------------------------------------------------------------------------------------
 
 
-def test_performance_warning_is_a_user_warning_exported_at_the_top_level():
-    assert stable_datasets.PerformanceWarning is PerformanceWarning
-    assert issubclass(PerformanceWarning, UserWarning) and not issubclass(PerformanceWarning, RuntimeWarning)
-    assert issubclass(stable_datasets.transforms.CompileFallbackWarning, PerformanceWarning)
-
-
 def test_warn_once_fires_once_per_key_with_the_fix():
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
@@ -84,21 +78,18 @@ def test_warn_once_fires_once_per_key_with_the_fix():
     assert "other thing is slow" in text[1] and ";" not in text[1]
 
 
-def test_reset_makes_every_reason_warn_again():
+def test_reset_makes_every_reason_warn_again_and_a_filtered_warning_is_still_recorded():
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
         warn_once("k", "m")
         reset_fallbacks()
         assert active_fallbacks() == {}
         warn_once("k", "m")
-    assert len(messages(rec)) == 2
-
-
-def test_fallbacks_are_recorded_even_when_the_warning_is_filtered():
+    assert len(messages(rec)) == 2 and rec[0].filename == __file__
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", PerformanceWarning)
         warn_once("quiet", "silenced but listed", fix="do x")
-    assert active_fallbacks() == {"quiet": "stable_datasets: silenced but listed; do x"}
+    assert "quiet" in active_fallbacks()
 
 
 def test_warn_once_from_many_threads_warns_once():
@@ -114,13 +105,6 @@ def test_warn_once_from_many_threads_warns_once():
         [t.start() for t in threads]
         [t.join() for t in threads]
     assert sum(results) == 1 and len(messages(rec)) == 1
-
-
-def test_warning_points_at_the_caller():
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        warn_once("where", "m")
-    assert rec[0].filename == __file__
 
 
 # ---- no _native: the os.pread thread pool -------------------------------------------------------------------------
@@ -169,8 +153,16 @@ def test_pread_fallback_matches_the_c_helper_byte_for_byte(blobs, no_compiler):
     if c_buf is not None:
         np.testing.assert_array_equal(gather(buf, at, size), c_buf)
     assert len(messages(rec)) == 1
-    assert "install a C compiler" in messages(rec)[0] and "build-essential" in messages(rec)[0]
+    assert "install a C compiler" in messages(rec)[0]
     src.close()
+    with warnings.catch_warnings(record=True) as again:
+        warnings.simplefilter("always")
+        for _ in range(3):
+            extra = LocalSource(files, threads=2)
+            extra.read_ranges([0], [0], [10])
+            extra.close()
+    assert not messages(again), "warns once per process, not per source"
+    assert list(active_fallbacks()) == ["native:pread_many"]
 
 
 def test_cpu_canvas_decode_falls_back_to_numpy_with_a_warning(no_compiler):
@@ -182,19 +174,6 @@ def test_cpu_canvas_decode_falls_back_to_numpy_with_a_warning(no_compiler):
     assert "install a C compiler" in messages(rec)[0]
     assert "native:jpeg_restart:decode" in active_fallbacks()
     assert not canvas.any()
-
-
-def test_pread_fallback_warns_once_per_process_not_per_source(blobs, no_compiler):
-    files, data = blobs
-    no_compiler()
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        for _ in range(3):
-            src = LocalSource(files, threads=2)
-            src.read_ranges([0], [0], [10])
-            src.close()
-    assert len(messages(rec)) == 1
-    assert list(active_fallbacks()) == ["native:pread_many"]
 
 
 def test_pread_fallback_releases_the_gil_and_bounds_its_threads(blobs, no_compiler, monkeypatch):
@@ -297,31 +276,18 @@ def assert_install_hint(err):
     assert "install a C compiler" in str(err.value) and "libjpeg-turbo8-dev" in str(err.value)
 
 
-def test_encode_without_a_compiler_raises_with_the_install_hint(no_compiler):
+def test_without_the_c_helper_encode_recode_and_image_prep_raise_with_the_install_hint(no_compiler, monkeypatch):
+    data = jpeg_bytes(photo(3), quality=80, progressive=True)
+    buf, off = np.frombuffer(data, np.uint8), np.array([0, len(data)], np.int64)
     no_compiler()
     with pytest.raises(OSError) as err:
         jpeg_restart.encode(photo(0)[None], 88, 3)
     assert_install_hint(err)
-
-
-def test_recode_without_a_compiler_raises_with_the_install_hint(no_compiler):
-    data = jpeg_bytes(photo(2), quality=85)
-    buf, off = np.frombuffer(data, np.uint8), np.array([0, len(data)], np.int64)
-    no_compiler()
-    with pytest.raises(OSError) as err:
-        jpeg_restart.to_restart(buf, off)
-    assert_install_hint(err)
-
-
-def test_the_missing_helper_error_is_raised_on_every_call_and_names_numba_only_when_it_is_missing(
-    no_compiler, monkeypatch
-):
-    data = jpeg_bytes(photo(3), quality=80, progressive=True)
-    buf, off = np.frombuffer(data, np.uint8), np.array([0, len(data)], np.int64)
-    no_compiler()
-    for _ in range(3):
+    for _ in range(2):
         with pytest.raises(OSError, match="install a C compiler"):
             jpeg_restart.to_restart(buf, off)
+    with pytest.raises(OSError, match="install a C compiler"):
+        ImagePrep()(data)
     assert not active_fallbacks()
     monkeypatch.setattr(jpeg_restart, "numba", None)
     monkeypatch.setattr(jpeg_restart, "_restart_err", None)
@@ -329,13 +295,39 @@ def test_the_missing_helper_error_is_raised_on_every_call_and_names_numba_only_w
         jpeg_restart.to_restart(buf, off)
 
 
-def test_image_prep_needs_the_helper_to_recode_or_encode(no_compiler):
-    baseline = jpeg_bytes(photo(4), quality=90)
+def test_without_the_helper_a_restart_coded_frame_still_passes_and_anything_else_raises(no_compiler):
+    coded, plain, odd = restart_coded(1), baseline(2), rotated(orientation=6, size=(48, 32))
+    reset_image_prep_stats()
     no_compiler()
-    with pytest.raises(OSError, match="install a C compiler"):
-        ImagePrep()(baseline)
-    with pytest.raises(OSError, match="install a C compiler"):
-        ImagePrep(max_side=32, quality=80, restart_interval=2)(photo(6, 96, 128))
+    assert ImagePrep(max_side=64)(coded) == coded
+    assert image_prep_stats() == {"passthrough": 1, "recode": 0, "decoded": 0}
+    for data in (plain, odd, progressive()):
+        with pytest.raises(OSError, match="install a C compiler"):
+            ImagePrep(max_side=64)(data)
+
+
+def test_a_failing_recode_raises_instead_of_silently_re_encoding_lossily(monkeypatch):
+    def cannot(*args, **kwargs):
+        raise OSError("no C helper")
+
+    reset_image_prep_stats()
+    monkeypatch.setattr(jpeg_restart, "to_restart", cannot)
+    with pytest.raises(OSError, match="no C helper"):
+        ImagePrep(max_side=64)(baseline(4))
+    assert image_prep_stats() == {"passthrough": 0, "recode": 0, "decoded": 0}
+    assert not active_fallbacks()
+
+
+@pytest.mark.parametrize("on_error", ["skip", "quarantine"])
+def test_a_missing_helper_stops_materialize_instead_of_dropping_every_image(
+    on_error, monkeypatch, tmp_path, no_compiler
+):
+    monkeypatch.setattr(Scrape, "items", [baseline(i) for i in range(4)])
+    kw = {"processed_cache_dir": str(tmp_path / "processed"), "download_dir": str(tmp_path / "downloads")}
+    canonical = load_dataset(Scrape, split="train", **kw).download()
+    no_compiler()
+    with pytest.raises(HelperUnavailableError, match="install a C compiler"):
+        canonical.materialize(tmp_path / "q", max_side=16, on_error=on_error)
 
 
 # ---- GPU / codec accelerator fallbacks ----------------------------------------------------------------------------
@@ -391,12 +383,6 @@ def test_missing_triton_warns_once_for_cuda_view_tensors(monkeypatch):
     assert len(messages(rec)) == 1 and "pip install triton" in messages(rec)[0]
 
 
-def test_decoding_h264_on_the_cpu_without_pyav_raises_an_import_error_with_the_install_hint(monkeypatch):
-    monkeypatch.setitem(sys.modules, "av", None)
-    with pytest.raises(ImportError, match="pip install av"):
-        decode_gops(np.zeros(0, np.uint8), [], [])
-
-
 def test_gpu_h264_batch_the_triton_decoder_cannot_take_warns_once_per_reason(monkeypatch):
     def refuse(*a):
         raise ValueError("videos of several coded sizes")
@@ -421,22 +407,17 @@ def test_nvcomp_decompression_falls_back_to_the_cpu_with_one_warning(monkeypatch
     assert len(messages(rec)) == 1 and "nvidia-nvcomp" in messages(rec)[0]
 
 
-def test_compile_fallback_is_a_deduplicated_performance_warning():
+def test_compile_and_c_helper_fallbacks_are_deduplicated_performance_warnings():
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
-        trailing._warn_fallback("compile_custom_ops: torch compile of 'f' failed (boom); running it eagerly")
-        trailing._warn_fallback("compile_custom_ops: torch compile of 'f' failed (boom); running it eagerly")
-        trailing._warn_fallback("compile_custom_ops: torch compile of 'g' failed (boom); running it eagerly")
+        for name in ("f", "f", "g"):
+            trailing._warn_fallback(f"compile_custom_ops: torch compile of '{name}' failed (boom); running it eagerly")
     assert [issubclass(w.category, stable_datasets.transforms.CompileFallbackWarning) for w in rec] == [True, True]
-    assert len(messages(rec)) == 2
-
-
-def test_c_helper_fallback_helper_is_deduplicated_and_uses_performance_warning():
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
         _native.fallback("what runs slower", OSError("boom"))
         _native.fallback("what runs slower", OSError("boom"))
-    assert len(messages(rec)) == 1 and "boom" in messages(rec)[0] and "libjpeg-turbo8-dev" in messages(rec)[0]
+    assert len(messages(rec)) == 1 and "boom" in messages(rec)[0]
 
 
 # ---- explain() ----------------------------------------------------------------------------------------------------

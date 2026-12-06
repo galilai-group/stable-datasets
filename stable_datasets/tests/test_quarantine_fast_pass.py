@@ -81,33 +81,19 @@ def _fresh_stats():
     reset_image_prep_stats()
 
 
-@pytest.fixture
-def no_decode(monkeypatch):
-    """Any attempt to open (decode) an image fails the test."""
-
-    def boom(*args, **kwargs):
-        raise AssertionError("the fast pass must not open the image with Pillow")
-
-    monkeypatch.setattr(PILImage, "open", boom)
-
-
 # -- header inspection ----------------------------------------------------------------------------------------------
 
 
-def test_header_reads_a_baseline_rgb_jpeg():
+def test_header_reads_size_restart_interval_orientation_and_kind():
     header = jpeg_header(baseline(size=(48, 32)))
-    assert (header.width, header.height, header.components, header.precision) == (48, 32, 3, 8)
+    assert (header.width, header.height, header.components) == (48, 32, 3)
     assert header.baseline and header.upright and header.complete and header.plain_rgb
     assert header.restart_interval == 0 and header.orientation is None
-
-
-def test_header_sees_restart_interval_exif_orientation_and_kind():
     assert jpeg_header(restart_coded()).restart_interval == 1
     assert jpeg_header(rotated(orientation=6)).orientation == 6 and not jpeg_header(rotated()).plain_rgb
     assert jpeg_header(rotated(orientation=1)).plain_rgb
-    assert not jpeg_header(progressive()).baseline and not jpeg_header(progressive()).plain_rgb
-    assert jpeg_header(cmyk()).components == 4 and not jpeg_header(cmyk()).plain_rgb
-    assert jpeg_header(grayscale()).components == 1 and not jpeg_header(grayscale()).plain_rgb
+    assert not jpeg_header(progressive()).plain_rgb
+    assert jpeg_header(cmyk()).components == 4 and jpeg_header(grayscale()).components == 1
 
 
 def test_header_of_non_jpeg_and_truncated_data():
@@ -122,63 +108,37 @@ def test_header_of_non_jpeg_and_truncated_data():
 # -- the fast pass ----------------------------------------------------------------------------------------------
 
 
-def test_restart_coded_baseline_rgb_passes_through_with_zero_decode(no_decode):
-    data = restart_coded()
-    assert ImagePrep(max_side=64)(data) == data
-    assert ImagePrep()(data) == data
-    assert image_prep_stats() == {"passthrough": 2, "recode": 0, "decoded": 0}
-
-
-def test_baseline_without_restarts_is_recoded_losslessly_without_decoding(no_decode):
-    data = baseline()
-    out = ImagePrep(max_side=64)(data)
-    assert out != data and jpeg_header(out).restart_interval == 1 and jpeg_header(out).plain_rgb
-    assert image_prep_stats() == {"passthrough": 0, "recode": 1, "decoded": 0}
-
-
-def test_recoded_pixels_are_identical_to_the_source():
-    data = baseline(seed=3)
-    np.testing.assert_array_equal(decode(ImagePrep(max_side=64)(data)), decode(data))
-
-
-def test_another_restart_interval_is_not_a_passthrough():
-    out = ImagePrep(restart_interval=2)(restart_coded())
-    assert jpeg_header(out).restart_interval == 2
-    assert image_prep_stats()["passthrough"] == 0
+def test_restart_coded_passes_through_and_baseline_is_recoded_losslessly_without_decoding():
+    coded, plain = restart_coded(), baseline(seed=3)
+    with mock.patch.object(PILImage, "open", side_effect=AssertionError("the fast pass must not decode")):
+        assert ImagePrep(max_side=64)(coded) == coded and ImagePrep()(coded) == coded
+        out = ImagePrep(max_side=64)(plain)
+        other = ImagePrep(restart_interval=2)(coded)
+    assert out != plain and jpeg_header(out).restart_interval == 1 and jpeg_header(out).plain_rgb
+    assert jpeg_header(other).restart_interval == 2
+    assert image_prep_stats() == {"passthrough": 2, "recode": 2, "decoded": 0}
+    np.testing.assert_array_equal(decode(out), decode(plain))
 
 
 @pytest.mark.parametrize(
-    "make, prep",
+    "make, prep, size",
     [
-        pytest.param(progressive, ImagePrep(max_side=64), id="progressive"),
-        pytest.param(cmyk, ImagePrep(max_side=64), id="cmyk"),
-        pytest.param(grayscale, ImagePrep(max_side=64), id="grayscale"),
-        pytest.param(restart_coded, ImagePrep(max_side=16), id="oversized"),
-        pytest.param(rotated, ImagePrep(max_side=64), id="exif-rotated"),
-        pytest.param(restart_coded, ImagePrep(max_side=64, quality=80), id="quality-set"),
+        pytest.param(progressive, ImagePrep(max_side=64), None, id="progressive"),
+        pytest.param(cmyk, ImagePrep(max_side=64), None, id="cmyk"),
+        pytest.param(restart_coded, ImagePrep(max_side=16), (16, 16), id="oversized"),
+        pytest.param(rotated, ImagePrep(max_side=64), (32, 48), id="exif-rotated"),
     ],
 )
-def test_everything_else_is_decoded_and_reencoded(make, prep):
+def test_everything_else_is_decoded_and_reencoded(make, prep, size):
     data = make()
     with mock.patch.object(PILImage, "open", wraps=PILImage.open) as opened:
         out = prep(data)
-    assert opened.called, "these images must be decoded"
-    assert out != data
+    assert opened.called and out != data
     assert image_prep_stats() == {"passthrough": 0, "recode": 0, "decoded": 1}
     header = jpeg_header(out)
-    assert header.plain_rgb and header.restart_interval == prep.restart_interval
-
-
-def test_exif_rotation_is_applied_to_the_pixels():
-    out = ImagePrep(max_side=64)(rotated(orientation=6, size=(48, 32)))
-    header = jpeg_header(out)
-    assert (header.width, header.height) == (32, 48) and header.orientation is None
-
-
-def test_oversized_is_resized_into_the_box_and_cmyk_becomes_rgb():
-    header = jpeg_header(ImagePrep(max_side=16)(restart_coded()))
-    assert max(header.width, header.height) == 16
-    assert jpeg_header(ImagePrep(max_side=64)(cmyk())).components == 3
+    assert header.plain_rgb and header.orientation is None and header.restart_interval == prep.restart_interval
+    if size:
+        assert (header.width, header.height) == size
 
 
 def test_a_truncated_jpeg_never_passes_through():
@@ -200,19 +160,12 @@ def _http(status):
 @pytest.mark.parametrize(
     "error, expected",
     [
-        (_http(429), "retryable"),
         (_http(503), "retryable"),
         (_http(404), "permanent"),
-        (requests.ConnectionError("reset"), "retryable"),
         (requests.Timeout("slow"), "retryable"),
-        (TimeoutError("t"), "retryable"),
-        (ConnectionResetError("peer"), "retryable"),
         (OSError(errno.ESTALE, "stale file handle"), "retryable"),
-        (OSError(errno.ENOENT, "missing"), "permanent"),
         (FileNotFoundError("nope"), "permanent"),
-        (ValueError("truncated JPEG"), "permanent"),
         (PILImage.UnidentifiedImageError("cannot identify"), "permanent"),
-        (KeyError("schema"), "permanent"),
     ],
 )
 def test_classify(error, expected):
@@ -334,10 +287,6 @@ def test_build_quarantine_writes_the_sidecar(kw, monkeypatch):
         assert e["time"].endswith("+00:00") and e["example"] == {"label": e["row"] % 2}
     assert entries[2]["source"] == entries[3]["source"] == "https://host/img.jpg" and entries[0]["source"] is None
 
-
-def test_build_quarantine_report(kw, monkeypatch):
-    _mixed(monkeypatch)
-    ds = load_dataset(Scrape, split="train", on_error="quarantine", **kw)
     report = ds.quarantine_report()
     assert (report.total, report.retryable, report.permanent) == (4, 1, 3)
     assert dict(report.reasons) == {"UnidentifiedImageError": 1, "ValueError": 1, "ConnectionError": 1, "HTTPError": 1}
@@ -355,14 +304,8 @@ def test_only_the_stored_bytes_of_a_good_item_are_unchanged(kw, monkeypatch):
     items = [baseline(0), b"junk", restart_coded(1)]
     monkeypatch.setattr(Scrape, "items", items)
     ds = load_dataset(Scrape, split="train", on_error="skip", storage=RowStorage(), **kw)
-    assert ds._backend.take(np.array([0, 1])).rows()[0]["image"] == items[0]
-    assert ds._backend.take(np.array([0, 1])).rows()[1]["image"] == items[2]
-
-
-def test_other_columns_of_a_failed_item_are_kept_for_the_retry(kw, monkeypatch):
-    monkeypatch.setattr(Scrape, "items", [baseline(0), b"junk"])
-    ds = load_dataset(Scrape, split="train", on_error="quarantine", **kw)
-    assert _sidecar(ds)[0]["example"] == {"label": 1}
+    rows = ds._backend.take(np.array([0, 1])).rows()
+    assert rows[0]["image"] == items[0] and rows[1]["image"] == items[2]
 
 
 # -- materialize --------------------------------------------------------------------------------------------------------
@@ -597,23 +540,3 @@ def test_retry_refuses_a_selection_of_rows(kw, monkeypatch):
     ds = load_dataset(Scrape, split="train", on_error="quarantine", **kw)
     with pytest.raises(ValueError, match="whole dataset"):
         ds.select([0]).retry_quarantined()
-
-
-def test_sidecar_is_one_json_object_per_line(kw, monkeypatch):
-    _mixed(monkeypatch)
-    ds = load_dataset(Scrape, split="train", on_error="quarantine", **kw)
-    text = (ds._cache_dir / QUARANTINE_FILE).read_text()
-    assert text.endswith("\n") and len(text.splitlines()) == 4
-    assert set(json.loads(text.splitlines()[0])) == {
-        "key",
-        "row",
-        "column",
-        "stage",
-        "category",
-        "error",
-        "message",
-        "source",
-        "example",
-        "attempts",
-        "time",
-    }

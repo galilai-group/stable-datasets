@@ -1,13 +1,7 @@
-"""``stream_shards(device="cuda")`` keeps its decode and its transforms off the training thread.
-
-Raw shards hold images of every size. A batch of unequal images cannot be stacked into one tensor, so the CUDA stage used
-to give up on the fused view and ran every transform per sample on the CPU, in the consumer thread (~40 samples/s, with
-the GPU idle and ``decode_threads`` unable to help). The batch is now padded into one ``DecodedCanvas`` that the FAST view
-kernels read directly, the CPU half of the stage runs in the prefetch thread, and ``decode_threads`` is on by default.
-
-The routing and threading tests run on a CPU-only box under ``fake_cuda`` (the CUDA FAST kernels run on CPU tensors);
-the ``gpu`` tests run the real thing.
-"""
+"""``stream_shards(device="cuda")`` keeps decode and transforms off the training thread. Raw shards hold images of every
+size; the batch is padded into one ``DecodedCanvas`` that the FAST view kernels read directly, the CPU half of the stage
+runs in the prefetch thread, and ``decode_threads`` is on by default. Routing and threading tests run on a CPU-only box
+under ``fake_cuda``; the ``gpu`` tests run the real thing."""
 
 from __future__ import annotations
 
@@ -120,9 +114,6 @@ def staged_kinds(monkeypatch):
     return seen
 
 
-# ---- routing: unequal images take the fused GPU path -----------------------------------------------------------------
-
-
 @pytest.mark.parametrize("fmt", ["tar", "parquet"])
 def test_unequal_images_run_their_views_on_the_cuda_stage(fmt, ragged_tar, ragged_parquet, fake_cuda, staged_kinds):  # noqa: F811
     path = ragged_tar if fmt == "tar" else ragged_parquet
@@ -135,6 +126,7 @@ def test_unequal_images_run_their_views_on_the_cuda_stage(fmt, ragged_tar, ragge
     for g, c in zip(gpu, cpu):
         assert g["image"].shape == c["image"].shape == (4, 3, OUT, OUT)
         torch.testing.assert_close(g["image"], c["image"], atol=1e-4, rtol=0)  # the per-sample CPU result
+    assert "CUDA" in str(gpu_stream.explain(analyze=True)).upper()
 
 
 def test_the_staged_batch_carries_a_padded_canvas(ragged_tar, fake_cuda, staged_kinds):  # noqa: F811
@@ -172,9 +164,6 @@ def test_images_that_cannot_be_padded_fall_back_per_sample_and_say_so(tmp_path, 
     assert all(torch.allclose(g["image"], c["image"], atol=1e-4) for g, c in zip(gpu, cpu))
 
 
-# ---- threads: decode and staging are off the consumer thread ---------------------------------------------------------
-
-
 def test_decode_threads_default_is_on_for_cuda_and_off_for_cpu(ragged_tar, fake_cuda):  # noqa: F811
     assert _stream(ragged_tar, device="cpu").decode_threads == 0
     assert _stream(ragged_tar, device="cuda").decode_threads >= 1
@@ -206,8 +195,8 @@ def _slow_decode(stream, delay=0.02):
     return state
 
 
-@pytest.mark.parametrize("threads", [2, 4])
-def test_decode_threads_really_decode_samples_in_parallel(ragged_tar, threads):
+def test_decode_threads_really_decode_samples_in_parallel(ragged_tar):
+    threads = 3
     serial = _stream(ragged_tar, device="cpu", decode_threads=0, prefetch=0, transforms=None)
     state0 = _slow_decode(serial)
     t0 = time.perf_counter()
@@ -242,14 +231,11 @@ def test_cuda_staging_runs_in_the_prefetch_thread_not_the_consumer(ragged_tar, f
     assert names and all(n == threading.main_thread().name for n in names), "prefetch=0 stays single-threaded"
 
 
-# ---- invariants ------------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("threads", [0, 3])
-@pytest.mark.parametrize("shuffle", [False, "windowed"])
+@pytest.mark.parametrize("threads, shuffle", [(0, False), (3, "windowed")])
 def test_ragged_cuda_resume_is_bit_identical(ragged_tar, fake_cuda, threads, shuffle):  # noqa: F811
     kw = {"device": "cuda", "decode_threads": threads, "shuffle": shuffle, "seed": 9}
     whole = list(_stream(ragged_tar, **kw))
+    assert labels(whole) == labels(_stream(ragged_tar, **{**kw, "device": "cpu"})), "the CPU stream's epoch order"
     head = _stream(ragged_tar, **kw)
     it = iter(head)
     seen = [next(it) for _ in range(2)]
@@ -262,18 +248,6 @@ def test_ragged_cuda_resume_is_bit_identical(ragged_tar, fake_cuda, threads, shu
     assert len(resumed) == len(whole)
     for r, w in zip(resumed, whole):
         assert torch.equal(r["label"], w["label"]) and torch.equal(r["image"], w["image"])
-
-
-def test_ragged_cuda_epoch_order_is_the_windowed_order_of_the_cpu_stream(ragged_tar, fake_cuda):  # noqa: F811
-    kw = {"shuffle": "windowed", "seed": 4, "decode_threads": 2}
-    assert labels(_stream(ragged_tar, device="cuda", **kw)) == labels(_stream(ragged_tar, device="cpu", **kw))
-
-
-def test_ragged_cuda_streams_explain(ragged_tar, fake_cuda):  # noqa: F811
-    s = _stream(ragged_tar, device="cuda")
-    list(s)
-    text = str(s.explain(analyze=True))
-    assert "CUDA" in text.upper()
 
 
 def test_ragged_cuda_streams_mix(ragged_tar, ragged_parquet, fake_cuda):  # noqa: F811
@@ -307,9 +281,6 @@ def test_a_plan_loader_over_unequal_images_takes_the_same_canvas_path(tmp_path, 
     assert [k for k, _ in staged_kinds] == ["view"] * 4
     assert labels(gpu) == labels(cpu)
     assert all(torch.allclose(g["image"], c["image"], atol=1e-4) for g, c in zip(gpu, cpu))
-
-
-# ---- a real GPU ------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.gpu

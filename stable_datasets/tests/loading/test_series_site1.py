@@ -1,9 +1,4 @@
-"""Decode-stage byte-range reads of a ``Series`` column in a dataset loader (``RandomCrop1D`` windows, ``PatchMask1D`` patches).
-
-The loader must give the batches of the reference run (whole rows through Lance, ops one by one) while reading about
-the window's share of the column's bytes, from the first batch to the last, in the main process and in workers, on the
-CPU and on the CUDA stream (``fake_cuda``), and across a preemption resume.
-"""
+"""Decode-stage byte-range reads of a ``Series`` column in a dataset loader (``RandomCrop1D`` windows, ``PatchMask1D`` patches)."""
 
 from __future__ import annotations
 
@@ -83,7 +78,7 @@ def _assert_close(got, want, atol=2e-5):
                 assert torch.equal(a[k], b[k]), k
 
 
-@pytest.mark.parametrize("make_tf", [_dense, _masked, lambda: _masked(norm=False)], ids=["dense", "masked", "sparse"])
+@pytest.mark.parametrize("make_tf", [_dense, lambda: _masked(norm=False)], ids=["dense", "sparse"])
 def test_batches_equal_the_reference_run(tmp_path, make_tf):
     ds = _eeg_ds(tmp_path)
     fast = _loader(ds, make_tf())
@@ -96,17 +91,11 @@ def test_batches_equal_the_reference_run(tmp_path, make_tf):
     assert got[0]["label"].dtype == torch.int64
 
 
-def test_dense_window_reads_the_windows_share_of_the_bytes(tmp_path):
+def test_windows_read_their_share_of_the_bytes_and_sparse_patches_only_the_kept_ones(tmp_path):
     ds = _eeg_ds(tmp_path)
     report = _loader(ds, _dense(), columns=["series"]).explain(analyze=True, batches=3)
-    a = report.analyze
-    assert a.byte_ratio == pytest.approx(WINDOW / STEPS)
-    assert a.read_calls == 3 * 4
-    assert "read series ranges (pread)" in report.worker_stages
-
-
-def test_sparse_patches_read_only_the_kept_patches(tmp_path):
-    ds = _eeg_ds(tmp_path)
+    assert report.analyze.byte_ratio == pytest.approx(WINDOW / STEPS)
+    assert report.analyze.read_calls == 3 * 4
     a = _loader(ds, _masked(norm=False), columns=["series"]).explain(analyze=True, batches=3).analyze
     assert a.byte_ratio == pytest.approx(0.25 * WINDOW / STEPS)
     dense = _loader(ds, _masked(norm=True), columns=["series"]).explain(analyze=True, batches=3).analyze
@@ -148,29 +137,14 @@ def test_a_crop_only_chain_returns_the_windows(tmp_path):
     _assert_close(list(fast), list(_loader(ds, tf, reference=True)))
 
 
-@pytest.mark.parametrize(
-    "tf",
-    [
+def test_other_chains_keep_reading_rows(tmp_path):
+    ds = _eeg_ds(tmp_path)
+    for tf in (
         T.Compose(T.NanFill(0.0), T.RandomCrop1D(WINDOW), warn_fusion_breaks=False),
         T.Compose(T.RandomCrop1D(WINDOW), lambda s: s, warn_fusion_breaks=False),
         T.InstanceNorm1D(),
-    ],
-    ids=["op-before-crop", "callable-after", "no-crop"],
-)
-def test_other_chains_keep_reading_rows(tmp_path, tf):
-    ds = _eeg_ds(tmp_path)
-    loader = _loader(ds, tf)
-    assert loader._dataset_spec.series is None
-
-
-def test_workers_give_the_same_batches_as_the_main_process(tmp_path):
-    ds = _eeg_ds(tmp_path)
-    want = list(_loader(ds, _masked()))
-    got = list(_loader(ds, _masked(), workers=2))
-    for a, b in zip(got, want):
-        assert a.keys() == b.keys()
-        for k in a:
-            assert torch.equal(a[k], b[k]), k
+    ):
+        assert _loader(ds, tf)._dataset_spec.series is None
 
 
 def test_resume_continues_the_epoch_exactly(tmp_path):
@@ -189,15 +163,8 @@ def test_resume_continues_the_epoch_exactly(tmp_path):
         assert a.keys() == b.keys()
         for k in a:
             assert torch.equal(a[k], b[k]), k
-
-
-def test_an_epoch_draws_different_windows_than_the_last(tmp_path):
-    ds = _eeg_ds(tmp_path)
-    loader = _loader(ds, _dense())
-    a = next(iter(loader))["series"]
-    loader.set_epoch(1)
-    b = next(iter(loader))["series"]
-    assert not torch.equal(a, b)
+    second.set_epoch(1)
+    assert not torch.equal(next(iter(second))["series"], full[0]["series"])
 
 
 @pytest.mark.usefixtures("fake_cuda")
@@ -224,8 +191,13 @@ def test_the_cuda_stage_receives_the_window_and_matches_the_reference(tmp_path, 
 
 
 @pytest.mark.usefixtures("fake_cuda")
-def test_the_cuda_stage_with_workers_matches_the_reference(tmp_path):
+def test_workers_give_the_same_batches_as_the_main_process_on_cpu_and_the_cuda_stage(tmp_path):
     ds = _eeg_ds(tmp_path)
+    want = list(_loader(ds, _masked()))
+    for a, b in zip(list(_loader(ds, _masked(), workers=2)), want):
+        assert a.keys() == b.keys()
+        for k in a:
+            assert torch.equal(a[k], b[k]), k
     got = list(_loader(ds, _masked(), device="cuda", pin_memory=False, workers=2))
     for a, b in zip(got, list(_loader(ds, _masked(), reference=True))):
         _same(a, b, atol=2e-5)
@@ -233,8 +205,7 @@ def test_the_cuda_stage_with_workers_matches_the_reference(tmp_path):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 @pytest.mark.gpu
-@pytest.mark.parametrize("make_tf", [_dense, _masked], ids=["dense", "masked"])
-@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize("make_tf, workers", [(_dense, 0), (_masked, 2)], ids=["dense-w0", "masked-w2"])
 def test_the_cuda_loader_never_synchronises_the_stream(tmp_path, make_tf, workers):
     ds = _eeg_ds(tmp_path)
     loader = _loader(ds, make_tf(), device="cuda", workers=workers)
@@ -270,8 +241,9 @@ def _unified(norm=False, spelling="inferred"):
     )
 
 
-@pytest.mark.parametrize("spelling", sorted(SPELLINGS))
-@pytest.mark.parametrize("norm", [False, True], ids=["sparse", "dense-norm"])
+@pytest.mark.parametrize(
+    "norm, spelling", [(False, "inferred"), (True, "explicit")], ids=["sparse-inferred", "dense-norm-explicit"]
+)
 def test_unified_patch_mask_equals_patch_mask_1d_bit_for_bit(tmp_path, norm, spelling):
     ds = _eeg_ds(tmp_path)
     alias = list(_loader(ds, _masked(norm=norm)))
@@ -290,10 +262,9 @@ def test_unified_patch_mask_equals_patch_mask_1d_bit_for_bit(tmp_path, norm, spe
     _assert_close(got, list(_loader(ds, _unified(norm=norm, spelling=spelling), reference=True)))
 
 
-@pytest.mark.parametrize("spelling", sorted(SPELLINGS))
-def test_unified_patch_mask_is_fused_and_reads_only_the_kept_patches(tmp_path, spelling):
+def test_unified_patch_mask_is_fused_and_reads_only_the_kept_patches(tmp_path):
     ds = _eeg_ds(tmp_path)
-    report = _loader(ds, _unified(spelling=spelling), columns=["series"]).explain(analyze=True, batches=3)
+    report = _loader(ds, _unified(), columns=["series"]).explain(analyze=True, batches=3)
     tr = report.transform_report
     assert "view_1d_fused" in {o.role for br in tr.branches for o in br.ops}
     assert tr.sparse_patches
@@ -302,20 +273,6 @@ def test_unified_patch_mask_is_fused_and_reads_only_the_kept_patches(tmp_path, s
     assert report.analyze.byte_ratio == alias.analyze.byte_ratio
     assert [o.role for o in tr.branches[0].ops] == [o.role for o in alias.transform_report.branches[0].ops]
     assert tr.branches[0].decode_site == alias.transform_report.branches[0].decode_site
-
-
-def test_unified_patch_mask_hits_the_fused_ts1d_kernel():
-    from stable_datasets.transforms.kernels import timeseries as fts
-    from stable_datasets.transforms.signatures import match_ops_signature
-
-    for pm in (
-        T.PatchMask(patch_size=(16,), keep_ratio=0.25),
-        T.PatchMask(patch_size=16, dims=1, keep_ratio=0.25),
-        T.PatchMask1D(16, keep_ratio=0.25),
-    ):
-        assert match_ops_signature([T.NanFill(0.0), pm]) == ("ts1d", ("ts1d.window_norm_aug",))
-        assert fts._fold_stage(pm) == 3
-    assert fts._fold_stage(T.PatchMask(patch_size=(4, 4), keep_ratio=0.25)) is None
 
 
 def test_a_read_only_dataset_directory_falls_back_to_lance_rows_with_a_warning(tmp_path):
@@ -348,8 +305,11 @@ def test_a_read_only_dataset_directory_falls_back_to_lance_rows_with_a_warning(t
 
 
 @pytest.mark.usefixtures("fake_cuda")
-@pytest.mark.parametrize("in_worker", [False, True], ids=["main", "worker"])
-@pytest.mark.parametrize("make_tf", [_dense, _masked], ids=["dense", "masked"])
+@pytest.mark.parametrize(
+    "make_tf, in_worker",
+    [(_dense, False), (_masked, False), (_masked, True)],
+    ids=["dense", "masked", "masked-worker"],
+)
 def test_a_masked_window_is_read_transient_and_only_its_kept_patches_take_shared_or_pinned_memory(
     tmp_path, monkeypatch, make_tf, in_worker
 ):

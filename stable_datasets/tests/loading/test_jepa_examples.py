@@ -57,10 +57,6 @@ def _seizures_like(tmp_path, n=6, t=600, c=5):
     return _make_lance_dataset(tmp_path, features, rows)
 
 
-def _stop(loader):
-    loader.close()
-
-
 def _first_batch(loader):
     """Drain a finite loader (workers exit on their own) and return its first batch."""
     batches = list(loader)
@@ -68,7 +64,6 @@ def _first_batch(loader):
     return batches[0]
 
 
-# ---- LeJEPA ------------------------------------------------------------------------------------------------------
 def _ssl_view(size, scale, *, blur_p, solarize_p):
     return T.Compose(
         T.RandomResizedCrop(size, scale=scale),
@@ -104,12 +99,16 @@ def _tv_lejepa_tf():
 
 
 @use_fake_cuda
-def test_lejepa_multicrop_fuses_on_the_cuda_stream_and_runs(tmp_path):
+def test_lejepa_multicrop_and_torchvision_random_apply_fuse_on_the_cuda_stream(tmp_path):
     ds = _imagenet_like(tmp_path)
     loader = ds.loader(4, transforms=_lejepa_tf(), shuffle=True, seed=0, drop_last=True, device="cuda", workers=2)
     text = str(loader.explain())
     assert "img2d.dense_ssl" in text and "CUDA stage on a dedicated stream" in text
-    _stop(loader)
+    loader.close()
+    tv_loader = ds.loader(4, transforms=_tv_lejepa_tf(), device="cuda", workers=2, shuffle=True, seed=0)
+    tv_text = str(tv_loader.explain())
+    assert "img2d.dense_ssl" in tv_text and "cpu-only" not in tv_text
+    tv_loader.close()
 
     batch = _first_batch(
         ds.loader(4, transforms=_lejepa_tf(), shuffle=True, seed=0, drop_last=True, workers=2, batches=1)
@@ -119,16 +118,6 @@ def test_lejepa_multicrop_fuses_on_the_cuda_stream_and_runs(tmp_path):
     assert all(torch.isfinite(v["image"]).all() for v in batch["views"]) and batch["label"].shape == (4,)
 
 
-@use_fake_cuda
-def test_lejepa_torchvision_random_apply_fuses_into_dense_ssl(tmp_path):
-    ds = _imagenet_like(tmp_path)
-    loader = ds.loader(4, transforms=_tv_lejepa_tf(), device="cuda", workers=2, shuffle=True, seed=0)
-    text = str(loader.explain())
-    assert "img2d.dense_ssl" in text and "cpu-only" not in text
-    _stop(loader)
-
-
-# ---- LeVJEPA -----------------------------------------------------------------------------------------------------
 def _clip_view(size, scale, *extra):
     return T.Compose(
         T.RandomResizedCrop(size, scale=scale),
@@ -160,7 +149,7 @@ def test_levjepa_tubelet_context_and_dense_target_fuse_without_source_kwargs(tmp
     loader = ds.loader(2, transforms=_levjepa_tf(), device="cuda", workers=2, **kw)
     text = str(loader.explain())
     assert "video.sparse_patches" in text and "video.dense_clips" in text
-    _stop(loader)
+    loader.close()
 
     batch = _first_batch(ds.loader(2, transforms=_levjepa_tf(), workers=2, **kw, batches=1))
     ctx, tgt = batch["context"], batch["target"]
@@ -169,7 +158,6 @@ def test_levjepa_tubelet_context_and_dense_target_fuse_without_source_kwargs(tmp
     assert torch.isfinite(ctx["tokens"]).all()
 
 
-# ---- EEG-JEPA ----------------------------------------------------------------------------------------------------
 WIN = 128
 
 
@@ -209,7 +197,7 @@ def test_eegjepa_series_inference_and_sparse_1d_masking_fuse_on_ts1d(tmp_path):
     kw = {"columns": ["series"], "shuffle": True, "seed": 0}
     loader = ds.loader(3, transforms=_eeg_tf(scaler), device="cuda", workers=2, **kw)
     assert "ts1d.window_norm_aug" in str(loader.explain())
-    _stop(loader)
+    loader.close()
 
     batch = _first_batch(ds.loader(3, transforms=_eeg_tf(scaler), workers=2, **kw, batches=1))
     ctx, tgt = batch["context"], batch["target"]
@@ -224,7 +212,7 @@ def test_eegjepa_bare_callable_binds_to_series_without_rename_column(tmp_path):
     loader = ds.loader(3, transforms=_eeg_custom_tf(), columns=["series"], device="cuda", workers=2)
     text = str(loader.explain())
     assert "cpu-only op <callable bandstop_50hz>" in text and "ts1d.window_norm_aug" in text
-    _stop(loader)
+    loader.close()
 
     batch = _first_batch(ds.loader(3, transforms=_eeg_custom_tf(), columns=["series"], workers=2, batches=1))
     assert tuple(batch["series"].shape) == (3, WIN, 5) and torch.isfinite(batch["series"]).all()

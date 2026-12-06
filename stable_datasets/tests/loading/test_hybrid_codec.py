@@ -111,15 +111,7 @@ def test_cpu_only_prefix_runs_in_workers_and_suffix_on_the_stream(tmp_path):
 
 
 @use_fake_cuda
-def test_cpu_op_after_the_crop_leaves_no_gpu_suffix_view_so_everything_stays_in_workers(tmp_path):
-    tf = T.Compose(T.RandomResizedCrop(32, **_RRC), _invert, T.Flip(p=0.5), T.Normalize())
-    planner, source = _jpeg_planner_with(tmp_path, tf)
-    loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", warn_fusion_breaks=False)
-    assert loader.codec_stage == "ready" and loader._hybrid is None
-
-
-@use_fake_cuda
-def test_explain_reports_the_hybrid_split(tmp_path):
+def test_explain_reports_the_hybrid_split_and_the_missing_gpu_decoder(tmp_path, monkeypatch):
     tf = T.Compose(_invert, T.RandomResizedCrop(32, **_RRC), T.Flip(p=0.5), T.Normalize())
     planner, source = _jpeg_planner_with(tmp_path, tf)
     loader = PlanLoader(
@@ -134,11 +126,8 @@ def test_explain_reports_the_hybrid_split(tmp_path):
     assert not any("decode stage" in s for s in stream)
     assert "CPU-only op precedes GPU-capable ops" in str(report)
 
-
-@use_fake_cuda
-def test_explain_reports_no_gpu_decoder_reason(tmp_path, monkeypatch):
-    tf = T.Compose(T.RandomResizedCrop(32, **_RRC), T.Flip(p=0.5), T.Normalize())
-    planner, source = _jpeg_planner_with(tmp_path, tf)
+    plain = T.Compose(T.RandomResizedCrop(32, **_RRC), T.Flip(p=0.5), T.Normalize())
+    planner, source = _jpeg_planner_with(tmp_path, plain)
     _drop_decoders(monkeypatch)
     report = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=2).explain()
     assert "pack decoded canvas (pinned)" in report.worker_stages
@@ -147,29 +136,23 @@ def test_explain_reports_no_gpu_decoder_reason(tmp_path, monkeypatch):
 
 
 @use_fake_cuda
-def test_full_gpu_decode_path_is_unchanged_without_cpu_ops(tmp_path):
-    tf = T.Compose(T.RandomResizedCrop(32, **_RRC), T.Flip(p=0.5), T.Normalize())
-    planner, source = _jpeg_planner_with(tmp_path, tf)
-    loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=2, pin_memory=False)
-    assert loader.codec_stage == "bytes" and loader._hybrid is None
-    assert "pack into contiguous uint8 tensor" in str(loader.explain())
-
-
-@use_fake_cuda
-def test_cpu_op_last_has_no_gpu_suffix_and_stays_in_workers(tmp_path):
-    tf = T.Compose(T.RandomResizedCrop(32, **_RRC), T.Normalize(), _invert)
-    planner, source = _jpeg_planner_with(tmp_path, tf)
-    loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", warn_fusion_breaks=False)
-    assert loader.codec_stage == "ready" and loader._hybrid is None
-
-
-@use_fake_cuda
-def test_reference_loader_never_goes_hybrid(tmp_path, monkeypatch):
-    tf = T.Compose(T.RandomResizedCrop(32, **_RRC), T.Flip(p=0.5), T.Normalize())
-    planner, source = _jpeg_planner_with(tmp_path, tf)
+def test_the_codec_stage_is_hybrid_only_when_a_gpu_suffix_exists(tmp_path, monkeypatch):
+    kw = {"batch_size": 4, "seed": 55, "device": "cuda", "warn_fusion_breaks": False}
+    plain = T.Compose(T.RandomResizedCrop(32, **_RRC), T.Flip(p=0.5), T.Normalize())
+    planner, source = _jpeg_planner_with(tmp_path, plain)
+    full = PlanLoader(planner, source, workers=2, pin_memory=False, **kw)
+    assert full.codec_stage == "bytes" and full._hybrid is None
+    assert "pack into contiguous uint8 tensor" in str(full.explain())
+    for chain in (
+        T.Compose(T.RandomResizedCrop(32, **_RRC), _invert, T.Flip(p=0.5), T.Normalize()),
+        T.Compose(T.RandomResizedCrop(32, **_RRC), T.Normalize(), _invert),
+    ):
+        planner, source = _jpeg_planner_with(tmp_path, chain)
+        loader = PlanLoader(planner, source, **kw)
+        assert loader.codec_stage == "ready" and loader._hybrid is None
     _drop_decoders(monkeypatch)
-    loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", reference=True)
-    assert loader.codec_stage == "ready"
+    planner, source = _jpeg_planner_with(tmp_path, plain)
+    assert PlanLoader(planner, source, reference=True, **kw).codec_stage == "ready"
 
 
 @use_fake_cuda

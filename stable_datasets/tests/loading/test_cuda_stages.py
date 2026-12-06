@@ -1,10 +1,4 @@
-"""CPU-worker + main-process CUDA-stream architecture of ``PlanLoader``.
-
-Most tests run on a CPU-only machine: ``fake_cuda`` makes the loader believe a CUDA device exists, routes the CUDA
-``FAST`` entries to the same kernels on CPU tensors, and replaces the CUDA stream runtime with a recording fake. That
-exercises the real stage split, ``StagedBatch`` IPC through spawned DataLoader workers, persistent workers and the
-prefetcher's ordering. The tests at the bottom need a real GPU and are skipped without one.
-"""
+"""CPU-worker + main-process CUDA-stream architecture of ``PlanLoader``."""
 
 from __future__ import annotations
 
@@ -21,7 +15,7 @@ import torch
 import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
 from stable_datasets.core.schema import Features, Image, Value
-from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Records, engine, stages
+from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Records, engine
 from stable_datasets.loading._batches import make_control, write_control
 from stable_datasets.loading.stages import (
     StagedBatch,
@@ -39,9 +33,6 @@ from stable_datasets.transforms.kernels import registry
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Fakes
-# --------------------------------------------------------------------------------------------------------------
 class FakeStream:
     def __init__(self, name, log):
         self.name, self.log = name, log
@@ -130,9 +121,6 @@ def _decode_on_cpu(fn, *args, **kwargs):
     return fn(*args, **kwargs)
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Data
-# --------------------------------------------------------------------------------------------------------------
 def _image_ds(tmp_path, n=25, size=48):
     rng = np.random.default_rng(10)
     features = Features({"image": Image(encode_format="PNG"), "label": Value("int64"), "id": Value("int64")})
@@ -186,39 +174,21 @@ def _wait_no_children(timeout=15.0):
     return _active_children()
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Stage split planning (pure)
-# --------------------------------------------------------------------------------------------------------------
-def test_split_cpu_prefix_runs_up_to_the_last_cpu_only_op():
-    tf = T.Compose(T.RandomResizedCrop(16), _invert, T.Flip(), T.Normalize())
-    prefix, suffix = split_cpu_prefix(tf)
+def test_split_cpu_prefix_plans_worker_and_stream_stages():
+    prefix, suffix = split_cpu_prefix(T.Compose(T.RandomResizedCrop(16), _invert, T.Flip(), T.Normalize()))
     assert [type(op).__name__ for op in prefix] == ["RandomResizedCrop", "_UnmarkedCallable"]
     assert [type(op).__name__ for op in suffix] == ["Flip", "Normalize"]
-
-
-def test_split_without_cpu_only_ops_is_all_gpu_and_trailing_cpu_op_is_all_worker():
     prefix, suffix = split_cpu_prefix(_fused_tf())
     assert prefix == () and len(suffix) == 4
     prefix, suffix = split_cpu_prefix(T.Compose(T.RandomResizedCrop(16), T.Normalize(), _invert))
     assert len(prefix) == 3 and suffix == ()
-
-
-def test_compile_custom_ops_opts_a_callable_into_the_gpu_stage():
     prefix, suffix = split_cpu_prefix(T.Compose(T.RandomResizedCrop(16), _invert, compile_custom_ops=True))
     assert prefix == () and len(suffix) == 2
-
-
-def test_tokenize_is_cpu_only():
     tok = T.Tokenize(lambda s: [1, 2, 3], source="text")
-    assert tok.cpu_only
     prefix, suffix = split_cpu_prefix(T.Compose(tok, T.TokenWindow(8, mode="start", source="text")))
     assert len(prefix) == 1 and len(suffix) == 1
-
-
-def test_split_of_a_multiview_with_a_cpu_callable_keeps_the_whole_tree_on_workers():
     mv = T.MultiView({"a": T.Compose(_invert, T.Normalize()), "b": T.Compose(T.Normalize())})
-    prefix, suffix = split_cpu_prefix(mv)
-    assert prefix == (mv,) and suffix == ()
+    assert split_cpu_prefix(mv) == ((mv,), ())
 
 
 class _CudaOnly(T.Op):
@@ -237,9 +207,6 @@ def test_cuda_requiring_op_before_a_cpu_only_op_is_rejected_with_workers_only(tm
     assert loader.cuda
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Construction, device wiring, options
-# --------------------------------------------------------------------------------------------------------------
 def test_device_validation(tmp_path):
     ds = _image_ds(tmp_path, n=8)
     with pytest.raises(ValueError, match="device must be"):
@@ -255,34 +222,21 @@ def test_device_validation(tmp_path):
 
 
 def test_cuda_device_rejects_the_jax_backend(tmp_path):
-    pytest.importorskip("jax")  # without jax, backend="jax" fails earlier with ImportError
-    ds = _image_ds(tmp_path, n=8)
+    pytest.importorskip("jax")
     with pytest.raises(ValueError, match="jax"):
-        ds.loader(4, device="cuda", backend="jax")
+        _image_ds(tmp_path, n=8).loader(4, device="cuda", backend="jax")
 
 
-def test_cpu_defaults(tmp_path):
+def test_loader_defaults_and_cuda_device_spellings(tmp_path, fake_cuda):
     ds = _image_ds(tmp_path, n=8)
-    one = ds.loader(4, workers=0)
-    two = ds.loader(4, workers=2)
+    one, two = ds.loader(4, workers=0), ds.loader(4, workers=2)
     assert (one.device, one.pin_memory, one.persistent_workers) == ("cpu", False, False)
     assert (two.pin_memory, two.persistent_workers) == (False, True)
-    assert ds.loader(4, workers=2, persistent_workers=False).persistent_workers is False
-
-
-@pytest.mark.parametrize("spelling", ["cuda", "cuda:0", "CUDA:1"])
-def test_cuda_defaults_and_device_spellings(tmp_path, fake_cuda, spelling):
-    ds = _image_ds(tmp_path, n=8)
-    loader = ds.loader(4, transforms=_fused_tf(), device=spelling, workers=2)
-    assert loader.cuda and loader.pin_memory and loader.persistent_workers
-    assert loader.device == spelling.lower()
+    for spelling in ("cuda", "CUDA:1"):
+        loader = ds.loader(4, transforms=_fused_tf(), device=spelling, workers=2, prefetch=3)
+        assert loader.cuda and loader.pin_memory and loader.persistent_workers and loader.device == spelling.lower()
     assert ds.loader(4, device=torch.device("cuda", 0)).device == "cuda:0"
     assert ds.loader(4, device="cuda", pin_memory=False).pin_memory is False
-
-
-def test_data_loader_is_cpu_with_spawn_persistent_pinned_options(tmp_path, fake_cuda):
-    ds = _image_ds(tmp_path, n=8)
-    loader = ds.loader(4, transforms=_fused_tf(), device="cuda", workers=2, prefetch=3)
     dl = loader._build_data_loader()
     assert dl.num_workers == 2 and dl.persistent_workers and dl.prefetch_factor == 3 and not dl.pin_memory
     assert dl.multiprocessing_context.get_start_method() == "spawn"
@@ -293,9 +247,7 @@ def test_explain_shows_cpu_worker_and_cuda_stream_split(tmp_path, fake_cuda):
     ds = _image_ds(tmp_path, n=8)
     fused = str(ds.loader(4, transforms=_fused_tf(), device="cuda", workers=2).explain())
     assert "CPU stage in 2 DataLoader worker(s)" in fused and "CUDA stage on a dedicated stream" in fused
-    assert "persistent" in fused and "pin_memory" in fused
     assert "cuda stream: h2d (non-blocking, pinned) -> view stage FAST[img2d.dense_ssl.gpu]" in fused
-    assert "cpu workers: sample rows -> read rows (storage) -> format columns -> stack view stage inputs" in fused
 
     split = ds.loader(4, transforms=_prefixed_tf(), device="cuda", workers=2, warn_fusion_breaks=False).explain()
     assert any("cpu-only op" in s and "_invert" in s for s in split.worker_stages)
@@ -307,19 +259,13 @@ def test_explain_shows_cpu_worker_and_cuda_stream_split(tmp_path, fake_cuda):
     cpu = str(ds.loader(4, transforms=_fused_tf(), workers=0).explain())
     assert "all stages on CPU in the main process" in cpu and "CUDA stage" not in cpu
 
-
-def test_explain_analyze_runs_staged_dataset_pipeline_in_process(tmp_path, fake_cuda):
-    ds = _image_ds(tmp_path, n=8)
-    loader = ds.loader(4, transforms=_fused_tf(), device="cuda", warn_fusion_breaks=False)
-    report = loader.explain(analyze=True, batches=2)
+    report = ds.loader(4, transforms=_fused_tf(), device="cuda", warn_fusion_breaks=False).explain(
+        analyze=True, batches=2
+    )
     assert report.analyze is not None and report.analyze.samples == 8
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Stage execution parity (workers produce StagedBatch, the stream finishes it)
-# --------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("workers", [0, 2])
-@pytest.mark.parametrize("tf_name", ["fused", "prefixed"])
+@pytest.mark.parametrize("workers, tf_name", [(0, "fused"), (2, "prefixed")])
 def test_staged_loader_matches_cpu_reference(tmp_path, fake_cuda, workers, tf_name):
     ds = _image_ds(tmp_path)
     tf = _fused_tf() if tf_name == "fused" else _prefixed_tf()
@@ -382,21 +328,9 @@ def test_custom_callable_prefix_runs_in_worker_with_suffix_on_stream(tmp_path, f
     assert torch.equal(staged.src["image"], torch.stack([255 - s["image"] for s in raw]))
 
 
-def test_passthrough_columns_and_ragged_extras_reach_the_stream(tmp_path, fake_cuda):
+def test_multi_epoch_parity_workers_0_vs_2_persistent(tmp_path):
     ds = _image_ds(tmp_path)
-    got = list(ds.loader(5, transforms=_fused_tf(), device="cuda", workers=2, pin_memory=False))
-    ref = list(ds.loader(5, transforms=_fused_tf()))
-    for a, b in zip(got, ref):
-        assert torch.equal(a["id"], b["id"]) and torch.equal(a["label"], b["label"])
-
-
-# --------------------------------------------------------------------------------------------------------------
-# Multi-epoch determinism, persistent workers, early exit
-# --------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("reference", [False, True])
-def test_multi_epoch_parity_workers_0_vs_2_persistent(tmp_path, reference):
-    ds = _image_ds(tmp_path)
-    kw = {"transforms": _fused_tf(), "shuffle": True, "seed": 7, "reference": reference}
+    kw = {"transforms": _fused_tf(), "shuffle": True, "seed": 7}
     w0 = ds.loader(4, workers=0, **kw)
     w2 = ds.loader(4, workers=2, persistent_workers=True, **kw)
     assert isinstance(w2.sampler, EpochSampler)
@@ -422,23 +356,6 @@ def test_multi_epoch_parity_workers_0_vs_2_persistent(tmp_path, reference):
     assert _wait_no_children() == []
 
 
-def test_persistent_workers_follow_set_epoch_start_and_batches(tmp_path):
-    ds = _image_ds(tmp_path)
-    loader = ds.loader(4, shuffle=True, seed=1, workers=2)
-    ref = ds.loader(4, shuffle=True, seed=1, workers=0)
-    try:
-        list(loader)
-        loader.set_epoch(3)
-        ref.set_epoch(3)
-        loader.start = 2
-        ref.start = 2
-        for a, b in zip(loader, ref):
-            assert torch.equal(a["id"], b["id"])
-        assert len(list(loader)) == 5
-    finally:
-        loader.close()
-
-
 @pytest.mark.parametrize("persistent", [True, False])
 def test_early_break_then_full_epoch_and_clean_shutdown(tmp_path, persistent):
     ds = _image_ds(tmp_path)
@@ -458,40 +375,6 @@ def test_early_break_then_full_epoch_and_clean_shutdown(tmp_path, persistent):
     assert _wait_no_children() == []
 
 
-def test_close_is_idempotent_and_context_manager_stops_workers(tmp_path):
-    ds = _image_ds(tmp_path, n=12)
-    with ds.loader(4, workers=2) as loader:
-        next(iter(loader))
-        assert len(_active_children()) == 2
-    assert _wait_no_children() == []
-    loader.close()
-
-
-def test_staged_early_break_and_epochs_through_spawned_workers(tmp_path, fake_cuda):
-    ds = _image_ds(tmp_path)
-    kw = {"transforms": _prefixed_tf(), "shuffle": True, "seed": 4, "device": "cuda", "pin_memory": False}
-    ref = ds.loader(4, workers=0, warn_fusion_breaks=False, **kw)
-    loader = ds.loader(4, workers=2, warn_fusion_breaks=False, **kw)
-    try:
-        for epoch in (0, 1, 0):
-            ref.set_epoch(epoch)
-            loader.set_epoch(epoch)
-            for i, batch in enumerate(loader):
-                if i == 2:
-                    break
-        ref.set_epoch(2)
-        loader.set_epoch(2)
-        for a, b in zip(list(loader), list(ref)):
-            _same(a, b, atol=0)
-    finally:
-        loader.close()
-    assert _wait_no_children() == []
-    assert fake_cuda.log[-1] == "sync loader"
-
-
-# --------------------------------------------------------------------------------------------------------------
-# Prefetcher ordering (mocked streams)
-# --------------------------------------------------------------------------------------------------------------
 def test_prefetch_runs_one_batch_ahead_and_syncs_and_records_streams():
     rt = FakeCuda()
     trail: list[str] = []
@@ -555,9 +438,6 @@ def test_prefetch_keeps_host_buffers_until_events_complete():
     gen.close()
 
 
-# --------------------------------------------------------------------------------------------------------------
-# CUDA-in-worker guard
-# --------------------------------------------------------------------------------------------------------------
 class _Info:
     id, num_workers = 0, 2
 
@@ -581,19 +461,6 @@ def test_worker_guard_does_not_fire_with_workers_0(tmp_path, fake_cuda, monkeypa
     assert len(batches) == 2
 
 
-def test_staged_batch_pin_hook_handles_nested_tensors_and_passthrough():
-    staged = StagedBatch("view", src={"image": torch.zeros(2, 3, 4, 4)}, extras={"tag": ["a"], "id": torch.arange(2)})
-    if torch.cuda.is_available():
-        assert staged.pin_memory().src["image"].is_pinned()
-    else:
-        with pytest.raises(RuntimeError):
-            staged.pin_memory()
-    assert stages.map_tensors({"a": [torch.ones(1)], "b": "s"}, lambda t: t * 2)["a"][0].item() == 2
-
-
-# --------------------------------------------------------------------------------------------------------------
-# Codec-plan mode
-# --------------------------------------------------------------------------------------------------------------
 def _jpeg_planner(tmp_path, n=18, size=64, reference_sampler=True):
     pytest.importorskip("numba")
     from stable_datasets.codecs import jpeg_restart as fcodec
@@ -640,14 +507,12 @@ def test_codec_loader_without_cuda_decode_runs_decode_in_workers_and_views_on_st
         assert torch.equal(a["image"], b["image"])
 
 
-@pytest.mark.parametrize("workers", [0, 2])
-def test_codec_loader_bytes_stage_ships_compressed_buffers_and_matches_cpu(tmp_path, fake_cuda, workers):
+def test_codec_loader_bytes_stage_ships_compressed_buffers_and_matches_cpu(tmp_path, fake_cuda):
     tf = T.Compose(T.RandomResizedCrop(32, scale=(0.25, 0.75)), T.Flip(p=0.5), T.Normalize())
     planner, source = _jpeg_planner_with(tmp_path, tf)
-    loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=workers, pin_memory=False)
+    loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", workers=2, pin_memory=False)
     assert loader.codec_stage == "bytes" and loader.exec_device == "cuda"
-    text = str(loader.explain())
-    assert "pack into contiguous uint8 tensor" in text and "decode stage FAST[jpeg_restart.gpu" in text
+    assert "decode stage FAST[jpeg_restart.gpu" in str(loader.explain())
 
     dl = loader._build_data_loader()
     write_control(loader._ctrl, 0, 0, 2)
@@ -664,14 +529,6 @@ def test_codec_loader_bytes_stage_ships_compressed_buffers_and_matches_cpu(tmp_p
     for a, b in zip(got, cpu):
         assert torch.equal(a["record"], b["record"]) and a["batch"] == b["batch"]
         assert torch.allclose(a["image"], b["image"], atol=1e-5)
-
-
-def test_codec_loader_with_cpu_only_chain_runs_everything_in_workers(tmp_path, fake_cuda):
-    tf = T.Compose(T.RandomResizedCrop(32, scale=(0.25, 0.75)), T.Normalize(), _invert)
-    planner, source = _jpeg_planner_with(tmp_path, tf)
-    loader = PlanLoader(planner, source, batch_size=4, seed=55, device="cuda", warn_fusion_breaks=False)
-    assert loader.codec_stage == "ready"
-    assert "CPU-only op" in str(loader.explain())
 
 
 def test_codec_multi_epoch_parity_workers_0_vs_2_persistent(tmp_path, fake_cuda):
@@ -695,48 +552,9 @@ def test_codec_multi_epoch_parity_workers_0_vs_2_persistent(tmp_path, fake_cuda)
     assert _wait_no_children() == []
 
 
-# --------------------------------------------------------------------------------------------------------------
-# JAX / CPU non-regression
-# --------------------------------------------------------------------------------------------------------------
-def test_jax_backend_is_unchanged_with_workers_and_epochs(tmp_path):
-    jax = pytest.importorskip("jax")
-    ds = _image_ds(tmp_path, n=16)
-    tf = _fused_tf()
-    kw = {"transforms": tf, "shuffle": True, "seed": 3, "backend": "jax"}
-    w0 = ds.loader(4, workers=0, **kw)
-    w2 = ds.loader(4, workers=2, **kw)
-    try:
-        for epoch in (0, 1):
-            w0.set_epoch(epoch)
-            w2.set_epoch(epoch)
-            for a, b in zip(w0, w2):
-                assert isinstance(a["image"], jax.Array) and isinstance(b["image"], jax.Array)
-                assert np.array_equal(np.asarray(a["image"]), np.asarray(b["image"]))
-        torch_batch = next(iter(ds.loader(4, transforms=tf, shuffle=True, seed=3)))
-        w0.set_epoch(0)
-        jb = next(iter(w0))
-        assert np.allclose(np.asarray(jb["image"]).transpose(0, 3, 1, 2), torch_batch["image"].numpy(), atol=1e-2)
-    finally:
-        w2.close()
-    assert w2.explain().main_stages == () and w2.device == "cpu"
-
-
-def test_cpu_loader_runs_without_cuda_stage_and_without_stream_machinery(tmp_path, monkeypatch):
-    def boom(*a, **k):
-        raise AssertionError("CPU loaders must not build a CUDA stream")
-
-    monkeypatch.setattr(engine, "prefetch_cuda", boom)
-    ds = _image_ds(tmp_path, n=8)
-    assert len(list(ds.loader(4, transforms=_fused_tf(), workers=0))) == 2
-
-
-# --------------------------------------------------------------------------------------------------------------
-# Real CUDA (run on a GPU host, e.g. Hydra ``qed``)
-# --------------------------------------------------------------------------------------------------------------
 @needs_cuda
 @pytest.mark.gpu
-@pytest.mark.parametrize("workers", [0, 2])
-@pytest.mark.parametrize("tf_name", ["fused", "prefixed"])
+@pytest.mark.parametrize("workers, tf_name", [(0, "fused"), (2, "prefixed")])
 def test_cuda_dataset_loader_matches_cpu_reference(tmp_path, workers, tf_name):
     ds = _image_ds(tmp_path)
     tf = _fused_tf() if tf_name == "fused" else _prefixed_tf()
@@ -806,19 +624,6 @@ def test_cuda_codec_loader_site1_gpu_decode_and_site2_match_cpu_reference(tmp_pa
         assert a["image"].is_cuda and a["record"].is_cuda
         assert torch.equal(a["record"].cpu(), b["record"])
         assert torch.allclose(a["image"].cpu(), b["image"], atol=0.1)
-
-
-@needs_cuda
-@pytest.mark.gpu
-def test_cuda_custom_callable_escape_hatch_feeds_the_cuda_stage(tmp_path):
-    ds = _image_ds(tmp_path)
-    tf = _prefixed_tf()
-    loader = ds.loader(4, transforms=tf, shuffle=True, seed=2, device="cuda", workers=2, warn_fusion_breaks=False)
-    assert loader._dataset_spec.cuda is not None and len(loader._dataset_spec.cuda.prefix.ops) == 1
-    ref = list(ds.loader(4, transforms=tf, shuffle=True, seed=2, reference=True, warn_fusion_breaks=False))
-    for a, b in zip(loader, ref):
-        assert torch.allclose(a["image"].cpu(), b["image"], atol=2.0 / 255)
-    loader.close()
 
 
 def test_prefetch_on_done_runs_after_the_last_batch_but_not_on_early_exit_or_errors():

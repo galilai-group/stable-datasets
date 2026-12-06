@@ -30,20 +30,14 @@ def test_uri_helpers_keep_the_scheme():
     assert _uri.local_path("/data/cache") == Path("/data/cache")
 
 
-def test_s3_storage_options_reach_the_metadata_filesystem():
+def test_s3_and_azure_storage_options_reach_the_metadata_filesystem():
     options = {"aws_access_key_id": "a", "aws_secret_access_key": "b", "aws_region": "eu-west-1"}
     fs, path = _uri._filesystem("s3://bucket/prefix/_metadata.json", options)
-    assert isinstance(fs, pafs.S3FileSystem)
-    assert fs.region == "eu-west-1"
-    assert path == "bucket/prefix/_metadata.json"
-
-
-def test_azure_storage_options_reach_the_metadata_filesystem():
+    assert isinstance(fs, pafs.S3FileSystem) and fs.region == "eu-west-1" and path == "bucket/prefix/_metadata.json"
     fs, path = _uri._filesystem(
         "az://container/prefix/_metadata.json", {"account_name": "acct", "account_key": "YQ=="}
     )
-    assert isinstance(fs, pafs.AzureFileSystem)
-    assert path == "container/prefix/_metadata.json"
+    assert isinstance(fs, pafs.AzureFileSystem) and path == "container/prefix/_metadata.json"
     with pytest.raises(ValueError, match="Azure account name"):
         _uri._filesystem("az://container/prefix", None)
 

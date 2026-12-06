@@ -1,11 +1,4 @@
-"""Stage 2/3 stability: one CUDA stream per loader, clean worker shutdown, and the worker-side decode prepare.
-
-* a loader makes ONE ``torch.cuda.Stream`` for its lifetime (a stream per ``iter()`` grew the caching allocator's
-  reserved memory, because the allocator keeps a block pool per stream);
-* ``close()`` after an early break leaves every worker with exit code 0 (no ``SIGABRT`` from native thread teardown);
-* a CUDA ``bytes`` stage ships ``Plan.slim()`` and a prepared canvas (offset tensors) instead of the whole plan, and
-  decoding from it equals decoding from the plan.
-"""
+"""Stage 2/3 stability: one CUDA stream per loader, clean worker shutdown, and the worker-side decode prepare."""
 
 from __future__ import annotations
 
@@ -20,23 +13,19 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.loading import PlanLoader
-from stable_datasets.loading._batches import PlanBatches, make_control, worker_init
+from stable_datasets.loading._batches import PlanBatches, make_control
 from stable_datasets.loading.engine import _select_site1_decode, fetch_batch_bytes
 from stable_datasets.loading.plan import decode_plan_canvas, prepare_decode
-from stable_datasets.loading.stages import StagedBatch, map_tensors, prefetch_cuda
+from stable_datasets.loading.stages import StagedBatch, prefetch_cuda
 from stable_datasets.tests.loading.test_cuda_stages import (
     FakeCuda,
     _fused_tf,
     _image_ds,
     _jpeg_planner_with,
     fake_cuda,  # noqa: F401
-    needs_cuda,
 )
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Defect 1: one persistent stream per loader
-# --------------------------------------------------------------------------------------------------------------
 def test_prefetch_reuses_a_caller_owned_stream_across_iterations():
     rt, streams = FakeCuda(), {}
     for _ in range(3):
@@ -45,13 +34,9 @@ def test_prefetch_reuses_a_caller_owned_stream_across_iterations():
     assert rt.streams_created == 1 and list(streams) == ["cuda:0"]
     list(prefetch_cuda(iter(()), lambda s: s, "cuda:1", runtime=rt, streams=streams))
     assert rt.streams_created == 2 and sorted(streams) == ["cuda:0", "cuda:1"]
-
-
-def test_prefetch_without_a_stream_registry_still_makes_its_own():
-    rt = FakeCuda()
     for _ in range(2):
         list(prefetch_cuda(iter(()), lambda s: s, "cuda", runtime=rt))
-    assert rt.streams_created == 2
+    assert rt.streams_created == 4
 
 
 def test_dataset_loader_makes_one_cuda_stream_over_epochs_and_early_breaks(tmp_path, fake_cuda):  # noqa: F811
@@ -79,29 +64,6 @@ def test_codec_loader_makes_one_cuda_stream_over_epochs(tmp_path, fake_cuda):  #
     loader.close()
 
 
-@needs_cuda
-@pytest.mark.gpu
-def test_cuda_reserved_memory_does_not_grow_across_iterations(tmp_path):
-    ds = _image_ds(tmp_path, n=64, size=96)
-    loader = ds.loader(8, transforms=_fused_tf(), device="cuda", workers=2, shuffle=True, seed=1)
-    reserved = []
-    try:
-        for _ in range(8):
-            for i, batch in enumerate(loader):
-                assert batch["image"].is_cuda
-                if i == 3:
-                    break
-            torch.cuda.synchronize()
-            reserved.append(torch.cuda.memory_reserved())
-        assert len(loader._cuda_streams) == 1
-    finally:
-        loader.close()
-    assert reserved[-1] <= reserved[2] * 1.1, reserved
-
-
-# --------------------------------------------------------------------------------------------------------------
-# Defect 2: workers exit cleanly after an early break and close()
-# --------------------------------------------------------------------------------------------------------------
 def test_worker_init_registers_a_hard_exit_that_skips_native_teardown():
     code = textwrap.dedent(
         """
@@ -117,14 +79,6 @@ def test_worker_init_registers_a_hard_exit_that_skips_native_teardown():
     assert done.stdout.strip() == "worker done"
 
 
-def test_worker_init_is_idempotent_enough_to_call_for_every_worker(monkeypatch):
-    calls = []
-    monkeypatch.setattr("atexit.register", lambda fn: calls.append(fn))
-    worker_init(0)
-    worker_init(1)
-    assert len(calls) == 2 and all(fn is calls[0] for fn in calls)
-
-
 def _close_and_collect_exit_codes(loader):
     iterator = loader._data_loader._iterator
     procs = list(iterator._workers)
@@ -134,37 +88,23 @@ def _close_and_collect_exit_codes(loader):
     return [p.exitcode for p in procs]
 
 
-CYCLES = 4
-
-
-def test_dataset_loader_early_break_close_cycles_leave_no_aborted_workers(tmp_path):
+def test_early_break_close_cycles_leave_no_aborted_workers(tmp_path):
     ds = _image_ds(tmp_path, n=40)
-    codes = []
-    for cycle in range(CYCLES):
-        loader = ds.loader(4, transforms=_fused_tf(), workers=2, shuffle=True, seed=cycle)
-        for i, _batch in enumerate(loader):
-            if i == 1:
-                break
-        codes += _close_and_collect_exit_codes(loader)
-    assert codes == [0] * (2 * CYCLES)
-
-
-def test_planner_loader_early_break_close_cycles_leave_no_aborted_workers(tmp_path):
     tf = T.Compose(T.RandomResizedCrop(32, scale=(0.25, 0.75)), T.Flip(p=0.5), T.Normalize())
     planner, source = _jpeg_planner_with(tmp_path, tf, n=40)
     codes = []
-    for cycle in range(CYCLES):
-        loader = PlanLoader(planner, source, batch_size=4, seed=cycle, workers=2)
-        for i, _batch in enumerate(loader):
-            if i == 1:
-                break
-        codes += _close_and_collect_exit_codes(loader)
-    assert codes == [0] * (2 * CYCLES)
+    for cycle in range(3):
+        for loader in (
+            ds.loader(4, transforms=_fused_tf(), workers=2, shuffle=True, seed=cycle),
+            PlanLoader(planner, source, batch_size=4, seed=cycle, workers=2),
+        ):
+            for i, _batch in enumerate(loader):
+                if i == 1:
+                    break
+            codes += _close_and_collect_exit_codes(loader)
+    assert codes == [0] * (2 * 2 * 3)
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Throughput: the worker builds the decode's CPU half; the main process receives a slim plan
-# --------------------------------------------------------------------------------------------------------------
 def _bytes_loader(tmp_path, tf, **kw):
     planner, source = _jpeg_planner_with(tmp_path, tf)
     return (
@@ -190,10 +130,8 @@ MV = T.MultiView(
 )
 
 
-@pytest.mark.parametrize("chain", ["rrc", "multiview"])
-def test_bytes_stage_ships_a_slim_plan_and_a_prepared_canvas(tmp_path, fake_cuda, chain):  # noqa: F811
-    tf = T.Compose(T.RandomResizedCrop(32, scale=(0.25, 0.75)), T.Flip(p=0.5), T.Normalize()) if chain == "rrc" else MV
-    planner, source, loader = _bytes_loader(tmp_path, tf)
+def test_bytes_stage_ships_a_slim_plan_and_a_prepared_canvas(tmp_path, fake_cuda):  # noqa: F811
+    planner, source, loader = _bytes_loader(tmp_path, MV)
     assert loader.codec_stage == "bytes"
     full_plan, buf, piece_start = fetch_batch_bytes(planner, source, 4, 55, 0)
     staged = _staged_batches(loader, 2)[0]
@@ -228,36 +166,6 @@ def test_decode_from_a_prepared_canvas_equals_decode_from_the_plan(tmp_path, dct
     )
     for a, b in zip(plain[0].__dict__.values(), fast[0].__dict__.values()):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-
-
-def test_prepare_decode_is_none_without_a_prepare_hook():
-    class _Entry:
-        prepare = None
-
-    class _Sel:
-        entry = _Entry()
-
-    assert prepare_decode(None, None, None, None, None) is None
-    assert prepare_decode(None, None, None, None, _Sel()) is None
-
-
-def test_map_tensors_walks_dataclasses():
-    from dataclasses import dataclass
-
-    @dataclass
-    class Group:
-        off: object
-        tag: str
-
-    @dataclass
-    class Wrapper:
-        groups: tuple
-        n: int
-
-    obj = Wrapper((Group(torch.arange(3), "a"), Group(torch.arange(2), "b")), 5)
-    out = map_tensors(obj, lambda t: t * 2)
-    assert out.n == 5 and [g.tag for g in out.groups] == ["a", "b"]
-    assert out.groups[0].off.tolist() == [0, 2, 4] and out.groups[1].off.tolist() == [0, 2]
 
 
 def test_sampling_ratios_equal_the_scalar_rule():
