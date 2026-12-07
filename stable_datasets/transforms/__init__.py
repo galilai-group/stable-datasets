@@ -7,6 +7,11 @@ Built from small primitives:
 - ``PatchMask`` (sparse patch decoding via ``token_footprints``), ``FittedOp`` (``ZScoreScaler``,
   ``PercentileScaler``), ``UniformTemporalSubsample`` (evenly spaced clip frames; a video loader decodes only those).
 
+Image augmentations beyond the fused crop / flip / color / blur kernels (``RandomRotation``, ``RandomAffine``,
+``RandomPerspective``, ``RandomErasing``, ``RandomInvert``, ``RandomPosterize``, ``RandomEqualize``,
+``RandomAutocontrast``, ``RandomAdjustSharpness`` and ``RandomChannelPermutation``) are single ops that run batched on CPU and CUDA tensors and natively on ``jax.numpy`` arrays, each
+matching its ``torchvision.transforms.v2`` counterpart.
+
 Modalities: 2D images, video, 3D volumes, audio (``audio``), 1D time series (``timeseries``) and text / pre-tokenized
 token streams (``text``).
 
@@ -62,8 +67,18 @@ from .ops import (
     PatchMask2D,
     PatchMask3D,
     PercentileScaler,
+    RandomAdjustSharpness,
+    RandomAffine,
+    RandomAutocontrast,
+    RandomChannelPermutation,
     RandomCrop,
+    RandomEqualize,
+    RandomErasing,
+    RandomInvert,
+    RandomPerspective,
+    RandomPosterize,
     RandomResizedCrop,
+    RandomRotation,
     Resize,
     Solarize,
     ToImage,
@@ -124,12 +139,22 @@ __all__ = [
     "PercentileScaler",
     "PolarityInvert",
     "RGB",
+    "RandomAdjustSharpness",
+    "RandomAffine",
     "RandomApply",
+    "RandomAutocontrast",
+    "RandomChannelPermutation",
     "RandomChoice",
     "RandomCrop",
     "RandomCrop1D",
+    "RandomEqualize",
+    "RandomErasing",
     "RandomGain",
+    "RandomInvert",
+    "RandomPerspective",
+    "RandomPosterize",
     "RandomResizedCrop",
+    "RandomRotation",
     "RandomScale",
     "Regions",
     "Resize",

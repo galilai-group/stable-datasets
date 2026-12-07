@@ -320,9 +320,25 @@ class Solarize(Op):
             return torch.where(x >= self.threshold, 1.0 - x, x)
         return torch.where(x >= _uint8_level(self.threshold), 255 - x, x)
 
+    def apply_batch_jax(self, xs, params):
+        from ..kernels.jax import require_jax
+
+        _, jnp = require_jax()
+        sol = params["solarize"]
+        if not np.any(sol):
+            return xs
+        on = jnp.asarray(sol).reshape((-1,) + (1,) * (xs.ndim - 1))
+        if jnp.issubdtype(xs.dtype, jnp.floating):
+            return jnp.where(on & (xs >= self.threshold), 1.0 - xs, xs)
+        return jnp.where(on & (xs >= _uint8_level(self.threshold)), 255 - xs, xs)
+
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if not _is_torch_tensor(xs) or xs.shape[0] == 0:
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        from ..kernels.trailing import array_kind
+
+        if array_kind(xs) == "jax":
+            return self.apply_batch_jax(xs, params)
         import torch
 
         sol = params["solarize"]

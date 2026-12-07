@@ -739,7 +739,8 @@ def _get_paired_nearest_jit(out_h: int, out_w: int, has_channel: bool, layout: L
 
 
 # ===============================================================================================================
-# 2. Trailing JAX Op Runner (handles GaussianBlur, Normalize, FittedOp, Flip, ColorJitter, Grayscale, Solarize)
+# 2. Trailing JAX Op Runner (GaussianBlur, Normalize, FittedOp, Flip, ColorJitter, Grayscale, Solarize, and every op with
+#    an ``apply_batch_jax`` such as the augmentations of ``ops.augment`` / ``ops.geometric``)
 # ===============================================================================================================
 def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
     """Run recognized trailing ops purely in JAX (``jax.jit`` + ``jax.vmap``) without PyTorch round-trips."""
@@ -800,6 +801,10 @@ def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
             cur = _rgb_jax(cur, layout=layout)
         elif isinstance(op, _UnmarkedCallable):
             cur = run_custom_callable_jax(op, cur)
+        elif hasattr(op, "apply_batch_jax"):
+            nchw = jnp.transpose(cur, (0, 3, 1, 2)) if layout == "NHWC" and cur.ndim == 4 else cur
+            cur = op.apply_batch_jax(nchw, p)
+            cur = jnp.transpose(cur, (0, 2, 3, 1)) if layout == "NHWC" and cur.ndim == 4 else cur
         else:
             # Generic fallback via PyTorch reference -> JAX array
             import torch
