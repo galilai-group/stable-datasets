@@ -296,12 +296,20 @@ def erase(x, box, value, seed=None):
 def permute_channels(x, seed, on=None):
     """Reorder the channels of the images with ``on`` set (all when ``None``) by a random permutation derived from their ``seed``.
 
-    The permutations are a function of the seeds alone, so they are worked out on the host (a ``(B, C)`` tensor of
+    The permutation of an image is the stable argsort of the stateless uniform hashes of its seed. With Triton it is one
+    kernel that hashes, ranks and copies. Without, the permutations are worked out on the host (a ``(B, C)`` tensor of
     hashes) and the pixels move in one row gather with a single small upload: no per-pixel index tensor, no device-side
     hashing or sorting."""
+    from ..kernels import image_triton
     from ..timeseries import _stateless_uniform
 
     b, c = x.shape[:2]
+    if c <= 16 and image_triton.usable(x):
+        seeds = device_param("seed", seed, device=x.device, dtype=torch.long)
+        flags = None if on is None else device_param("on", on, device=x.device)
+        if flags is not None and flags.dtype == torch.bool:
+            flags = flags.view(torch.uint8)
+        return image_triton.permute_channels(x, seeds, flags)
     cpu = torch.device("cpu")
     u = _stateless_uniform(
         (b, c), torch.as_tensor(np.asarray(seed), dtype=torch.long), device=cpu, dtype=torch.float32

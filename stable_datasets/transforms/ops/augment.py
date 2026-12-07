@@ -288,11 +288,8 @@ class RandomChannelPermutation(_ImageOp):
         object.__setattr__(self, "p", probability(self.p))
 
     def draw(self, rng: np.random.Generator, shapes: np.ndarray) -> dict[str, np.ndarray]:
-        n = len(shapes)
-        return {"on": rng.random(n) < self.p, "seed": rng.integers(0, (1 << 31) - 1, size=n, dtype=np.int64)}
-
-    def device_arrays(self, params):
-        return {}
+        word = rng.integers(0, 1 << 52, size=len(shapes), dtype=np.int64)  # one draw: 31 bits of seed, 21 of the coin
+        return {"on": (word >> 31) < int(self.p * (1 << 21)), "seed": word & 0x7FFFFFFF}
 
     def _run(self, ns, xs, params):
         on = params["on"]

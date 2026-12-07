@@ -1,4 +1,4 @@
-"""Fused Triton kernels of the image augmentations: Gaussian noise and the pointwise colour ops of ``RandAugment``.
+"""Fused Triton kernels of the image augmentations: Gaussian noise, the pointwise colour ops of ``RandAugment`` and ``RandomChannelPermutation``.
 
 ``TRITON_INTERPRET=1`` runs the kernels on CPU tensors, which is how the CPU-only test suite checks them.
 
@@ -13,6 +13,10 @@ transcendental is evaluated twice. The values are those of the torch generator u
 **Colour ops**: brightness, saturation, contrast, posterize and solarize of a batch whose images each drew one of them, in
 one launch (plus one for the contrast means), where torch spends about 40 small kernels. The arithmetic is torch's,
 operation by operation with floating-point contraction off, so the result is the same as the torch ops'.
+
+**Channel permutation**: the permutation of an image is the stable argsort of ``(B, C)`` hashes of its seed; the kernel
+hashes the channels in registers, ranks them with a small compare matrix and copies each output channel plane from the
+channel of that rank, so a batch is one launch that reads and writes each pixel once.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from .volume_triton import _interpreting, triton_usable
 
 _SALT = 0x7F4A7C15
 _BLOCK = 1024
+_PERMUTE_BLOCK = 2048
 
 
 def usable(x) -> bool:
@@ -190,5 +195,58 @@ def color_ops(x, meta, contrast: tuple[int, int], bits: int, threshold: float):
     color_kernel[(-(-hw // _BLOCK), b)](
         x, out, meta, mean, hw, float(1 << bits), ((1 << bits) - 1) << (8 - bits) if bits < 8 else 255, threshold,
         UINT8=uint8, BLOCK=_BLOCK, enable_fp_fusion=False,
+    )  # fmt: skip
+    return out
+
+
+@functools.cache
+def _permute_kernel(interpret: bool):
+    """The channel permutation kernel; cached on ``interpret`` for the reason given at :func:`_kernel`."""
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def permute_kernel(
+        x, out, seed, on, hw,
+        C: tl.constexpr, CP: tl.constexpr, HAS_ON: tl.constexpr, BLOCK: tl.constexpr,
+    ):  # fmt: skip
+        p = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+        b = tl.program_id(1)
+        ok = p < hw
+        base = b.to(tl.int64) * C * hw
+        sd = tl.load(seed + b)
+        s1 = (sd & 0xFFFFFFFF).to(tl.uint32)
+
+        j = tl.arange(0, CP)
+        m1 = tl.full([CP], 0x85EBCA6B, tl.uint32)
+        m2 = tl.full([CP], 0xC2B2AE35, tl.uint32)
+        gold = tl.full([CP], 0x9E3779B1, tl.uint32)
+        h = s1 ^ (j.to(tl.uint32) * gold)
+        h = (h ^ (h >> 16)) * m1
+        h = (h ^ (h >> 13)) * m2
+        h = h ^ (h >> 16)
+        u = tl.where(j < C, (h.to(tl.float32) + 0.5) * (1.0 / 4294967296.0), 2.0)
+        first = (u[None, :] < u[:, None]) | ((u[None, :] == u[:, None]) & (j[None, :] < j[:, None]))
+        rank = tl.sum(first.to(tl.int32), 1)
+        for oc in tl.static_range(C):
+            src = tl.sum(tl.where((rank == oc) & (j < C), j, 0), 0)
+            if HAS_ON:
+                src = tl.where(tl.load(on + b) != 0, src, oc)
+            v = tl.load(x + base + src * hw + p, mask=ok)
+            tl.store(out + base + oc * hw + p, v, mask=ok)
+
+    return permute_kernel
+
+
+def permute_channels(x, seed, on):
+    """Reorder the channels of image ``i`` of ``x`` (``(B, C, H, W)``, ``C <= 16``) by the stable argsort of the stateless
+    uniform hashes of ``seed[i]`` (``(B,)`` int64), where ``on[i]`` is set (every image when ``on`` is ``None``)."""
+    x = x.contiguous()
+    b, c, h, w = x.shape
+    out = x.new_empty(x.shape)
+    permute = _permute_kernel(_interpreting())
+    permute[(-(-h * w // _PERMUTE_BLOCK), b)](
+        x, out, seed, x if on is None else on, h * w,
+        C=c, CP=max(2, 1 << (c - 1).bit_length()), HAS_ON=on is not None, BLOCK=_PERMUTE_BLOCK,
     )  # fmt: skip
     return out

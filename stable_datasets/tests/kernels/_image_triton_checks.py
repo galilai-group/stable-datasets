@@ -80,14 +80,18 @@ def check_randaugment(device):
 
 
 def check_permutation(device):
-    xs = images(torch.float32, (7, 5, 6, 4), device)
-    o = T.RandomChannelPermutation(0.7)
-    params = o.draw(np.random.default_rng(2), np.full((7, 2), (6, 4)))
-    seeds = torch.as_tensor(params["seed"], device=device)
-    order = _stateless_uniform((7, 5), seeds, device=device, dtype=torch.float32).argsort(dim=1, stable=True)
-    order[~torch.as_tensor(params["on"], device=device)] = torch.arange(5, device=device)
-    assert not params["on"].all() and params["on"].any()
-    assert torch.equal(o.apply_batch_tensor(xs, params), xs[torch.arange(7, device=device)[:, None], order])
+    for channels in (1, 3, 5):
+        for p in (0.7, 1.0):
+            xs = images(torch.float32, (7, channels, 6, 4), device)
+            o = T.RandomChannelPermutation(p)
+            params = o.draw(np.random.default_rng(2), np.full((7, 2), (6, 4)))
+            seeds = torch.as_tensor(params["seed"], device=device)
+            order = _stateless_uniform((7, channels), seeds, device=device, dtype=torch.float32).argsort(
+                dim=1, stable=True
+            )
+            order[~torch.as_tensor(params["on"], device=device)] = torch.arange(channels, device=device)
+            assert params["on"].any() and (params["on"].all() or p < 1)
+            assert torch.equal(o.apply_batch_tensor(xs, params), xs[torch.arange(7, device=device)[:, None], order])
 
 
 def run_all(device):
