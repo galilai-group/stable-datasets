@@ -461,3 +461,66 @@ def test_a_video_keeps_the_dense_clip_next_to_its_tubelets(tmp_path, request, cu
         for k in ("video", "tokens"):
             torch.testing.assert_close(a[k], b[k], atol=1e-4, rtol=1e-4)
         assert torch.equal(a["mask_visible"], b["mask_visible"])
+
+
+def uts_tf(source=None, **mask):
+    src = {} if source is None else {"source": source}
+    return T.Compose(
+        T.UniformTemporalSubsample(4, **src),
+        T.RandomResizedCrop(16, scale=(0.5, 1.0), **src),
+        T.Flip(p=0.5, **src),
+        T.Normalize(**src),
+        T.PatchMask(8, keep_ratio=0.5, tubelet_size=2, **src, **mask),
+    )
+
+
+def test_a_leading_temporal_subsample_fuses_with_both_mask_paths():
+    for mask, gather in (({}, False), ({"target": "tokens"}, True)):
+        sel, _, plan = select_view_fast(uts_tf("video", **mask), device="cpu", modality="video", reference=False)
+        bp = plan.branches[0]
+        assert sel is not None and sel.matched and bp.temporal_idx == 0
+        assert (bp.gather is not None) is gather
+        assert not gather or bp.signature == ("video.dense_clips",)
+
+    tf = uts_tf("video", target="tokens")
+    batch = {"video": torch.randint(0, 256, (3, 8, 3, 24, 24), dtype=torch.uint8)}
+    compiled = compile_pipeline(tf, input_keys=["video"], warn_fusion_breaks=False)
+    params = compiled.draw(np.random.default_rng(1), {"video": np.tile([24, 24], (3, 1))})
+    ref = compiled.apply_batch(batch, params, reference=True)
+    got = compiled.apply_batch(batch, params)
+    assert tuple(got["video"].shape) == (3, 4, 3, 16, 16) and tuple(got["tokens"].shape) == (3, 4, 2 * 3 * 8 * 8)
+    for key in ("video", "tokens"):
+        torch.testing.assert_close(got[key], ref[key], atol=1e-4, rtol=1e-4)
+    assert torch.equal(got["mask_visible"], ref["mask_visible"])
+
+
+def test_a_pushed_down_temporal_subsample_keeps_both_mask_paths_exact(tmp_path, info_log):
+    from stable_datasets.tests.loading.test_cuda_modalities import _video_ds
+
+    ds = _video_ds(tmp_path, n=6, frames=16, size=32)
+    kw = {"frames": 8, "stride": 1, "shuffle": True, "seed": 2, "workers": 0}
+    out = {}
+    for name, mask in (("overwrite", {}), ("keep", {"target": "tokens"})):
+        loader = ds.loader(3, transforms=uts_tf(**mask), **kw)
+        assert explain(uts_tf(**mask)).temporal_pushdown
+        assert "pushed into video decode" in str(loader.explain())
+        out[name] = list(loader)
+        loader.close()
+        ref = list(ds.loader(3, transforms=uts_tf(**mask), reference=True, **kw))
+        assert len(out[name]) == len(ref) > 1
+        for a, b in zip(out[name], ref):
+            assert a.keys() == b.keys()
+            for k in a:
+                if not isinstance(a[k], torch.Tensor):
+                    assert a[k] == b[k]
+                elif torch.is_floating_point(a[k]):
+                    torch.testing.assert_close(a[k], b[k], atol=1e-4, rtol=1e-4)
+                else:
+                    assert torch.equal(a[k], b[k])
+        assert not info_log()  # this storage cannot decode patch-wise, so no selective decode is active
+
+    for ow, keep in zip(out["overwrite"], out["keep"]):
+        assert tuple(keep["video"].shape) == (3, 4, 3, 16, 16) and tuple(ow["video"].shape) == (3, 4, 2 * 3 * 8 * 8)
+        assert "tokens" not in ow
+        assert torch.equal(ow["mask_visible"], keep["mask_visible"])
+        torch.testing.assert_close(ow["video"], keep["tokens"], atol=1e-4, rtol=1e-4)
