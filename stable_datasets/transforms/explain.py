@@ -37,8 +37,10 @@ from .ops import (
     RandomResizedCrop,
     Resize,
     Solarize,
+    UniformTemporalSubsample,
     _UnmarkedCallable,
 )
+from .ops.temporal import pushdown_site
 from .random import RandomApply, RandomChoice
 from .signatures import match_ops_signature
 from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow
@@ -122,6 +124,8 @@ class BranchExplain:
     fusion_breaks: tuple[FusionBreak, ...]
     fast_view_signature: tuple[Any, ...] | None = None
     contrast_pivot: str | None = None
+    temporal_decode: str | None = None
+    temporal_pushdown: bool = False
 
 
 @dataclass(frozen=True)
@@ -145,6 +149,11 @@ class ExplainReport:
     def sparse_patches(self) -> bool:
         return any(b.sparse_patches for b in self.branches)
 
+    @property
+    def temporal_pushdown(self) -> bool:
+        """Whether a ``UniformTemporalSubsample`` is pushed into video decode (only its ``num_frames`` are decoded)."""
+        return any(b.temporal_pushdown for b in self.branches)
+
     def __str__(self) -> str:
         lines = [
             f"Transform Plan ({len(self.branches)} branch{'es' if len(self.branches) != 1 else ''}, "
@@ -155,6 +164,8 @@ class ExplainReport:
                 f"  [{br.name}] decode={br.decode_site} | view={br.view_site} "
                 f"| partial_decode={br.partial_decode} | sparse_patches={br.sparse_patches}"
             )
+            if br.temporal_decode is not None:
+                lines.append(f"    temporal: {br.temporal_decode}")
             for op_e in br.ops:
                 src = ", ".join(op_e.sources)
                 tgt = ", ".join(op_e.targets)
@@ -218,6 +229,8 @@ def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
         return ("tokenize", False, False, None, False)
     if isinstance(op, Flip):
         return ("spatial_commutable", True, True, None, False)
+    if isinstance(op, UniformTemporalSubsample):
+        return ("temporal_subsample", True, True, None, False)
     if isinstance(op, Resize):
         return ("spatial_full", False, False, None, False)
     if isinstance(op, PatchMask):
@@ -370,8 +383,39 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
         decode_site = f"full_frame ({reason})"
         partial_decode = False
 
+    temporal_decode: str | None = None
+    temporal_pushdown = False
+    site, why_not = pushdown_site(branch.ops)
+    if site is not None:
+        uts = branch.ops[site]
+        temporal_pushdown = True
+        temporal_decode = (
+            f"UniformTemporalSubsample(num_frames={uts.num_frames}) @ {site} pushed into video decode: only "
+            f"{uts.num_frames} frames of each clip window are decoded (all of them when the window is shorter)"
+        )
+        if partial_decode:
+            decode_site += " + temporal_pushdown (UniformTemporalSubsample)"
+        else:
+            decode_site = "temporal_pushdown (UniformTemporalSubsample)"
+        partial_decode = True
+    elif why_not is not None:
+        temporal_decode = f"UniformTemporalSubsample runs after a full decode of every frame: {why_not}"
+        at = next(i for i, op in enumerate(branch.ops) if isinstance(op, UniformTemporalSubsample))
+        breaks.append(
+            FusionBreak(
+                name,
+                at,
+                "UniformTemporalSubsample",
+                f"UniformTemporalSubsample is not pushed into video decode ({why_not}); every frame of the clip is "
+                f"decoded before it keeps num_frames of them; pass warn_fusion_breaks=False to silence this warning",
+                silenced=silence or not enabled,
+            )
+        )
+
     # Determine view fusion classification (both high-level label and static FAST signature).
-    is_video = any(s in ("video", "frames", "clip") for s in branch.sources)
+    is_video = any(s in ("video", "frames", "clip") for s in branch.sources) or any(
+        isinstance(op, UniformTemporalSubsample) for op in branch.ops
+    )
     mod_prefix = "video" if is_video else "img2d"
     fast_view_sig: tuple[Any, ...] | None = None
     gathers = bool(branch.ops) and isinstance(branch.ops[-1], PatchMask) and not branch.ops[-1].overwrites
@@ -406,6 +450,8 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
         fusion_breaks=tuple(breaks),
         fast_view_signature=fast_view_sig,
         contrast_pivot=contrast_pivot,
+        temporal_decode=temporal_decode,
+        temporal_pushdown=temporal_pushdown,
     )
 
 

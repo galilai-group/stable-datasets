@@ -49,6 +49,8 @@ class BranchViewPlan:
     # A final PatchMask that keeps its source: ``ops`` stop before it, and it gathers from the branch's result.
     gather: Any = None
     gather_idx: int | None = None
+    # The leading UniformTemporalSubsample: it picks frames before the fused kernel (a no-op once decode kept them)
+    temporal_idx: int | None = None
     # Paired spatial metadata (for img2d.paired_spatial)
     paired_image_sources: tuple[str, ...] = ()
     paired_mask_sources: tuple[str, ...] = ()
@@ -198,7 +200,17 @@ def _match_single_stream_branch(
 ) -> tuple[BranchViewPlan | None, str | None]:
     """Match a single-stream branch against ``img2d.dense_ssl``, ``img2d.sparse_patches``,
     ``video.dense_clips``, or ``video.sparse_patches``."""
-    from ...ops import ColorJitter, Flip, Grayscale, Normalize, Op, PatchMask, RandomResizedCrop, Solarize
+    from ...ops import (
+        ColorJitter,
+        Flip,
+        Grayscale,
+        Normalize,
+        Op,
+        PatchMask,
+        RandomResizedCrop,
+        Solarize,
+        UniformTemporalSubsample,
+    )
 
     if not ops:
         return None, "empty pipeline"
@@ -216,7 +228,25 @@ def _match_single_stream_branch(
     #   [Flip(axis=-1)?] -> RandomResizedCrop(bilinear) ->
     #   [Flip(axis=-1), ColorJitter, Grayscale, Solarize, Normalize] (in canonical order; Flip commutes) ->
     #   [PatchMask?] -> [trailing ops...]
+    # with an optional leading UniformTemporalSubsample, which the loader pushes into decode and which otherwise
+    # gathers its frames from the batch before the kernel.
     idx = 0
+    temporal_idx: int | None = None
+    stream_src: str | None = None
+    first_key: str | None = None
+    lead_op = ops[0]
+    if isinstance(lead_op, UniformTemporalSubsample) and len(ops) > 1:
+        if len(lead_op.sources) != 1 or not lead_op.is_frame_axis:
+            return (
+                None,
+                f"UniformTemporalSubsample(temporal_dim={lead_op.temporal_dim}) cannot fuse into the view stage",
+            )
+        if modality != "video":
+            return None, "UniformTemporalSubsample needs a video source"
+        temporal_idx, idx = 0, 1
+        stream_src, first_key = lead_op.sources[0], lead_op.targets[0]
+        if not isinstance(ops[1], Op) or len(ops[1].sources) != 1 or ops[1].sources[0] != first_key:
+            return None, "disconnected source/target stream after UniformTemporalSubsample"
     pre_flip_idx: int | None = None
     if idx < len(ops) and isinstance(ops[idx], Flip):
         fl = ops[idx]
@@ -233,7 +263,7 @@ def _match_single_stream_branch(
     if len(rrc.sources) != 1 or rrc.interpolation_for(rrc.sources[0], 0) != "bilinear":
         return None, "the fused dense/sparse view requires single-source bilinear RandomResizedCrop"
     rrc_idx = idx
-    stream_src = ops[0].sources[0]
+    stream_src = ops[0].sources[0] if stream_src is None else stream_src
     cur_key = rrc.targets[0]
     if pre_flip_idx is not None and ops[pre_flip_idx].targets[0] != rrc.sources[0]:
         return None, "disconnected source/target stream before RandomResizedCrop"
@@ -336,6 +366,7 @@ def _match_single_stream_branch(
             patch_mask_idx=patch_mask_idx,
             trailing_indices=trailing_indices,
             contrast_pivot=contrast_pivot,
+            temporal_idx=temporal_idx,
         ),
         None,
     )

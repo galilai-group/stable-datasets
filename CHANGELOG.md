@@ -61,6 +61,13 @@ Detailed per-change notes for this release live in the git history; this is the 
 - `ToImage` (PIL image, HWC array or uint8 / float tensor to a float32 CHW tensor in `[0, 1]`) and `RGB` (grayscale
   repeated, RGBA drops alpha). `torchvision` `ToTensor`, `v2.ToImage`, `v2.ToDtype(torch.float32, scale=True)` and `v2.RGB`
   lower to them. An op whose per-sample outputs differ in shape now returns a list instead of failing to stack.
+- `UniformTemporalSubsample(num_frames, temporal_dim=0)` keeps `torch.linspace(0, T - 1, num_frames).long()` frames of a
+  clip (single sample, batched CPU / CUDA tensors, ragged clip lists and JAX arrays). In a `VideoStorage` loader it is
+  pushed into decode: the planner reads and decodes only the `num_frames` selected frames of each window (restart-JPEG
+  MCUs, or the GOPs they sit in for H.264; CPU and CUDA), spatial ops and tubelet `PatchMask` after it still fuse into
+  the view stage, and `explain()` reports the pushdown (`ExplainReport.temporal_pushdown`) or warns with the reason when
+  it cannot be pushed. `pytorchvideo.transforms.UniformTemporalSubsample` and any class of that name lower to the native
+  op. `VideoStorage.loader` now binds unset op sources to the video column, as the volume loader does.
 - `DatasetMixer` for weighted mixing, `auto_tune(...)` and the planner cost model, and a `PerformanceWarning` once per
   reason whenever a slower fallback path is taken.
 

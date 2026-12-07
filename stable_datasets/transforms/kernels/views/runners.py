@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from typing import Any
 
@@ -264,6 +265,22 @@ def make_view_launch_parts(plan: BranchViewPlan, branch_params: Any, geometry: A
     info = extract_branch_arrays(plan, branch_params, origins)
     meta = launch_meta(info, vh, vw, ly0, lx0)
     return meta, {**launch_arrays(info, meta, ly0, lx0, vh, vw), **branch_trailing_arrays(plan, branch_params)}
+
+
+def subsample_frames(source: Any, plan: BranchViewPlan) -> Any:
+    """``source`` with the frames of the plan's leading ``UniformTemporalSubsample`` picked from axis 1.
+
+    A no-op when the plan has none, or when the loader's decode already kept exactly those frames."""
+    if plan.temporal_idx is None:
+        return source
+    from ....codecs.gpu_jpeg import DecodedCanvas
+
+    op = plan.ops[plan.temporal_idx]
+    pixels = source.canvas if isinstance(source, DecodedCanvas) else source
+    if getattr(pixels, "ndim", None) != 5:
+        raise ValueError(f"UniformTemporalSubsample needs a (B, T, ...) clip batch, got {tuple(np.shape(pixels))}")
+    picked = op.apply_batch_tensor(pixels, {})
+    return dataclasses.replace(source, canvas=picked) if isinstance(source, DecodedCanvas) else picked
 
 
 def _unpack_source_for_canvas(source: Any, base_boxes: np.ndarray | None = None, *, geometry: bool = True):
@@ -851,6 +868,7 @@ def _execute_single_stream_branch(
     """
     from ....codecs.gpu_jpeg import DecodedCanvas
 
+    source = subsample_frames(source, plan)
     if isinstance(source, DecodedCanvas):
         if launch is None and not canvas_branch_supported(source.channels, plan):
             return None

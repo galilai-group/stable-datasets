@@ -1,4 +1,4 @@
-"""Transform ops, grouped by concern: ``base`` (``Op``), ``spatial``, ``photometric``, ``convert``, ``patch``, ``fitted``."""
+"""Transform ops, grouped by concern: ``base`` (``Op``), ``spatial``, ``photometric``, ``convert``, ``patch``, ``temporal``, ``fitted``."""
 
 from .base import Op, _broadcast_batch_param, _is_torch_tensor, device_param, staged_params
 from .callables import _UnmarkedCallable
@@ -14,6 +14,7 @@ from .photometric import (
     _adjust_hue_torch,
 )
 from .spatial import CenterCrop, Flip, RandomCrop, RandomResizedCrop, Resize
+from .temporal import UniformTemporalSubsample, uniform_temporal_indices
 
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     "Resize",
     "Solarize",
     "ToImage",
+    "UniformTemporalSubsample",
     "ZScoreScaler",
     "_UnmarkedCallable",
     "_adjust_hue_torch",
@@ -44,4 +46,5 @@ __all__ = [
     "staged_params",
     "_is_torch_tensor",
     "_reshape_channel_stat",
+    "uniform_temporal_indices",
 ]

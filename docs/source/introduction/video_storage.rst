@@ -90,6 +90,27 @@ next to the tokens: the clip is decoded in full once and the tubelets are gather
   needs (``_clips.h264.npz`` indexes the stored blobs, no copy). ``codec="jpeg"`` packs every frame's restart-coded
   scan data in ``_clips.jpeg.bin``, so a window reads its frames, and a ``PatchMask(tubelet_size=t)`` loader fetches
   and decodes only the frames and MCU blocks the kept tubelets touch.
+- ``UniformTemporalSubsample(num_frames)`` picks the frames a model sees from the window, and a video loader pushes
+  that choice into decode: the planner draws the same ``torch.linspace(0, frames - 1, num_frames).long()`` positions
+  inside every window and reads and decodes only those frames, so ``frames`` is the window to sample from, not what is
+  decoded:
+
+  .. code-block:: python
+
+      from stable_datasets.transforms import Compose, RandomResizedCrop, UniformTemporalSubsample
+
+      loader = ds.loader(32, frames=64, transforms=Compose(UniformTemporalSubsample(8), RandomResizedCrop((224, 224))))
+      print(loader.explain())   # "temporal: UniformTemporalSubsample(num_frames=8) @ 0 pushed into video decode ..."
+
+  A JPEG store decodes the MCUs of the 8 frames only. An MP4 store converts only those 8 frames to RGB, but a
+  P-frame needs the frames since its keyframe, so each selected frame's GOP prefix (up to ``keyint - 1`` frames) is still
+  entropy-decoded and read. ``RandomResizedCrop``, ``Flip``, ``ColorJitter``, ``Normalize`` and ``PatchMask`` after
+  (or before) it fuse as without it. The op is pushed down when it is the only one in the pipeline, ``temporal_dim=0``,
+  and nothing before it reads across frames (``ColorJitter(contrast_pivot="view")`` or an unrecognized callable
+  does); otherwise it runs on the decoded clip and ``explain()`` warns with the reason. A window shorter than
+  ``num_frames`` (frames repeat) decodes the whole window. ``pytorchvideo``'s ``UniformTemporalSubsample`` (or any
+  class of that name, with ``num_samples`` / ``num_frames`` and a ``temporal_dim`` on the frame axis) is lowered to
+  the native op.
 - FAST entries: ``video.h264_cpu_av`` (PyAV, required; bit-exact planes, RGB of each clip's box in one numba pass), ``video.h264_gpu_triton`` (a CPU worker builds the batch's slice table from the slice index;
   the main process copies the bytes to the device once, removes the emulation prevention bytes there, parses all
   slices with one 8-lane kernel per slice, reconstructs the GOPs step by step and writes the RGB canvas with one

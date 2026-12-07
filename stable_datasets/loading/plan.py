@@ -76,10 +76,30 @@ def _find_tubelet(chain: Any, params: Any):
     return None
 
 
-def _lift_clip(spatial: Regions, clip: np.ndarray, tubelet, stride: int) -> Regions:
+def _frame_positions(chain: Any, frames: int) -> np.ndarray | None:
+    """The positions inside a clip window of ``frames`` frames the chain's ``UniformTemporalSubsample`` keeps, when it
+    can be pushed into decode (see :func:`~stable_datasets.transforms.ops.temporal.pushdown_site`), else None.
+
+    A clip shorter than ``num_frames`` repeats frames, so every frame of the window is needed anyway: no pushdown."""
+    from ..transforms.ops.temporal import UniformTemporalSubsample, pushdown_site
+
+    node = chain.transform if isinstance(chain, CompiledPipeline) else chain
+    if isinstance(node, UniformTemporalSubsample):
+        ops = (node,)
+    elif isinstance(node, Compose):
+        ops = node.ops
+    else:
+        return None
+    site, _ = pushdown_site(ops)
+    if site is None or ops[site].num_frames > frames:
+        return None
+    return ops[site].indices(frames)
+
+
+def _lift_clip(spatial: Regions, clip: np.ndarray, tubelet) -> Regions:
     """Spatial ``Regions`` of each clip as (frame, y, x) ``Regions`` of its video: the boxes on every frame of the
     clip, or, when ``spatial`` is exactly the footprints of a tubelet ``PatchMask``'s kept tubelets, each footprint
-    only on the frames of its tubelet."""
+    only on the frames of its tubelet. A clip of consecutive frames is one box per footprint spanning them all."""
     n, frames = clip.shape
     counts = spatial.counts()
     box, sid = spatial.boxes, spatial.sample_ids()
@@ -90,7 +110,7 @@ def _lift_clip(spatial: Regions, clip: np.ndarray, tubelet, stride: int) -> Regi
         rep = np.repeat(np.arange(len(box)), tt)
         f = clip[sid[rep], at]
         out_counts = counts * tt
-    elif stride == 1 and len(box):
+    elif len(box) and bool(np.all(np.diff(clip, axis=1) == 1)):
         lo, hi = clip[sid, 0], clip[sid, -1] + 1
         b = np.stack([lo, box[:, 0], box[:, 1], hi, box[:, 2], box[:, 3]], 1)
         return Regions(b, spatial.offsets, kind="union")
@@ -404,6 +424,10 @@ class Planner:
         base_shapes = base[:, nd + lead :] - base[:, lead:nd]
         params = _chain_draw(self.chain, rng if draw_rngs is None else draw_rngs, base_shapes)
         clip = None if not lead else self.windows.frame_ids(base[:, 0])
+        if lead and not full_decode:
+            keep = _frame_positions(self.chain, clip.shape[1])
+            if keep is not None:
+                clip = clip[:, keep]
         tubelet = self._tubelet(params, clip.shape[1]) if lead and not full_decode else None
         if full_decode:
             local_regions = Regions.full(base_shapes)
@@ -427,7 +451,7 @@ class Planner:
                     local_regions = Regions(b, local_regions.offsets, kind=local_regions.kind).clip(base_shapes)
         record_regions = local_regions.translate(base[:, lead:nd]).clip(full[:, lead:])
         if lead:
-            record_regions = _lift_clip(record_regions, clip, tubelet, self.windows.stride)
+            record_regions = _lift_clip(record_regions, clip, tubelet)
         boxes = record_regions.bounding_boxes(full)
         units = codec.cover(rec.meta, record, record_regions)
         ustart, usize = codec.unit_ranges(rec.meta, rec.ragged, rec.ragged_off, record, units)

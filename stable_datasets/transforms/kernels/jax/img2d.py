@@ -980,8 +980,9 @@ def _execute_single_stream_branch_jax(
     """Execute a matched ``img2d``/``video`` view-stage branch in pure ``jax.jit`` + ``jax.vmap``."""
     _, jnp = require_jax()
     from ....codecs.gpu_jpeg import DecodedCanvas
-    from ..views.runners import extract_branch_arrays
+    from ..views.runners import extract_branch_arrays, subsample_frames
 
+    source = subsample_frames(source, plan)
     if isinstance(source, DecodedCanvas):
         ch_set = set(source.channels.tolist())
         if len(ch_set) != 1:

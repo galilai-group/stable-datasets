@@ -503,7 +503,37 @@ def _ta_vol(fn: Any) -> Any:
     return RandomGain(gain_db=(gain_db, gain_db), p=1.0)
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Video: any class named UniformTemporalSubsample (pytorchvideo, torchvision when it ships one, stable_pretraining)
+# ---------------------------------------------------------------------------------------------------------------
+
+_UTS_COUNT_ATTRS = ("num_samples", "_num_samples", "num_frames", "_num_frames", "n_frames", "n_samples")
+# The frame axis, as pytorchvideo names it for a (C, T, H, W) clip and as the loaders hold it, (T, C, H, W).
+_UTS_FRAME_DIMS = (0, 1, -3, -4)
+
+
+def _is_uniform_temporal_subsample(fn: Any) -> bool:
+    return any(c.__name__ == "UniformTemporalSubsample" for c in type(fn).__mro__)
+
+
+def _uniform_temporal_subsample(fn: Any) -> Any:
+    from .ops import UniformTemporalSubsample
+
+    counts = [getattr(fn, a) for a in _UTS_COUNT_ATTRS if hasattr(fn, a)]
+    num = next((c for c in counts if isinstance(c, int) and not isinstance(c, bool)), None)
+    if num is None:
+        return decline(f"no integer sample count in {', '.join(_UTS_COUNT_ATTRS)}")
+    if num <= 0:
+        return decline(f"num_samples={num} is not positive")
+    dim = getattr(fn, "temporal_dim", getattr(fn, "_temporal_dim", -3))
+    if isinstance(dim, bool) or dim not in _UTS_FRAME_DIMS:
+        return decline(f"temporal_dim={dim!r} is not the frame axis of a video clip")
+    kw = {k: getattr(fn, k) for k in ("source", "target") if isinstance(getattr(fn, k, None), str)}
+    return UniformTemporalSubsample(num, temporal_dim=0, **kw)
+
+
 def _register_builtins() -> None:
+    _REGISTRY.append(_make_entry(_is_uniform_temporal_subsample, _uniform_temporal_subsample))
     tv = "torchvision.transforms"
     for name, translator in (
         ("RandomResizedCrop", _tv_random_resized_crop),

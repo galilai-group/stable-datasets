@@ -157,13 +157,19 @@ class VideoStorage(Storage):
         per-video field of that name, if the store has one) and the video ``sample_idx``. ``windows``: a
         :class:`~stable_datasets.loading.ClipWindows` (default: random clips of ``frames`` frames ``stride`` apart);
         ``transforms``: a pipeline of :mod:`stable_datasets.transforms`, whose spatial and tubelet ``PatchMask`` ops
-        narrow what is decoded; ``sampler`` draws index rows (default an ``EpochSampler``: each video, or each
+        narrow what is decoded and whose
+        :class:`~stable_datasets.transforms.UniformTemporalSubsample` (after per-frame ops only) picks the frames to
+        decode: ``frames`` is then the window it samples from, and only ``num_frames`` of them are decoded; ``sampler`` draws index rows (default an ``EpochSampler``: each video, or each
         fixed window, once per epoch). The rest are :class:`PlanLoader` arguments."""
         import numpy as np
 
         from ..codecs import get
         from ..loading import ClipWindows, PlanLoader, Planner, SamplingIndex, coerce_sampler
+        from ..loading.engine import _V2_TRANSFORM_TYPES
         from ..loading.locality import layout_from_records, source_bytes
+        from ..transforms.compiler import CompiledPipeline
+        from ..transforms.random import fold_random_apply
+        from ..transforms.sources import resolve_sources
         from ._video_records import clip_records
         from .sources import open_source
 
@@ -199,6 +205,8 @@ class VideoStorage(Storage):
             **options,
         )
         chain = dataset._transform if transforms is None else transforms
+        if isinstance(chain, _V2_TRANSFORM_TYPES) and not isinstance(chain, CompiledPipeline):
+            chain = resolve_sources(fold_random_apply(chain), features=dataset.features, columns=(backend._column,))
         planner = Planner(
             get("h264" if codec == "h264" else "video-jpeg"),
             records,

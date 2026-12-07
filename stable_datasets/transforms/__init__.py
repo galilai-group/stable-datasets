@@ -5,13 +5,13 @@ Built from small primitives:
 - ``Op`` (``draw``, ``regions``, ``apply``), ``Regions`` (multi-box CSR N-D boxes),
 - ``Compose``, ``MultiView``, ``RandomApply``, ``RandomChoice`` (all share the ``Node`` base: ``children()`` / ``walk()``),
 - ``PatchMask`` (sparse patch decoding via ``token_footprints``), ``FittedOp`` (``ZScoreScaler``,
-  ``PercentileScaler``).
+  ``PercentileScaler``), ``UniformTemporalSubsample`` (evenly spaced clip frames; a video loader decodes only those).
 
 Modalities: 2D images, video, 3D volumes, audio (``audio``), 1D time series (``timeseries``) and text / pre-tokenized
 token streams (``text``).
 
 Plain callables work directly in pipelines. Recognized external ops (``torchvision.transforms[.v2]``,
-``torchaudio.transforms``) are lowered into native fusable ops by a zero-import translator registry
+``torchaudio.transforms``, any ``UniformTemporalSubsample``) are lowered into native fusable ops by a zero-import translator registry
 (``register_translator``); any other callable runs as-is and emits a ``FusionBreakWarning`` (silence with
 ``warn_fusion_breaks=False``). ``Compose(..., compile_custom_ops=True)`` opts those callables into
 ``torch.compile`` / ``jax.jit`` with an eager fallback.
@@ -67,7 +67,9 @@ from .ops import (
     Resize,
     Solarize,
     ToImage,
+    UniformTemporalSubsample,
     ZScoreScaler,
+    uniform_temporal_indices,
 )
 from .ops.photometric import MEAN, STD
 from .random import RandomApply, RandomChoice
@@ -138,6 +140,7 @@ __all__ = [
     "TokenMask",
     "TokenWindow",
     "Tokenize",
+    "UniformTemporalSubsample",
     "ZScoreScaler",
     "causal_doc_mask",
     "compile_pipeline",
@@ -147,6 +150,7 @@ __all__ = [
     "register_translator",
     "resolve_sources",
     "token_footprints",
+    "uniform_temporal_indices",
     "unregister_translator",
     "walk",
 ]
