@@ -11,7 +11,7 @@ For each op it times, on CUDA and CPU, one ``draw`` + ``apply_batch_tensor`` of 
                 (``randn_like`` + add, ``rand().argsort()`` + gather): what a non-resumable implementation does,
 * ``kornia`` / ``tv2`` the closest ``kornia`` and ``torchvision.transforms.v2`` (per-sample loop) equivalents,
 
-plus ``aten`` (dispatched ops per call: on a GPU a launch-bound op costs about that many microseconds) and, per op, the
+plus ``launches`` (ATen ops and Triton kernels per call: on a GPU a launch-bound op costs about that many microseconds) and, per op, the
 host time of ``draw`` with the stateless ``SampleRngs`` against a stateful ``numpy`` generator.
 ``new / stateful`` is the measured determinism tax of the op.
 
@@ -96,9 +96,9 @@ def bench(fn, device, iters, repeats=5, warmup=3):
     return statistics.median(times)
 
 
-def count_aten(fn):
-    """Number of ATen ops one call dispatches, views excluded: a proxy for the kernels a GPU run launches (Triton
-    launches are not counted, and a CPU run is counted without its cache chunking)."""
+def count_launches(fn):
+    """Number of ATen ops (views excluded) plus Triton kernel launches one call makes: what a GPU run launches, so on a
+    launch-bound op about that many microseconds. A CPU run is counted without its cache chunking."""
     from torch.utils._python_dispatch import TorchDispatchMode
 
     class Counter(TorchDispatchMode):
@@ -109,9 +109,24 @@ def count_aten(fn):
             Counter.n += not views
             return func(*args, **(kwargs or {}))
 
+    patches = [mock.patch.object(_pixel, "block_images", lambda x, block_bytes: len(x))]  # as on a device
+    try:
+        from triton.runtime.jit import JITFunction
+
+        run = JITFunction.run
+
+        def counted(self, *a, **kw):
+            Counter.n += 1
+            return run(self, *a, **kw)
+
+        patches.append(mock.patch.object(JITFunction, "run", counted))
+    except ImportError:
+        pass
     fn()
     Counter.n = 0
-    with mock.patch.object(_pixel, "block_images", lambda x, block_bytes: len(x)), Counter():  # as on a device
+    with contextlib.ExitStack() as stack, Counter():
+        for patch in patches:
+            stack.enter_context(patch)
         fn()
     return Counter.n
 
@@ -227,7 +242,7 @@ def run_device(device, args):
             row = {"device": device.type, "dtype": str(dtype).split(".")[-1], "op": name}
             for label, fn in variants.items():
                 row[label] = bench(fn, device, iters)
-            row["aten_new"], row["aten_legacy"] = count_aten(new), count_aten(variants["legacy"])
+            row["launches_new"], row["launches_legacy"] = count_launches(new), count_launches(variants["legacy"])
             row["draw_stateless"] = bench(lambda: stateless_draw(op, shapes), torch.device("cpu"), 50)
             row["draw_stateful"] = bench(lambda: stateful_draw(op, shapes), torch.device("cpu"), 50)
             row["parity"] = _parity(name, op, xs, dtype, variants)
@@ -266,7 +281,7 @@ def _parity(name, op, xs, dtype, variants):
 def table(rows):
     cols = ["legacy", "new", "stateful", "kornia", "tv2"]
     head = f"{'device':6} {'dtype':8} {'op':12} " + " ".join(f"{c:>9}" for c in cols)
-    head += f" {'new/legacy':>10} {'new/stateful':>12} {'new/kornia':>10} {'aten old>new':>13} {'draw us (stateless/stateful)':>30}"
+    head += f" {'new/legacy':>10} {'new/stateful':>12} {'new/kornia':>10} {'launches old>new':>17} {'draw us (stateless/stateful)':>30}"
     lines = [head, "-" * len(head)]
     for r in rows:
         cells = " ".join(f"{r[c]:9.3f}" if c in r else f"{'-':>9}" for c in cols)
@@ -274,7 +289,7 @@ def table(rows):
         draws = f"{r['draw_stateless'] * 1e3:.0f} / {r['draw_stateful'] * 1e3:.0f}"
         lines.append(
             f"{r['device']:6} {r['dtype']:8} {r['op']:12} {cells} {ratio('legacy'):>10} {ratio('stateful'):>12} "
-            f"{ratio('kornia'):>10} {str(r['aten_legacy']) + '>' + str(r['aten_new']):>13} {draws:>30}"
+            f"{ratio('kornia'):>10} {str(r['launches_legacy']) + '>' + str(r['launches_new']):>17} {draws:>30}"
         )
     return "\n".join(lines)
 
