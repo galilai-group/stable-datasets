@@ -19,7 +19,7 @@ Dataset statistics:
 - Training samples (official split 1): 310
 - Test samples (official split 1): 1,674
 - Number of classes: 62
-- Original images: variable resolution
+- All 3,410 original EnglishHnd images share the same resolution.
 - Task: image classification
 
 The official split does not use all 3,410 images.

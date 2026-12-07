@@ -22,7 +22,7 @@ from stable_datasets.utils import BaseDatasetBuilder, bulk_download
 class Chars74K(BaseDatasetBuilder):
     """Chars74K English handwritten character dataset."""
 
-    VERSION = Version("1.1.0")
+    VERSION = Version("1.0.0")
 
     LABELS = list("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 

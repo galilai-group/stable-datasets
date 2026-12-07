@@ -20,7 +20,7 @@ from stable_datasets.utils import BaseDatasetBuilder
 class SignLanguageMNIST(BaseDatasetBuilder):
     """Sign Language MNIST image classification dataset."""
 
-    VERSION = Version("1.1.0")
+    VERSION = Version("1.0.0")
 
     # J and Z are excluded because their signs require motion.
     LETTERS = [c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if c not in "JZ"]

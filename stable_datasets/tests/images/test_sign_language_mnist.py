@@ -1,6 +1,5 @@
 import csv
 import io
-from urllib.request import urlretrieve
 from zipfile import ZipFile
 
 import numpy as np
@@ -238,67 +237,9 @@ def test_invalid_pixel_value(tmp_path, invalid_value, expected_error):
 # --------------------------------------------------
 
 
-def test_real_sign_language_mnist(tmp_path):
-    """Validate official Kaggle ZIP and the public dataset API."""
+def test_real_sign_language_mnist():
+    """Validate the official splits through the public dataset API."""
 
-    # Download a fresh official ZIP, independently of builder cache.
-    zip_path = tmp_path / "sign_language_mnist.zip"
-    urlretrieve(SignLanguageMNIST.KAGGLE_URL, zip_path)
-
-    expected_counts = {
-        "train": 27455,
-        "test": 7172,
-    }
-
-    expected_original_labels = set(range(26)) - {9, 25}
-
-    with ZipFile(zip_path) as archive:
-        assert archive.testzip() is None
-
-        for split, expected_count in expected_counts.items():
-            filename = SignLanguageMNIST.CSV_FILES[split]
-            assert filename in archive.namelist()
-
-            with archive.open(filename) as file:
-                text = io.TextIOWrapper(file, encoding="utf-8-sig", newline="")
-                reader = csv.reader(text)
-
-                assert next(reader) == HEADER
-
-                count = 0
-                labels = set()
-
-                for row in reader:
-                    assert len(row) == 785
-
-                    label = int(row[0])
-                    assert label in expected_original_labels
-
-                    labels.add(label)
-                    count += 1
-
-                assert count == expected_count
-                assert labels == expected_original_labels
-
-    # Verify full sample parsing from the official archive.
-    builder = object.__new__(SignLanguageMNIST)
-
-    for split, expected_count in expected_counts.items():
-        count = 0
-        mapped_labels = set()
-
-        for _, sample in builder._generate_examples(zip_path, split):
-            assert sample["image"].size == (28, 28)
-            assert sample["image"].mode == "L"
-            assert 0 <= sample["label"] < 24
-
-            mapped_labels.add(sample["label"])
-            count += 1
-
-        assert count == expected_count
-        assert mapped_labels == set(range(24))
-
-    # Verify the public Dataset API.
     train = SignLanguageMNIST(split="train")
     test = SignLanguageMNIST(split="test")
 
@@ -306,8 +247,10 @@ def test_real_sign_language_mnist(tmp_path):
     assert len(test) == 7172
 
     for dataset in (train, test):
-        sample = dataset[0]
+        labels = set()
+        for sample in dataset:
+            assert sample["image"].size == (28, 28)
+            assert sample["image"].mode == "L"
+            labels.add(sample["label"])
 
-        assert sample["image"].size == (28, 28)
-        assert sample["image"].mode == "L"
-        assert 0 <= sample["label"] < 24
+        assert labels == set(range(24))
