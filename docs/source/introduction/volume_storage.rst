@@ -95,18 +95,19 @@ chunks its kept cubelets touch, not the whole crop:
         T.RandomCrop((96, 96, 96), source="image"),
         T.Flip(p=0.5, axis=-1, source="image"),
         T.Normalize(mean=0.0, std=400.0, source="image"),
-        T.PatchMask3D(16, keep_ratio=0.25, mask_target="keep"),                           # MAE: random cubelets
-        # T.PatchMask3D(16, num_keep=64, block_size=(2, 2, 2), mask_target="keep"),       # I-JEPA: contiguous blocks
+        T.PatchMask3D(16, keep_ratio=0.25),                                               # MAE: random cubelets
+        # T.PatchMask3D(16, num_keep=64, block_size=(2, 2, 2)),                           # I-JEPA: contiguous blocks
     )
     batch = next(iter(ds.loader(4, transforms=tf)))
     batch["image"]   # (4, S, C * 16 * 16 * 16): kept cubelets in PatchEmbed (c, pd, ph, pw) order
-    batch["keep"]    # (4, S) int64: raster index of each kept cubelet in the (6, 6, 6) patch grid
+    batch["mask_visible"]   # (4, S) int64: raster index of each kept cubelet in the (6, 6, 6) patch grid
 
 ``PatchMask`` is one op for every modality; ``PatchMask1D``, ``PatchMask2D`` and ``PatchMask3D`` are aliases (subclasses
 that only fix ``dims``): ``PatchMask`` on ``Series`` windows, images, video tubelets (``tubelet_size``) and volumes
 differ only in the number of patch axes, which is the length of ``patch_size`` (``PatchMask(16)`` is 2D; ``PatchMask3D(16)``
 is the cube ``(16, 16, 16)``, ``PatchMask3D((8, 16, 16))`` a cuboid). ``keep_ratio`` or ``num_keep`` count patches;
 ``block_size`` (an int or one size per axis, in patches) keeps whole aligned blocks of patches instead of single ones.
+The kept indices are written under ``mask_target``, ``"mask_visible"`` by default (``None`` writes nothing).
 
 Two stages cooperate, and both equal ``reference=True`` exactly:
 

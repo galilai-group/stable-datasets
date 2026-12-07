@@ -22,8 +22,8 @@ class PatchMask(Op):
     the default) and ``(D, H, W)`` volumes (3D). ``patch_size`` is an int (a cube / square) or one size per axis, and
     ``dims`` is inferred from a tuple ``patch_size`` or pinned by the aliases :class:`PatchMask1D`,
     :class:`PatchMask2D` and :class:`PatchMask3D`. ``S`` unique sorted patch indices in the raster grid are drawn per
-    sample, from ``keep_ratio`` (a fraction of the patches) or ``num_keep``; ``mask_target`` also writes them
-    ``(S,)`` int64.
+    sample, from ``keep_ratio`` (a fraction of the patches) or ``num_keep``, and writes them ``(S,)`` int64 under
+    ``mask_target`` (``"mask_visible"``, the name stable-pretraining's MAE reads; ``None`` writes nothing).
 
     ``regions()`` emits ``S`` patch boxes per sample (``kind="sparse_patches"``), which propagate backward through
     ``Normalize``, ``ColorJitter``, ``Flip``, crops and ``RandomResizedCrop`` (``token_footprints``) so codecs read and
@@ -57,7 +57,7 @@ class PatchMask(Op):
     time_axis: int = field(default=0, kw_only=True)
     source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
-    mask_target: str | None = field(default=None, kw_only=True)
+    mask_target: str | None = field(default="mask_visible", kw_only=True)
     alias_dims: ClassVar[int | None] = None
 
     def __post_init__(self) -> None:

@@ -37,6 +37,19 @@ def _gather_nd(x: np.ndarray, patch: tuple[int, ...], idx: np.ndarray) -> np.nda
 # -- one primitive, three thin aliases ---------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("cls", (PatchMask, *ALIASES))
+def test_the_kept_indices_are_written_under_mask_visible_by_default(cls):
+    op = cls(4, keep_ratio=0.5)
+    assert op.mask_target == "mask_visible" and op.extra_targets == ("mask_visible",)
+    assert cls(4, keep_ratio=0.5, mask_target=None).extra_targets == ()
+
+
+def test_a_default_patch_mask_adds_mask_visible_to_the_sample():
+    op = PatchMask(4, keep_ratio=0.5)
+    out = T.Compose(op)({"image": torch.rand(3, 8, 8)}, rng=np.random.default_rng(0))
+    assert out["mask_visible"].dtype == torch.int64 and out["image"].shape[0] == out["mask_visible"].shape[0] == 2
+
+
 # -- the same op on every modality -------------------------------------------------------------------------------------
 
 
