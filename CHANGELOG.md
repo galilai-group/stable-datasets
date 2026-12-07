@@ -77,6 +77,14 @@ Detailed per-change notes for this release live in the git history; this is the 
   volumes (with `mean=` and `clip=` for series too). Their `torchvision` / `v2` counterparts lower to them, so they
   trail a fused view kernel without a `FusionBreakWarning`, and a `ToImage` right after the crop (`RandomResizedCrop`,
   `ToImage`, `ToDtype(float32, scale=True)`, `Normalize`) no longer leaves `Normalize` outside the view kernel.
+- The three GPU image augmentations that trailed Kornia launch far fewer kernels, with the same stateless randomness
+  (a sample's pixels depend on its seed alone, so resumed runs reproduce them). `GaussianNoise` is one Triton kernel on
+  CUDA that hashes the noise in registers and writes `x + std * z + mean` in a single pass (Murmur3 + Box-Muller, the
+  values of the torch generator up to float32 rounding; the torch path remains on CPU and without Triton).
+  `RandomChannelPermutation` works the permutations out on the host from the seeds and moves pixels with one row gather.
+  `RandAugment` sorts each round's images by op: one warp for the five geometric ops, one Triton kernel for the five
+  colour ops, one upload of the sort and factors per round. `benchmarks/augmentation_ab.py` measures old against new,
+  stateless against stateful, and Kornia and `torchvision` v2, on CUDA and CPU.
 - `DatasetMixer` for weighted mixing, `auto_tune(...)` and the planner cost model, and a `PerformanceWarning` once per
   reason whenever a slower fallback path is taken.
 

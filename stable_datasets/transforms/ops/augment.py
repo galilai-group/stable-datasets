@@ -291,6 +291,9 @@ class RandomChannelPermutation(_ImageOp):
         n = len(shapes)
         return {"on": rng.random(n) < self.p, "seed": rng.integers(0, (1 << 31) - 1, size=n, dtype=np.int64)}
 
+    def device_arrays(self, params):
+        return {}
+
     def _run(self, ns, xs, params):
         on = params["on"]
         if not on.any():

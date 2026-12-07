@@ -55,6 +55,21 @@ def copy(x):
     return x
 
 
+def block_images(x, block_bytes) -> int:
+    del block_bytes
+    return len(x)
+
+
+def lift(arr, like):
+    del like
+    return jnp.asarray(arr)
+
+
+def fuses_color(x) -> bool:
+    del x
+    return False
+
+
 def _factor(f, x):
     return float(f) if np.ndim(f) == 0 else rows(f, x, dtype=jnp.float32)
 

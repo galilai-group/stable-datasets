@@ -947,11 +947,23 @@ class GaussianNoise(Op):
     def _noisy_batch(self, xs, params):
         import torch
 
-        y = self._float(xs)
         stds, means = params["std"], params.get("mean")
         if not np.any(stds != 0.0) and (means is None or not np.any(means != 0.0)):
-            return y
-        seed_t = device_param("seed", params["seed"], dtype=torch.int64, device=y.device)
+            return self._float(xs)
+        dev = xs.device
+        seed_t = device_param("seed", params["seed"], dtype=torch.int64, device=dev)
+        from .kernels import image_triton
+
+        if image_triton.usable(xs):
+            return image_triton.gaussian_noise(
+                xs,
+                seed_t,
+                device_param("std", stds, dtype=torch.float32, device=dev),
+                None if means is None else device_param("mean", means, dtype=torch.float32, device=dev),
+                self.clip,
+                self.time_axis is None,
+            )
+        y = self._float(xs)
         noisy = _stateless_randn(tuple(y.shape), seed_t, device=y.device, dtype=y.dtype)
         noisy.mul_(_broadcast_batch_param(stds, y.ndim, device=y.device, dtype=y.dtype, name="std")).add_(y)
         if means is not None:

@@ -13,6 +13,7 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
+from stable_datasets.transforms.ops import _pixel
 from stable_datasets.transforms.ops.randaugment import _OPS
 
 
@@ -336,6 +337,18 @@ def test_channel_permutation_permutes_whole_channels_and_is_deterministic():
     assert len(seen) > 1
 
 
+def test_channel_permutation_is_the_argsort_of_the_stateless_hash_of_each_seed():
+    from stable_datasets.transforms.timeseries import _stateless_uniform
+
+    xs, o = images(torch.float32, c=5), T.RandomChannelPermutation(0.7)
+    params = drawn(o)
+    out = o.apply_batch_tensor(xs, params)
+    order = _stateless_uniform((N, 5), torch.as_tensor(params["seed"]), device="cpu", dtype=torch.float32).argsort(1)
+    order[~torch.as_tensor(params["on"])] = torch.arange(5)
+    assert torch.equal(out, xs[torch.arange(N)[:, None], order])
+    assert not params["on"].all() and params["on"].any()
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # GaussianNoise on images
 # ---------------------------------------------------------------------------------------------------------------
@@ -436,6 +449,27 @@ def test_randaugment_space_and_signature():
     params = drawn(o, n=400)
     assert set(np.unique(params["op"])) == set(range(14))
     assert 0.4 < (params["sign"] < 0).mean() < 0.6
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("mode", ["bilinear", "nearest"])
+def test_randaugment_equals_applying_each_drawn_op_to_each_image_in_turn(dtype, mode):
+    """Sorting the batch by op, one warp for all geometric ops and the final un-sort change nothing per image."""
+    from stable_datasets.transforms.ops.randaugment import _GEOMETRIC
+
+    o = T.RandAugment(3, 12, interpolation=mode)
+    xs, params = images(dtype, n=60), drawn(o, n=60)
+    out = o.apply_batch_tensor(xs, params)
+    for i in range(len(xs)):
+        x = xs[i : i + 1]
+        for r in range(o.num_ops):
+            name = _OPS[params["op"][i, r]]
+            if name in _GEOMETRIC:
+                x = _pixel.warp(x, params["matrix"][i : i + 1, r], mode, o.fill, None)
+            elif name != "Identity":
+                f = np.array([1.0 + params["sign"][i, r] * o._strength("Brightness", None)], np.float32)
+                x = o._apply(_pixel, x, name, _pixel.rows(f, x))
+        assert torch.equal(out[i : i + 1], x), (i, params["op"][i])
 
 
 def test_randaugment_applies_each_round_to_only_the_images_that_drew_it():

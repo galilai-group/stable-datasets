@@ -11,6 +11,8 @@ float images are binned to 8 bits for equalization.
 
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -33,7 +35,8 @@ def _cast(y, like):
 
 def rows(arr, x, name: str | None = None, dtype=None):
     """A per-sample ``(B,)`` array as a ``(B, 1, 1, 1)`` tensor on ``x``'s device."""
-    return _broadcast_batch_param(np.asarray(arr), x.ndim, device=x.device, dtype=dtype, name=name)
+    arr = arr if isinstance(arr, torch.Tensor) else np.asarray(arr)
+    return _broadcast_batch_param(arr, x.ndim, device=x.device, dtype=dtype, name=name)
 
 
 def select(on, new, old, name: str | None = "on"):
@@ -55,15 +58,42 @@ def copy(x):
     return x.clone()
 
 
+def lift(arr, like):
+    """The host array ``arr`` on ``like``'s device, in one upload."""
+    return device_param(None, arr, device=like.device)
+
+
+def fuses_color(x) -> bool:
+    """Whether :func:`fused_color` takes ``x``."""
+    from ..kernels import image_triton
+
+    return x.shape[1] == 3 and image_triton.usable(x)
+
+
+def fused_color(x, meta, contrast: tuple[int, int], bits: int, threshold: float):
+    """Brightness, saturation, contrast, posterize or solarize of each image, as ``meta`` (``(B, 2)`` device ``(code,
+    factor)``) says, in one Triton launch (see ``kernels.image_triton.color_ops``)."""
+    from ..kernels import image_triton
+
+    return image_triton.color_ops(x, meta, contrast, bits, threshold)
+
+
+def block_images(x, block_bytes: int | None) -> int:
+    """Images of the batch ``x`` to process at a time: all of them on a device, about ``block_bytes`` of float32 pixels on
+    CPU. A full batch is far larger than the CPU caches, so every pass of a multi-step op streams it from memory (and the
+    allocator page-faults each big buffer); a chunk stays cache-resident across the passes."""
+    if block_bytes is None or x.device.type != "cpu":
+        return len(x)
+    return max(1, block_bytes // (x[0].numel() * 4))
+
+
 def blocked(xs, params, run, block_bytes: int | None):
     """``run(images, params)`` on a CPU batch in chunks of about ``block_bytes`` of float32 pixels, joined into one batch.
 
-    A full batch is far larger than the CPU caches, so every pass of a multi-step op streams it from memory; a chunk
-    stays cache-resident across the passes. Devices keep the whole batch, which is what they want.
-    """
+    Devices keep the whole batch, which is what they want."""
     n = len(xs)
-    step = n if block_bytes is None else max(1, block_bytes // (xs[0].numel() * 4))
-    if xs.device.type != "cpu" or n <= step:
+    step = block_images(xs, block_bytes)
+    if n <= step:
         return run(xs, params)
     chunks, outs = [], []
     for a in range(0, n, step):
@@ -111,6 +141,13 @@ def saturation(x, f):
     return _cast(_blend(xf, gray, _factor(f, x), _bound(x)), x)
 
 
+@functools.lru_cache(maxsize=16)
+def _blur_kernel(dtype, device):
+    kernel = torch.full((3, 3), 1.0 / 13.0, dtype=dtype, device=device)
+    kernel[1, 1] = 5.0 / 13.0
+    return kernel
+
+
 def sharpness(x, f):
     """Blend with the 3x3 ``[[1, 1, 1], [1, 5, 1], [1, 1, 1]] / 13`` blur; the one-pixel border keeps its value."""
     c, h, w = x.shape[1:]
@@ -124,9 +161,7 @@ def sharpness(x, f):
             (rowsum[..., :-2, :] + rowsum[..., 1:-1, :] + rowsum[..., 2:, :]).add_(inner, alpha=4.0).mul_(1.0 / 13.0)
         )
     else:
-        kernel = torch.full((3, 3), 1.0 / 13.0, dtype=xf.dtype, device=x.device)
-        kernel[1, 1] = 5.0 / 13.0
-        blur = F.conv2d(xf, kernel.expand(c, 1, 3, 3), groups=c)
+        blur = F.conv2d(xf, _blur_kernel(xf.dtype, x.device).expand(c, 1, 3, 3), groups=c)
     blur = blur if x.is_floating_point() else blur.round_()
     out = xf.clone()
     out[..., 1:-1, 1:-1] = torch.lerp(blur, inner, _factor(f, x))
@@ -188,6 +223,12 @@ def equalize(x):
     return out if not x.is_floating_point() else out.to(x.dtype) / 255.0
 
 
+@functools.lru_cache(maxsize=64)
+def _constant(values: tuple, device, dtype):
+    """A small constant tensor, kept per ``(values, device, dtype)``: building one on a GPU is a blocking copy."""
+    return torch.tensor(values, device=device, dtype=dtype)
+
+
 def warp(x, matrix, interpolation: str = "bilinear", fill=(0.0,), name: str | None = "matrix", projective=False):
     """Resample every image through its ``(3, 3)`` ``matrix``, which maps output pixel coordinates to input ones.
 
@@ -204,14 +245,14 @@ def warp(x, matrix, interpolation: str = "bilinear", fill=(0.0,), name: str | No
         xs = torch.arange(w, device=dev, dtype=dt) - (w - 1) / 2
         base = torch.stack((xs.expand(h, w), ys[:, None].expand(h, w), torch.ones(h, w, device=dev, dtype=dt)), -1)
         pts = base.reshape(1, h * w, 3) @ m.transpose(1, 2)
-        scale = torch.tensor((w / 2, h / 2), device=dev, dtype=dt)
+        scale = _constant((w / 2, h / 2), dev, dt)
         grid = (pts[..., :2] / pts[..., 2:] / scale).reshape(b, h, w, 2)
     else:
-        to_unit = torch.tensor(((1, h / w, 2 / w), (w / h, 1, 2 / h)), device=dev, dtype=dt)
+        to_unit = _constant(((1, h / w, 2 / w), (w / h, 1, 2 / h)), dev, dt)
         grid = F.affine_grid(m[:, :2] * to_unit, (b, c, h, w), align_corners=False)
     out = F.grid_sample(_levels(x).to(dt), grid, mode=interpolation, padding_mode="zeros", align_corners=False)
     cover = F.grid_sample(torch.ones(b, 1, h, w, device=dev, dtype=dt), grid, mode=interpolation, align_corners=False)
-    fill_t = torch.tensor(fill, device=dev, dtype=dt).view(1, -1, 1, 1) * _bound(x)
+    fill_t = _constant(tuple(fill), dev, dt).view(1, -1, 1, 1) * _bound(x)
     inside = (cover >= 0.5).to(dt) if interpolation == "nearest" else cover
     out = torch.lerp(fill_t, out, inside) if any(fill) else out.mul_(inside)
     if x.is_floating_point():
@@ -253,14 +294,21 @@ def erase(x, box, value, seed=None):
 
 
 def permute_channels(x, seed, on=None):
-    """Reorder the channels of the images with ``on`` set (all when ``None``) by a random permutation derived from their ``seed``."""
+    """Reorder the channels of the images with ``on`` set (all when ``None``) by a random permutation derived from their ``seed``.
+
+    The permutations are a function of the seeds alone, so they are worked out on the host (a ``(B, C)`` tensor of
+    hashes) and the pixels move in one row gather with a single small upload: no per-pixel index tensor, no device-side
+    hashing or sorting."""
     from ..timeseries import _stateless_uniform
 
     b, c = x.shape[:2]
+    cpu = torch.device("cpu")
     u = _stateless_uniform(
-        (b, c), device_param("seed", seed, device=x.device, dtype=torch.long), device=x.device, dtype=torch.float32
+        (b, c), torch.as_tensor(np.asarray(seed), dtype=torch.long), device=cpu, dtype=torch.float32
     )
-    order = u.argsort(1)
+    order = u.argsort(dim=1, stable=True)
     if on is not None:
-        order = torch.where(rows(on, x, "on", torch.bool).view(b, 1), order, torch.arange(c, device=x.device))
-    return x[torch.arange(b, device=x.device)[:, None], order]
+        order = torch.where(torch.as_tensor(np.asarray(on)).view(b, 1), order, torch.arange(c))
+    rows = (order + torch.arange(0, b * c, c).view(b, 1)).view(-1)
+    picked = x.reshape(b * c, -1).index_select(0, device_param(None, rows, device=x.device, dtype=torch.long))
+    return picked.view(x.shape)

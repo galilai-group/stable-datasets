@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .base import CPU_BLOCK_BYTES
 from .geometric import _Warp, inverse_affine
 
 
@@ -28,6 +29,19 @@ _OPS = (
 _GEOMETRIC = ("ShearX", "ShearY", "TranslateX", "TranslateY", "Rotate")
 _FACTOR = ("Brightness", "Color", "Contrast", "Sharpness")
 _SIGNED = (*_GEOMETRIC, *_FACTOR)
+_COLOR = (
+    "Brightness",
+    "Color",
+    "Contrast",
+    "Posterize",
+    "Solarize",
+)  # the ops of the fused colour kernel, in its code order
+_ORDER = (0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 9, 12, 13)  # op ids in the order a round sorts the images into
+_RANK = np.argsort(_ORDER)  # _RANK[op] is the position of op in _ORDER
+_RANK_OF = {name: int(_RANK[_OPS.index(name)]) for name in _OPS}
+_KIND = np.array([_COLOR.index(name) if name in _COLOR else 0 for name in _OPS])
+_PLAIN = ((1, 6), *((k, k + 1) for k in range(6, 14)))  # rank ranges transformed together: geometric, then one op each
+_FUSED = ((1, 6), (6, 11), (11, 12), (12, 13), (13, 14))  # ... with the five colour ops in one kernel
 
 
 @dataclass(frozen=True)
@@ -99,11 +113,9 @@ class RandAugment(_Warp):
     def device_arrays(self, params):
         return {}
 
-    def _apply_one(self, ns, sub, name: str, params: dict, rows: np.ndarray, r: int):
-        if name in _GEOMETRIC:
-            return ns.warp(sub, params["matrix"][rows, r], self.interpolation, self.fill, None)
+    def _apply(self, ns, sub, name: str, factor):
+        """``name`` on the images ``sub``; ``factor`` is the ``1 +/- strength`` of each, for the four factor ops."""
         if name in _FACTOR:
-            factor = 1.0 + params["sign"][rows, r] * self._strength(name, None)
             return getattr(ns, {"Color": "saturation"}.get(name, name.lower()))(sub, factor)
         if name == "Posterize":
             return ns.posterize(sub, int(self._strength(name, None)))
@@ -112,12 +124,39 @@ class RandAugment(_Warp):
         return getattr(ns, name.lower())(sub)
 
     def _run(self, ns, xs, params):
+        """Each round sorts the images by the op they drew (the order of ``_ORDER``), so every group of ops is one
+        contiguous run of the sort: the five geometric ops share a single warp and, where ``fuses_color`` allows, the
+        five colour ops share a single kernel. The sort and the per-image factors reach the device in two uploads per
+        round, and a group gathers its images, transforms them and scatters them back into the batch with slices of the
+        uploaded index."""
+        groups = _FUSED if ns.fuses_color(xs) else _PLAIN
         cur = ns.copy(xs)
         for r in range(self.num_ops):
-            for k, name in enumerate(_OPS[1:], 1):
-                rows = np.flatnonzero(params["op"][:, r] == k)
-                if rows.size:
-                    cur = ns.put(
-                        cur, rows, self._apply_one(ns, ns.take(cur, rows), name, params, rows, r), inplace=True
-                    )
+            op = params["op"][:, r]
+            rank = _RANK[op]
+            order = np.argsort(rank, kind="stable")
+            edge = np.searchsorted(rank[order], np.arange(len(_OPS) + 1))
+            factor = 1.0 + params["sign"][order, r] * self._strength("Brightness", None)
+            index = ns.lift(order, cur)
+            meta = ns.lift(np.stack((_KIND[op[order]], factor), 1).astype(np.float32), cur)
+            for lo, hi in groups:
+                start, stop = edge[lo], edge[hi]
+                step = ns.block_images(cur, CPU_BLOCK_BYTES) if lo == 1 else max(stop - start, 1)
+                for a in range(start, stop, step):
+                    b = min(a + step, stop)
+                    sub, rows = ns.take(cur, index[a:b]), order[a:b]
+                    if lo == 1:
+                        new = ns.warp(sub, params["matrix"][rows, r], self.interpolation, self.fill, None)
+                    elif hi - lo > 1:
+                        contrast = (edge[_RANK_OF["Contrast"]] - a, edge[_RANK_OF["Contrast"] + 1] - a)
+                        new = ns.fused_color(
+                            sub,
+                            meta[a:b],
+                            contrast,
+                            int(self._strength("Posterize", None)),
+                            self._strength("Solarize", None),
+                        )
+                    else:
+                        new = self._apply(ns, sub, _OPS[_ORDER[lo]], meta[a:b, 1])
+                    cur = ns.put(cur, index[a:b], new, inplace=True)
         return cur
