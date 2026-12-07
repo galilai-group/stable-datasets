@@ -50,6 +50,8 @@ class ToImage(_Conversion):
     default_source = "image"
     modalities = ("image", "video")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
+    pointwise = True
+    preserves_origin = True
 
     def __post_init__(self) -> None:
         self._validate_keys()

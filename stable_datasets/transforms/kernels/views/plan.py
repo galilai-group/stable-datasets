@@ -209,6 +209,7 @@ def _match_single_stream_branch(
         PatchMask,
         RandomResizedCrop,
         Solarize,
+        ToImage,
         UniformTemporalSubsample,
     )
 
@@ -226,7 +227,7 @@ def _match_single_stream_branch(
 
     # Single-stream SSL / video / sparse-patch pattern:
     #   [Flip(axis=-1)?] -> RandomResizedCrop(bilinear) ->
-    #   [Flip(axis=-1), ColorJitter, Grayscale, Solarize, Normalize] (in canonical order; Flip commutes) ->
+    #   [Flip(axis=-1), ColorJitter, Grayscale, Solarize, Normalize] (in canonical order; Flip commutes; a ToImage is skipped) ->
     #   [PatchMask?] -> [trailing ops...]
     # with an optional leading UniformTemporalSubsample, which the loader pushes into decode and which otherwise
     # gathers its frames from the batch before the kernel.
@@ -288,6 +289,11 @@ def _match_single_stream_branch(
             if op.axis not in (-1, 1):
                 break
             post_flip_indices.append(idx)
+            cur_key = op.targets[0]
+            idx += 1
+            continue
+        if isinstance(op, ToImage):
+            # The view kernel already yields float32 in [0, 1], so a conversion after the crop changes nothing.
             cur_key = op.targets[0]
             idx += 1
             continue
