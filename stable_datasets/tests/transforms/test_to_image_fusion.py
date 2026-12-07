@@ -6,16 +6,16 @@ import numpy as np
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.tests.loading.test_cuda_stages import _image_ds
+from stable_datasets.tests.loading.test_cuda_stages import _image_ds, cuda_runtime, fake_cuda  # noqa: F401
 
 
 def _load(ds, tf, **kw):
     return list(ds.loader(4, transforms=tf, shuffle=True, seed=7, warn_fusion_breaks=False, **kw))
 
 
-def _close(a, b, *, atol):
+def _close(a, b, *, atol, frac=0.0):
     a, b = np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32)
-    assert a.shape == b.shape and (np.abs(a - b) > atol).mean() == 0.0
+    assert a.shape == b.shape and (np.abs(a - b) > atol).mean() <= frac
 
 
 def test_to_image_after_the_crop_stays_fused(tmp_path):
@@ -39,6 +39,27 @@ def test_to_image_after_the_crop_stays_fused_for_sparse_patches(tmp_path):
     for a, b in zip(fast, ref):
         assert torch.equal(a["keep_idx"], b["keep_idx"])
         _close(a["image"], b["image"], atol=2e-4)
+
+
+def test_to_image_after_the_crop_matches_the_reference_on_cuda(tmp_path, cuda_runtime):  # noqa: F811
+    tf = T.Compose(T.RandomResizedCrop(24), T.ToImage(), T.Normalize())
+    ds = _image_ds(tmp_path, n=12)
+    staged, ref = _load(ds, tf, device="cuda", workers=0, pin_memory=False), _load(ds, tf, reference=True)
+    assert len(staged) == len(ref) == 3
+    for a, b in zip(staged, ref):
+        _close(a["image"].cpu(), b["image"], atol=2e-4, frac=0.0 if cuda_runtime == "fake" else 0.001)
+
+
+def test_to_image_after_the_crop_matches_the_reference_for_sparse_patches_on_cuda(tmp_path, cuda_runtime):  # noqa: F811
+    tf = T.Compose(
+        T.RandomResizedCrop(24), T.ToImage(), T.Normalize(), T.PatchMask(8, keep_ratio=0.5, mask_target="keep_idx")
+    )
+    ds = _image_ds(tmp_path, n=12)
+    staged, ref = _load(ds, tf, device="cuda", workers=0, pin_memory=False), _load(ds, tf, reference=True)
+    assert len(staged) == len(ref) == 3
+    for a, b in zip(staged, ref):
+        assert torch.equal(a["keep_idx"].cpu(), b["keep_idx"])
+        _close(a["image"].cpu(), b["image"], atol=2e-4, frac=0.0 if cuda_runtime == "fake" else 0.001)
 
 
 def test_to_image_with_flip_and_color_jitter_still_plans_one_fused_view():

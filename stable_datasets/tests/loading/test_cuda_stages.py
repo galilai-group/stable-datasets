@@ -116,6 +116,23 @@ def fake_cuda(monkeypatch):
     return runtime
 
 
+REAL_CUDA = [pytest.param("cuda", id="real-cuda", marks=pytest.mark.gpu)] if torch.cuda.is_available() else []
+
+
+@pytest.fixture(params=["cpu", *REAL_CUDA])
+def tensor_device(request):
+    """Where op tests build their tensors: the CPU everywhere, plus the real GPU where there is one."""
+    return request.param
+
+
+@pytest.fixture(params=[pytest.param("fake", id="fake-cuda"), *REAL_CUDA])
+def cuda_runtime(request):
+    """The CUDA ``PlanLoader`` runs against, ``"fake"`` (CPU-simulated) everywhere plus ``"cuda"`` where there is a GPU."""
+    if request.param == "fake":
+        request.getfixturevalue("fake_cuda")
+    return request.param
+
+
 def _decode_on_cpu(fn, *args, **kwargs):
     kwargs["device"] = "cpu"
     return fn(*args, **kwargs)

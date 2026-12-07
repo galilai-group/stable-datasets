@@ -1,7 +1,7 @@
 """Image augmentations (geometric, erasing, pixel ops, image ``GaussianNoise``, ``RandAugment``).
 
-Every op is one class that runs per sample, batched on torch tensors (CPU; the CUDA loader path is exercised in
-``test_augmentation_loaders``) and natively on JAX arrays. Checked here: single-sample vs batched equivalence, uint8 vs
+Every op is one class that runs per sample, batched on torch tensors (CPU, and the real GPU wherever there is one; the
+CUDA loader path is exercised in ``test_augmentation_loaders``) and natively on JAX arrays. Checked here: single-sample vs batched equivalence, uint8 vs
 float handling, agreement with ``torchvision.transforms.v2.functional`` for the same drawn parameters, JAX vs torch,
 and the validation / determinism contract.
 """
@@ -13,6 +13,7 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
+from stable_datasets.tests.loading.test_cuda_stages import tensor_device  # noqa: F401
 from stable_datasets.transforms.ops import _pixel
 from stable_datasets.transforms.ops.randaugment import _OPS
 
@@ -27,21 +28,23 @@ SHAPES = np.full((N, 2), (H, W))
 MODES = {"bilinear": InterpolationMode.BILINEAR, "nearest": InterpolationMode.NEAREST}
 
 
-def images(dtype, n=N, c=3, seed=0):
+def images(dtype, n=N, c=3, seed=0, device="cpu"):
     g = torch.Generator().manual_seed(seed)
     if dtype == torch.uint8:
-        return torch.randint(0, 256, (n, c, H, W), dtype=torch.uint8, generator=g)
-    return torch.rand((n, c, H, W), generator=g)
+        xs = torch.randint(0, 256, (n, c, H, W), dtype=torch.uint8, generator=g)
+    else:
+        xs = torch.rand((n, c, H, W), generator=g)
+    return xs.to(device)
 
 
 def drawn(op, seed=1, n=N):
     return op.draw(np.random.default_rng(seed), np.full((n, 2), (H, W)))
 
 
-def close(a, b, *, dtype, frac=0.0):
-    """uint8 within one level, float within 1e-4; ``frac`` of pixels may disagree (nearest-neighbour ties)."""
+def close(a, b, *, dtype, frac=0.0, float_tol=1e-4):
+    """uint8 within one level, float within ``float_tol``; ``frac`` of pixels may disagree (nearest-neighbour ties)."""
     a, b = torch.as_tensor(np.asarray(a)).float(), torch.as_tensor(np.asarray(b)).float()
-    tol = 1.01 if dtype == torch.uint8 else 1e-4
+    tol = 1.01 if dtype == torch.uint8 else float_tol
     assert a.shape == b.shape
     assert (a - b).abs().gt(tol).float().mean().item() <= frac
 
@@ -99,22 +102,35 @@ def test_cache_blocked_noise_equals_whole_batch(dtype, monkeypatch):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_single_sample_equals_batched(op, dtype):
+def test_single_sample_equals_batched(op, dtype, tensor_device):  # noqa: F811
     _, o = op
-    xs, params = images(dtype), drawn(o)
+    xs, params = images(dtype, device=tensor_device), drawn(o)
     batched = o.apply_batch_tensor(xs, params)
     single = torch.stack([o.apply(xs[i], params, i) for i in range(N)])
-    assert batched.dtype == xs.dtype and batched.shape == xs.shape
-    if dtype == torch.uint8:
+    assert batched.dtype == xs.dtype and batched.shape == xs.shape and batched.device == xs.device
+    if tensor_device != "cpu":
+        close(batched.cpu(), single.cpu(), dtype=dtype, frac=0.01, float_tol=1e-3)
+    elif dtype == torch.uint8:
         assert torch.equal(batched, single)
     else:
         torch.testing.assert_close(batched, single, atol=1e-6, rtol=0)
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_output_keeps_dtype_and_unit_range(op, dtype):
+def test_batch_on_the_device_matches_the_cpu_batch(op, dtype, tensor_device):  # noqa: F811
+    """The CPU run is the reference, so on the CPU this only pins determinism; on a GPU it is the parity check."""
+    _, o = op
+    params = drawn(o)
+    want = o.apply_batch_tensor(images(dtype), params)
+    got = o.apply_batch_tensor(images(dtype, device=tensor_device), params)
+    assert got.device.type == tensor_device and got.dtype == want.dtype
+    close(got.cpu(), want, dtype=dtype, frac=0.01, float_tol=1e-3)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_output_keeps_dtype_and_unit_range(op, dtype, tensor_device):  # noqa: F811
     name, o = op
-    out = o.apply_batch_tensor(images(dtype), drawn(o))
+    out = o.apply_batch_tensor(images(dtype, device=tensor_device), drawn(o))
     assert out.dtype == dtype
     if dtype == torch.float32 and name != "erasing-random":
         assert out.min() >= -1e-6 and out.max() <= 1 + 1e-6
@@ -150,8 +166,8 @@ def test_the_same_seed_draws_the_same_parameters_and_pixels(op):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_probability_zero_is_identity_and_one_applies_everywhere(dtype):
-    xs = images(dtype)
+def test_probability_zero_is_identity_and_one_applies_everywhere(dtype, tensor_device):  # noqa: F811
+    xs = images(dtype, device=tensor_device)
     for cls, args in [
         (T.RandomRotation, (30,)),
         (T.RandomAffine, (30,)),
@@ -169,18 +185,19 @@ def test_probability_zero_is_identity_and_one_applies_everywhere(dtype):
         assert not torch.equal(on.apply_batch_tensor(xs, drawn(on)), xs), cls.__name__
 
 
-def test_unselected_rows_are_returned_bit_exact():
-    xs = images(torch.uint8)
+def test_unselected_rows_are_returned_bit_exact(tensor_device):  # noqa: F811
+    xs = images(torch.uint8, device=tensor_device)
     o = T.RandomPosterize(2, 0.5)
     params = drawn(o)
     out = o.apply_batch_tensor(xs, params)
     assert params["on"].any() and not params["on"].all()
-    assert torch.equal(out[~torch.as_tensor(params["on"])], xs[~torch.as_tensor(params["on"])])
+    off = ~torch.as_tensor(params["on"]).to(tensor_device)
+    assert torch.equal(out[off], xs[off])
 
 
 @pytest.mark.parametrize("channels", [1, 3])
-def test_grayscale_and_rgb_images_work(channels):
-    xs = images(torch.uint8, c=channels)
+def test_grayscale_and_rgb_images_work(channels, tensor_device):  # noqa: F811
+    xs = images(torch.uint8, c=channels, device=tensor_device)
     for name, make in GENERIC.items():
         o = make()
         if channels == 1 and len(getattr(o, "_channel_values", lambda: ())()) > 1:

@@ -9,7 +9,7 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.tests.loading.test_cuda_stages import _image_ds, fake_cuda  # noqa: F401
+from stable_datasets.tests.loading.test_cuda_stages import _image_ds, cuda_runtime, fake_cuda  # noqa: F401
 from stable_datasets.transforms.ops import _UnmarkedCallable
 
 
@@ -54,15 +54,16 @@ def _close(a, b, *, frac=0.0, atol=1e-4):
 
 
 @pytest.mark.parametrize("name", sorted(LOADER_OPS))
-def test_staged_cuda_loader_matches_the_cpu_loader(tmp_path, fake_cuda, name):  # noqa: F811
+def test_staged_cuda_loader_matches_the_cpu_loader(tmp_path, cuda_runtime, name):  # noqa: F811
     ds = _image_ds(tmp_path, n=12)
     tf = _pipeline(name)
     staged = _load(ds, tf, device="cuda", workers=0, pin_memory=False)
     cpu = _load(ds, tf, workers=0)
     reference = _load(ds, tf, reference=True)
     assert len(staged) == len(cpu) == 3
+    fidelity = {"atol": 1e-5} if cuda_runtime == "fake" else {"frac": 0.005, "atol": 1e-3}
     for a, b, c in zip(staged, cpu, reference):
-        _close(a["image"].cpu(), b["image"], atol=1e-5)
+        _close(a["image"].cpu(), b["image"], **fidelity)
         _close(b["image"], c["image"], frac=0.002, atol=1e-3)
         assert torch.equal(a["label"].cpu(), b["label"])
 
