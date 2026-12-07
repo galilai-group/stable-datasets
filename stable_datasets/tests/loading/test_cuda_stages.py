@@ -591,7 +591,8 @@ def test_cuda_dataset_loader_matches_cpu_reference(tmp_path, workers, tf_name):
 
 @needs_cuda
 @pytest.mark.gpu
-def test_cuda_workers_ship_pinned_tensors_and_never_initialize_cuda(tmp_path):
+def test_cuda_workers_ship_pinned_tensors_and_never_initialize_cuda(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "PIN_AHEAD_MIN_BYTES", 0)  # image batches count as 0 shipped bytes: always pin ahead
     ds = _image_ds(tmp_path, n=12)
     loader = ds.loader(4, transforms=_fused_tf(), device="cuda", workers=2)
     dl = loader._build_data_loader()
