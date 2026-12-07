@@ -138,6 +138,8 @@ def match_ops_signature(ops: Sequence[Any]) -> tuple[str, tuple[str, ...]] | Non
     ops, _ = split_trailing_callables(ops)
     if not ops or not all(isinstance(op, Op) for op in ops):
         return None
+    if any(isinstance(op, GaussianNoise) and not op.fusable_1d for op in ops):
+        return None
     vol = _vol3d(ops)
     if vol == "sparse":
         return "vol3d", ("vol3d.sparse_patches",)

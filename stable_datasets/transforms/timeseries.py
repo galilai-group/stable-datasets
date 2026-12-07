@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 
 from .ops import Op, _broadcast_batch_param, _is_torch_tensor, device_param
+from .ops.base import to_unit_float
 from .regions import Regions
 
 
@@ -819,22 +820,43 @@ class InstanceNorm1D(Op):
 
 @dataclass(frozen=True)
 class GaussianNoise(Op):
-    """Additive zero-mean Gaussian noise with fixed or uniform-range ``std`` applied with probability ``p``.
+    """Additive Gaussian noise of standard deviation ``std`` (fixed, or drawn uniformly from a ``(min, max)`` range)
+    plus ``mean``, on a fraction ``p`` of the samples, optionally clipped to ``[0, 1]``.
+
+    By default a 1D series or audio op (``time_axis`` names the time axis and the op reads ``"series"``). With
+    ``time_axis=None`` it is pointwise noise for images and volumes: it reads ``"image"``, and ``uint8`` pixels are
+    scaled to ``[0, 1]`` first so ``std`` is a fraction of the full range on every dtype
+    (``torchvision.transforms.v2.GaussianNoise(mean, sigma, clip)`` is
+    ``GaussianNoise(sigma, mean=mean, clip=clip, time_axis=None)``).
 
     Uses pre-drawn per-sample seeds and a stateless Box-Muller generator so single-sample, batched, CPU,
-    CUDA, and ``torch.compile`` fast paths produce identical outputs for the same drawn ``params``.
+    CUDA, JAX and ``torch.compile`` fast paths produce identical outputs for the same drawn ``params``. Only the
+    zero-mean, unclipped series form takes the fused 1D kernels.
     """
 
     std: float | tuple[float, float] = 0.05
     p: float = 1.0
-    time_axis: int = field(default=0, kw_only=True)
+    mean: float = field(default=0.0, kw_only=True)
+    clip: bool = field(default=False, kw_only=True)
+    time_axis: int | None = field(default=0, kw_only=True)
     source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
-    default_source = "series"
-    modalities = ("series", "audio")
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     ndim = 1
     pointwise = True
     preserves_origin = True
+
+    @property
+    def default_source(self) -> str:
+        return "series" if self.time_axis is not None else "image"
+
+    @property
+    def modalities(self) -> tuple[str, ...]:
+        return ("series", "audio") if self.time_axis is not None else ("image", "volume")
+
+    @property
+    def fusable_1d(self) -> bool:
+        """Whether the fused series / audio kernels (zero-mean, unclipped, with a time axis) can run this op."""
+        return self.time_axis is not None and self.mean == 0.0 and not self.clip
 
     def __post_init__(self) -> None:
         self._validate_keys()
@@ -850,13 +872,19 @@ class GaussianNoise(Op):
         if not (0.0 <= float(self.p) <= 1.0):
             raise ValueError(f"p must be in [0, 1], got {self.p}")
         object.__setattr__(self, "p", float(self.p))
+        object.__setattr__(self, "mean", float(self.mean))
+        object.__setattr__(self, "clip", bool(self.clip))
 
     def _sample_shape(self, x: Any, *, key: str | None = None) -> np.ndarray:
         del key
+        if self.time_axis is None:
+            return np.zeros((1, 1), dtype=np.int64)
         return _extract_1d_sample_shape(x, self.time_axis)
 
     def _batch_shapes(self, xs: Any, *, key: str | None = None) -> np.ndarray:
         del key
+        if self.time_axis is None:
+            return np.zeros((len(xs), 1), dtype=np.int64)
         return _extract_1d_batch_shapes(xs, self.time_axis)
 
     def draw(self, rng: np.random.Generator, shapes: np.ndarray) -> dict[str, np.ndarray]:
@@ -868,7 +896,25 @@ class GaussianNoise(Op):
             sig = rng.uniform(self.std[0], self.std[1], n).astype(np.float32)
         sigma = np.where(on, sig, 0.0).astype(np.float32)
         seeds = rng.integers(0, (1 << 31) - 1, size=n, dtype=np.int64)
-        return {"std": sigma, "seed": seeds}
+        params = {"std": sigma, "seed": seeds}
+        if self.mean != 0.0:
+            params["mean"] = np.where(on, self.mean, 0.0).astype(np.float32)
+        return params
+
+    def _float(self, x):
+        return to_unit_float(x) if self.time_axis is None else (x if x.is_floating_point() else x.float())
+
+    def _finish(self, y, noisy, stds, means, *, batched: bool):
+        """``noisy`` with the clip applied to the samples the noise touched (``y`` for the rest)."""
+        if not self.clip:
+            return noisy
+        import torch
+
+        active = (stds != 0.0) | (False if means is None else means != 0.0)
+        if not batched:
+            return noisy.clamp(0, 1) if active else y
+        mask = _broadcast_batch_param(active, y.ndim, device=y.device, dtype=torch.bool)
+        return torch.where(mask, noisy.clamp(0, 1), y)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
         import torch
@@ -876,29 +922,39 @@ class GaussianNoise(Op):
         arr, _ = _unwrap_audio(x)
         t, was_np = _as_torch(arr)
         sig = float(params["std"][i])
-        y = t if t.is_floating_point() else t.float()
-        if sig == 0.0:
+        mu = float(params["mean"][i]) if "mean" in params else 0.0
+        y = self._float(t)
+        if sig == 0.0 and mu == 0.0:
             return _rewrap_audio(_restore_type(y, was_np), x)
         seed_t = torch.tensor(int(params["seed"][i]), dtype=torch.int64, device=y.device)
         noise = _stateless_randn(tuple(y.shape), seed_t, device=y.device, dtype=y.dtype)
-        return _rewrap_audio(_restore_type(y + noise * sig, was_np), x)
+        noisy = self._finish(y, y + noise * sig + mu, sig, mu, batched=False)
+        return _rewrap_audio(_restore_type(noisy, was_np), x)
 
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if not _is_torch_tensor(xs) or xs.shape[0] == 0:
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
         import torch
 
-        y = xs if xs.is_floating_point() else xs.float()
-        stds = params["std"]
-        if not np.any(stds != 0.0):
+        y = self._float(xs)
+        stds, means = params["std"], params.get("mean")
+        if not np.any(stds != 0.0) and (means is None or not np.any(means != 0.0)):
             return y
         seed_t = device_param("seed", params["seed"], dtype=torch.int64, device=y.device)
         noise = _stateless_randn(tuple(y.shape), seed_t, device=y.device, dtype=y.dtype)
         sig_t = _broadcast_batch_param(stds, y.ndim, device=y.device, dtype=y.dtype, name="std")
-        return y + noise * sig_t
+        noisy = y + noise * sig_t
+        if means is not None:
+            noisy = noisy + _broadcast_batch_param(means, y.ndim, device=y.device, dtype=y.dtype, name="mean")
+        return self._finish(y, noisy, stds, means, batched=True)
+
+    def apply_batch_jax(self, xs, params):
+        from .kernels.jax.augment import gaussian_noise
+
+        return gaussian_noise(xs, params["std"], params.get("mean"), params["seed"], self.clip, self.time_axis is None)
 
     def signature(self) -> tuple:
-        return ("GaussianNoise", self.std, self.p)
+        return ("GaussianNoise", self.std, self.p, self.mean, self.clip, self.time_axis)
 
 
 @dataclass(frozen=True)

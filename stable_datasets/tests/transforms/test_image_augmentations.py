@@ -1,4 +1,4 @@
-"""Image augmentations (geometric, erasing, pixel ops).
+"""Image augmentations (geometric, erasing, pixel ops, image ``GaussianNoise``).
 
 Every op is one class that runs per sample, batched on torch tensors (CPU; the CUDA loader path is exercised in
 ``test_augmentation_loaders``) and natively on JAX arrays. Checked here: single-sample vs batched equivalence, uint8 vs
@@ -308,6 +308,63 @@ def test_channel_permutation_permutes_whole_channels_and_is_deterministic():
         for i in range(N)
     }
     assert len(seen) > 1
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# GaussianNoise on images
+# ---------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_image_gaussian_noise_statistics_and_clip(dtype):
+    xs = torch.full((4, 3, 64, 64), 0.5 if dtype == torch.float32 else 128, dtype=dtype)
+    o = T.GaussianNoise(0.1, mean=0.05, time_axis=None)
+    out = o.apply_batch_tensor(xs, drawn(o, n=4))
+    assert out.dtype == torch.float32
+    base = 0.5 if dtype == torch.float32 else 128 / 255
+    assert out.mean().item() == pytest.approx(base + 0.05, abs=5e-3)
+    assert out.std().item() == pytest.approx(0.1, abs=5e-3)
+    clipped = T.GaussianNoise(0.5, time_axis=None, clip=True)
+    c = clipped.apply_batch_tensor(xs, drawn(clipped, n=4))
+    assert c.min() >= 0 and c.max() <= 1
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_image_gaussian_noise_single_batched_and_jax_agree(dtype):
+    o = T.GaussianNoise(0.2, mean=0.1, time_axis=None, clip=True, p=0.7)
+    xs, params = images(dtype), drawn(o)
+    batched = o.apply_batch_tensor(xs, params)
+    torch.testing.assert_close(torch.stack([o.apply(xs[i], params, i) for i in range(N)]), batched, atol=1e-6, rtol=0)
+    jnp = pytest.importorskip("jax.numpy")
+    close(o.apply_batch_jax(jnp.asarray(xs.numpy()), params), batched, dtype=torch.float32)
+
+
+def test_image_gaussian_noise_reads_the_image_key_and_works_on_volumes():
+    o = T.GaussianNoise(0.1, time_axis=None)
+    assert o.default_source == "image" and not o.fusable_1d
+    vol = torch.zeros(2, 1, 8, 8, 8)
+    assert o.apply_batch_tensor(vol, drawn(o, n=2)).std() > 0.05
+    one_d = T.GaussianNoise(0.1)
+    assert one_d.default_source == "series" and one_d.fusable_1d
+
+
+def test_only_the_plain_series_noise_takes_the_1d_fused_kernel():
+    assert "ts1d.window_norm_aug" in str(T.Compose(T.GaussianNoise(0.1)).explain())
+    for noise in (
+        T.GaussianNoise(0.1, mean=0.5),
+        T.GaussianNoise(0.1, clip=True),
+        T.GaussianNoise(0.1, time_axis=None),
+    ):
+        report = str(T.Compose(noise).explain())
+        assert "ts1d" not in report and "trailing_eager" in report
+
+
+def test_series_gaussian_noise_mean_and_clip():
+    series = torch.zeros(4, 2000)
+    shifted = T.GaussianNoise(0.1, mean=1.0)
+    out = shifted.apply_batch_tensor(series, shifted.draw(np.random.default_rng(0), np.full((4, 1), 2000)))
+    assert out.mean().item() == pytest.approx(1.0, abs=0.01)
+    clipped = T.GaussianNoise(1.0, clip=True)
+    out = clipped.apply_batch_tensor(series, clipped.draw(np.random.default_rng(0), np.full((4, 1), 2000)))
+    assert out.min() >= 0 and out.max() <= 1 and out.max() == 1
 
 
 # ---------------------------------------------------------------------------------------------------------------

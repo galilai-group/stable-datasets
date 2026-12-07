@@ -219,6 +219,8 @@ def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
         return ("pad_1d", False, True, None, False)
     if isinstance(op, LogMelSpectrogram):
         return ("spectral_1d", False, True, None, False)
+    if isinstance(op, GaussianNoise) and not op.fusable_1d:
+        return ("trailing_eager", False, False, None, False)
     if isinstance(op, _AUDIO_TS_FUSABLE_TYPES) or _is_series_mask(op):
         return ("view_1d_fused", getattr(op, "pointwise", False), True, None, False)
     if isinstance(op, (TokenMask, SpanMask)):

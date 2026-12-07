@@ -186,3 +186,16 @@ def permute_channels(x, seed):
     b, c, h, w = x.shape
     order = jnp.argsort(stateless_uniform_jax((b, c), jnp.asarray(seed)), axis=1)
     return jnp.take_along_axis(x, jnp.broadcast_to(order[:, :, None, None], x.shape), 1)
+
+
+def gaussian_noise(x, std, mean, seed, clip, scale_uint8):
+    """``x + std * N(0, 1) + mean`` per sample, clipped to ``[0, 1]`` where applied when ``clip``. ``uint8`` is scaled to
+    ``[0, 1]`` first when ``scale_uint8`` and cast to float otherwise."""
+    y = x if _is_float(x) else x.astype(jnp.float32) / (255.0 if scale_uint8 else 1.0)
+    sig = rows(std, y, dtype=y.dtype)
+    out = y + stateless_randn_jax(y.shape, jnp.asarray(seed), dtype=y.dtype) * sig
+    active = sig != 0
+    if mean is not None:
+        mu = rows(mean, y, dtype=y.dtype)
+        out, active = out + mu, active | (mu != 0)
+    return jnp.where(active, jnp.clip(out, 0, 1) if clip else out, y)
