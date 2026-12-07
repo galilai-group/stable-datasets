@@ -107,7 +107,7 @@ def test_loader_decodes_the_stored_pixels(tmp_path):
     assert [b["image"].shape for b in batches] == [(4, 3, 32, 32)] * 3
     stored = ds.column("image")
     for batch in batches:
-        for row, record in enumerate(batch["record"].tolist()):
+        for row, record in enumerate(batch["sample_idx"].tolist()):
             expected = decode(stored[record]).astype(np.float32).transpose(2, 0, 1)
             error = np.abs(batch["image"][row].numpy() - expected)
             assert error.mean() < 2 and error.max() <= 12, "the FAST decode differs from Pillow's by rounding only"
@@ -122,16 +122,16 @@ def test_loader_applies_a_fused_view_chain_and_is_seed_deterministic(tmp_path):
     other = list(ds.loader(4, transforms=tf, shuffle=True, seed=8))
     assert all(b["image"].shape == (4, 3, 16, 16) for b in first)
     for a, b in zip(first, again):
-        assert torch.equal(a["image"], b["image"]) and torch.equal(a["record"], b["record"])
-    assert any(not torch.equal(a["record"], b["record"]) for a, b in zip(first, other))
-    assert sorted(torch.cat([b["record"] for b in first]).tolist()) == list(range(12))
+        assert torch.equal(a["image"], b["image"]) and torch.equal(a["sample_idx"], b["sample_idx"])
+    assert any(not torch.equal(a["sample_idx"], b["sample_idx"]) for a, b in zip(first, other))
+    assert sorted(torch.cat([b["sample_idx"] for b in first]).tolist()) == list(range(12))
 
 
 def test_loader_over_selected_rows_addresses_the_physical_records(tmp_path):
     ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
     view = ds.select([10, 3, 7, 0])
     (batch,) = list(_loader(view))
-    assert batch["record"].tolist() == [10, 3, 7, 0]
+    assert batch["sample_idx"].tolist() == [10, 3, 7, 0]
     assert batch["label"].tolist() == [10 % 3, 3 % 3, 7 % 3, 0]
 
 
@@ -157,7 +157,7 @@ def test_cuda_decode_and_views_match_cpu_under_fake_cuda(tmp_path, fake_cuda):  
     loader.close()
     assert len(got) == len(cpu) == 3
     for a, b in zip(got, cpu):
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"])
         assert torch.allclose(a["image"], b["image"], atol=1e-4)
 
 
@@ -205,4 +205,4 @@ def test_materialized_dataset_end_to_end_through_the_fast_loader(tmp_path):
     assert "decode stage FAST[jpeg_restart.cpu_canvas]" in str(loader.explain())
     batches = list(loader)
     assert len(batches) == 2 and all(b["image"].shape == (5, 3, 16, 16) for b in batches)
-    assert all(b["label"].tolist() == [r % 2 for r in b["record"].tolist()] for b in batches)
+    assert all(b["label"].tolist() == [r % 2 for r in b["sample_idx"].tolist()] for b in batches)

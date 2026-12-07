@@ -361,16 +361,13 @@ def test_multiview_named_and_list_preserve_structure_and_metadata(layout):
         ref = compiled.apply_batch({k: v for k, v in batch.items() if k != "meta"}, params, reference=True)
         out = compiled.apply_batch(batch, params, backend="jax", layout=layout)
 
-        _assert_close(out["label"], batch["label"], what="label")
-        assert out["meta"] == ["a", "b", "c", "d"]
-        if tf.is_named:
-            for name in ("global", "local"):
-                assert isinstance(out[name], dict)
-                _assert_close(out[name]["image"], _to_layout(ref[name]["image"], layout, "dense"), what=name)
-        else:
-            assert isinstance(out["views"], list) and len(out["views"]) == 2
-            for i, v in enumerate(out["views"]):
-                _assert_close(v["image"], _to_layout(ref["views"][i]["image"], layout, "dense"), what=f"views[{i}]")
+        views = [out[n] for n in ("global", "local")] if tf.is_named else out["views"]
+        assert set(out) == ({"global", "local"} if tf.is_named else {"views"}) and len(views) == 2
+        ref_views = [ref[n] for n in ("global", "local")] if tf.is_named else ref["views"]
+        for i, (v, r) in enumerate(zip(views, ref_views)):
+            assert isinstance(v, dict) and v["meta"] == ["a", "b", "c", "d"]
+            _assert_close(v["label"], batch["label"], what=f"label[{i}]")
+            _assert_close(v["image"], _to_layout(r["image"], layout, "dense"), what=f"view[{i}]")
 
         # reference=True with backend="jax" also yields jax arrays with the same structure
         out_ref = compiled.apply_batch(batch, params, backend="jax", layout=layout, reference=True)
@@ -881,9 +878,11 @@ def test_plan_loader_codec_mode_jax_matches_torch(jpeg_store, name, chain, sig):
         for key in ("patches", "patch_idx"):
             if key in tb:
                 _assert_close(jb[key], tb[key], what=key)
-        assert _is_jax(jb["record"])
+        assert _is_jax(jb["sample_idx"])
     else:
         _compare_loader_batches(jb, tb, layout)
+        if name == "multiview":
+            assert all(_is_jax(jb[k]["sample_idx"]) and _is_jax(jb[k]["image"]) for k in ("global_0", "local_0"))
 
     # reference=True + backend="jax" still yields jax arrays in the right layout
     ref_jax = next(
@@ -893,7 +892,7 @@ def test_plan_loader_codec_mode_jax_matches_torch(jpeg_store, name, chain, sig):
             )
         )
     )
-    assert _is_jax(ref_jax["record"])
+    assert _is_jax((ref_jax["global_0"] if name == "multiview" else ref_jax)["sample_idx"])
 
 
 def test_plan_loader_explain_analyze_reports_jax_lowering(jpeg_store):
@@ -977,9 +976,10 @@ def test_ds_loader_backend_jax_images_multiview_and_metadata(image_mask_ds, layo
         for name in ("global", "local"):
             assert _is_jax(a[name]["image"])
             _assert_close(a[name]["image"], _to_layout(b[name]["image"], eff, "dense"), what=name)
-        _assert_close(a["label"], b["label"])
-        assert a["tag"] == b["tag"]
-        assert _is_jax(a["label"])
+            _assert_close(a[name]["label"], b[name]["label"])
+            assert a[name]["tag"] == b[name]["tag"]
+            assert _is_jax(a[name]["label"])
+        assert set(a) == {"global", "local"}
 
 
 def test_ds_loader_backend_jax_paired_image_mask_dtype_exact(image_mask_ds):

@@ -72,7 +72,7 @@ def _assert_augmented_like(batches, ref, key="id"):
 def _assert_planned_same(got, want, close=False):
     assert len(got) == len(want)
     for a, b in zip(got, want):
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"])
         assert torch.allclose(a["image"], b["image"], atol=1e-5) if close else torch.equal(a["image"], b["image"])
 
 
@@ -661,33 +661,33 @@ def test_planner_midepoch_resume_is_bit_exact(jpeg_records, workers_before, work
 
 def test_planner_resume_with_changed_batch_size_keeps_each_samples_augmentation(jpeg_records):
     drop_last = True
-    ref = _by_sample(_planner_loader(jpeg_records, 3), "record")
+    ref = _by_sample(_planner_loader(jpeg_records, 3), "sample_idx")
     a = _planner_loader(jpeg_records, 3, drop_last=drop_last)
     head = _take(a, 2)
     b = _planner_loader(jpeg_records, 5, drop_last=drop_last)
     b.load_state_dict(a.state_dict())
     tail = list(b)
-    got = _flat(head, "record") + _flat(tail, "record")
+    got = _flat(head, "sample_idx") + _flat(tail, "sample_idx")
     assert len(got) == len(set(got))
     assert len(got) == (16 if drop_last else N_JPEGS)
-    _assert_augmented_like(tail, ref, "record")
+    _assert_augmented_like(tail, ref, "sample_idx")
 
 
 def test_planner_elastic_world_size_resume_covers_the_epoch_exactly(jpeg_records):
     old_world, new_world = 2, 4
-    ref = _by_sample(_planner_loader(jpeg_records, 3), "record")
+    ref = _by_sample(_planner_loader(jpeg_records, 3), "sample_idx")
     seen, state = [], None
     for rank in range(old_world):
         loader = _planner_loader(jpeg_records, 2, rank=rank, world_size=old_world)
-        seen += _flat(_take(loader, 1), "record")
+        seen += _flat(_take(loader, 1), "sample_idx")
         state = loader.state_dict()
     rest = []
     for rank in range(new_world):
         loader = _planner_loader(jpeg_records, 3, rank=rank, world_size=new_world)
         loader.load_state_dict(state)
         batches = list(loader)
-        rest += _flat(batches, "record")
-        _assert_augmented_like(batches, ref, "record")
+        rest += _flat(batches, "sample_idx")
+        _assert_augmented_like(batches, ref, "sample_idx")
     total = seen + rest
     assert len(total) == len(set(total))
     assert sorted(total) == list(range(N_JPEGS))

@@ -41,7 +41,7 @@ def _drop_decoders(monkeypatch, *, devices=("cuda",)):
 def _same_batches(got, ref, atol=1e-4):
     assert len(got) == len(ref) > 1
     for a, b in zip(got, ref):
-        assert torch.equal(a["record"], b["record"]) and a["batch"] == b["batch"]
+        assert torch.equal(a["sample_idx"], b["sample_idx"]) and a["batch"] == b["batch"]
         assert a["image"].shape == b["image"].shape
         assert torch.allclose(a["image"].float(), b["image"].float(), atol=atol)
 
@@ -223,8 +223,8 @@ def test_cuda_hybrid_cpu_prefix_then_gpu_suffix_matches_cpu(tmp_path):
     loader.close()
     assert len(got) == len(ref) > 1
     for a, b in zip(got, ref):
-        assert a["image"].is_cuda and a["record"].is_cuda
-        assert torch.equal(a["record"].cpu(), b["record"])
+        assert a["image"].is_cuda and a["sample_idx"].is_cuda
+        assert torch.equal(a["sample_idx"].cpu(), b["sample_idx"])
         assert torch.allclose(a["image"].cpu(), b["image"], atol=0.05)
 
 

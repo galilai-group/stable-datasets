@@ -125,19 +125,19 @@ def test_materialize_resized_store_trains_and_resumes_through_plan_loader_with_w
             loader_.set_epoch(epoch)
         batches = S.drain(loader)
         assert [tuple(b["image"].shape) for b in batches] == [(4, 3, 16, 16)] * 6
-        assert sorted(S.batch_ids(batches, "record")) == list(range(N)), "every stored row exactly once"
+        assert sorted(S.batch_ids(batches, "sample_idx")) == list(range(N)), "every stored row exactly once"
         for b in batches:
-            assert b["label"].tolist() == [r % 3 for r in b["record"].tolist()], "labels follow their rows"
+            assert b["label"].tolist() == [r % 3 for r in b["sample_idx"].tolist()], "labels follow their rows"
             assert torch.isfinite(b["image"]).all()
         S.assert_batches_equal(batches, S.drain(oracle), f"epoch {epoch} vs workers=0")
         S.assert_batches_close(batches, S.drain(reference), atol=0.05, what=f"epoch {epoch} FAST vs reference")
-        seen.append(S.batch_ids(batches, "record"))
+        seen.append(S.batch_ids(batches, "sample_idx"))
     assert seen[0] != seen[1], "the epochs shuffle differently"
 
     # the job is preempted two batches into epoch 2 and restarts on 2 ranks with another batch size and worker count
     loader.set_epoch(2)
     oracle.set_epoch(2)
-    want = S.samples(S.drain(oracle), "record")
+    want = S.samples(S.drain(oracle), "sample_idx")
     it = iter(loader)
     before = [next(it) for _ in range(2)]
     state = S.json_roundtrip(loader.state_dict())
@@ -147,8 +147,8 @@ def test_materialize_resized_store_trains_and_resumes_through_plan_loader_with_w
 
     resumed = S.Job(make_loader, ds, world_size=2, batch_size=3, workers=1, tf=_tf, state=state)
     after, final = resumed.run()
-    S.assert_partition([before, S.flat(after)], N, "record")
-    S.assert_samples_equal(S.samples(before + S.flat(after), "record"), want, "resumed 1 -> 2 ranks")
+    S.assert_partition([before, S.flat(after)], N, "sample_idx")
+    S.assert_samples_equal(S.samples(before + S.flat(after), "sample_idx"), want, "resumed 1 -> 2 ranks")
     assert all(s["samples_consumed"] == N and s["epoch"] == 2 for s in final)
 
 
@@ -166,7 +166,7 @@ def test_all_splits_materialize_into_one_store_each_and_load_into_loaders(kw, tm
     assert set(both) == {"train", "test"}
     for name, rows in (("train", N), ("test", 6)):
         loader = make_loader(both[name], 4, transforms=T.Compose(T.Normalize()), workers=0)
-        assert sorted(S.batch_ids(S.drain(loader), "record")) == list(range(rows))
+        assert sorted(S.batch_ids(S.drain(loader), "sample_idx")) == list(range(rows))
 
 
 def test_second_materialize_is_a_cache_hit_and_leaves_the_store_untouched(kw, tmp_path, make_loader):
@@ -263,7 +263,7 @@ def test_an_interrupted_write_leaves_nothing_behind_and_the_retry_trains(kw, tmp
     ds = load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
     assert len(ds) == N and not (tmp_path / "store.tmp").exists()
     loader = make_loader(ds, 4, transforms=_tf(), shuffle=True, seed=2, workers=0)
-    assert sorted(S.batch_ids(S.drain(loader), "record")) == list(range(N))
+    assert sorted(S.batch_ids(S.drain(loader), "sample_idx")) == list(range(N))
 
 
 def test_a_failed_overwrite_keeps_the_old_store_readable(kw, tmp_path, monkeypatch, make_loader):

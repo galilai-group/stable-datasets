@@ -130,8 +130,8 @@ def test_slot_compiler_handles_multiview_sparse_patches_and_dotted_paths():
     assert got["global"]["patches"].shape == (4, 3 * 16 * 16)
     assert got["global"]["patch_idx"].shape == (4,)
     assert got["local"]["video"].shape == (3, 32, 32)
-    assert got["label"] == 9
-    assert "_params" in got
+    assert got["global"]["label"] == 9 and got["local"]["label"] == 9
+    assert "label" not in got and "_params" in got
 
     # List MultiView followed by a dotted-path op in Compose ("views.0.image").
     v0 = T.Compose(T.RandomResizedCrop(32, scale=(0.3, 1.0)), T.Flip(p=0.5))

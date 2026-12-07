@@ -16,6 +16,17 @@ Plain callables work directly in pipelines. Recognized external ops (``torchvisi
 ``warn_fusion_breaks=False``). ``Compose(..., compile_custom_ops=True)`` opts those callables into
 ``torch.compile`` / ``jax.jit`` with an eager fallback.
 
+Dictionaries follow the stable-pretraining conventions, so a batch feeds its forward functions and callbacks as is:
+
+- keys are ``image`` and ``label`` (``video``, ``series``, ... for other modalities) and the row index ``sample_idx``
+  (planner loaders emit it; for a dataset loader add the column with
+  ``ds.add_column("sample_idx", list(range(len(ds))))``);
+- ``source=`` / ``target=`` take a key, a dotted path into nested dicts and lists (``"views.0.image"``) or a list of keys;
+- ``MultiView`` returns ``{"views": [view, ...]}`` or ``{name: view, ...}`` and nothing else. Each view is a complete
+  sample: its branch outputs plus every input key no branch consumes (``label``, ``sample_idx``, metadata;
+  ``keep_unused=False`` drops them), so ``views[i]["label"]`` works;
+- ``PatchMask(mask_target="mask_visible")`` writes the kept indices under the name its MAE masking uses.
+
 Keys compile once at loader setup into integer slots via ``compile_pipeline()`` so the hot loop performs
 zero Python dict lookups. Static ``explain()`` reports decode pushdown, fusion sites, and fusion breaks.
 """

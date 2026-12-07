@@ -93,7 +93,8 @@ def test_images_and_labels_multiview_through_lance_loader(tmp_path):
     for b in batches:
         assert b["global"]["image"].shape == (4, 3, 32, 32)
         assert b["local"]["image"].shape == (4, 3, 16, 16)
-        assert b["label"].shape == (4,)
+        assert set(b) == {"global", "local"}
+        assert b["global"]["label"].shape == b["local"]["label"].shape == (4,)
 
 
 def test_paired_image_mask_metadata_and_reference_equivalence(tmp_path):
@@ -322,7 +323,7 @@ def test_worker_count_invariance_codec_loader_workers_0_vs_4(tmp_path):
     assert len(w0) == len(w4) == 5
     for a, b in zip(w0, w4):
         assert a["batch"] == b["batch"]
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"])
         assert torch.equal(a["image"], b["image"])
 
 

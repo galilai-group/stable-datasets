@@ -201,16 +201,15 @@ def execute_view_fast_dict(
             return None
         branch_dicts.append(bd)
 
-    out_mv: dict[str, Any] = {}
-    if keep_unused:
-        for k, v in batch.items():
-            if k not in consumed_roots and k != "_params":
-                out_mv[k] = to_jax_batch(v)
+    unused = (
+        {k: to_jax_batch(v) for k, v in batch.items() if k not in consumed_roots and k != "_params"}
+        if keep_unused
+        else {}
+    )
+    branch_dicts = [{**unused, **bd} for bd in branch_dicts]
     if view_plan.is_named_multiview:
-        out_mv.update(zip(view_plan.branch_names, branch_dicts))
-    else:
-        out_mv[view_plan.multiview_target] = branch_dicts
-    return out_mv
+        return dict(zip(view_plan.branch_names, branch_dicts))
+    return {view_plan.multiview_target: branch_dicts}
 
 
 # ===============================================================================================================

@@ -140,7 +140,7 @@ class VolumeStorage(RowStorage):
         """A :class:`~stable_datasets.loading.PlanLoader` over the Volume ``columns`` (default: all of them, aligned:
         one shape and chunk grid per row) through the planner, so a crop decodes only the chunks it touches and the
         the fused ``vol3d.chunk_crop_norm`` view path applies. Batches hold one tensor ``(B, C, D, H, W)`` per column
-        (``C`` is 1 for ``channels=None``), ``label`` (the dataset's ``label`` column, if numeric) and ``record``.
+        (``C`` is 1 for ``channels=None``), ``label`` (the dataset's ``label`` column, if numeric) and ``sample_idx``.
 
         ``sampler=Foreground(classes, p)`` oversamples crops centred on a foreground voxel of a label volume; then
         ``batch["label"]`` is the class a crop was centred on (-1: a random crop). ``transforms``: a pipeline of

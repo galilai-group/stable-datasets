@@ -286,7 +286,7 @@ def test_a_crop_reads_and_decompresses_only_the_chunks_it_touches(ds, monkeypatc
     crop = (8, 8, 8)
     batch = next(iter(loader(ds, T.Compose(T.RandomCrop(crop, source=["image", "mask"])), batch_size=4, seed=3)))
     touched = 0
-    for rec, patch in zip(batch["record"].tolist(), batch["image"]):
+    for rec, patch in zip(batch["sample_idx"].tolist(), batch["image"]):
         lo = np.array(origin_of(patch[0].numpy(), rec))
         shape = SHAPES[rec % len(SHAPES)]
         first, last = lo // 8, (lo + 8 - 1) // 8
@@ -305,7 +305,7 @@ def test_loader_crops_equal_numpy_slicing_for_every_row(ds):
     seen = set()
     for batch in loader(ds, T.Compose(T.RandomCrop(crop, source=["image", "mask"])), batch_size=3, seed=1):
         assert tuple(batch["image"].shape[1:]) == (1, *crop)
-        for rec, image, mask in zip(batch["record"].tolist(), batch["image"], batch["mask"]):
+        for rec, image, mask in zip(batch["sample_idx"].tolist(), batch["image"], batch["mask"]):
             lo = origin_of(image[0].numpy(), rec)
             box = tuple(slice(a, a + c) for a, c in zip(lo, crop))
             np.testing.assert_array_equal(image[0].numpy(), volume(rec)[box])
@@ -316,7 +316,7 @@ def test_loader_crops_equal_numpy_slicing_for_every_row(ds):
 
 def test_center_crop_is_the_middle_of_the_volume(ds):
     batch = next(iter(loader(ds, T.Compose(T.CenterCrop((6, 6, 6), source=["image", "mask"])), batch_size=4)))
-    for rec, image in zip(batch["record"].tolist(), batch["image"]):
+    for rec, image in zip(batch["sample_idx"].tolist(), batch["image"]):
         shape = np.array(SHAPES[rec % 4])
         lo = (shape - 6) // 2
         np.testing.assert_array_equal(image[0].numpy(), volume(rec)[tuple(slice(a, a + 6) for a in lo)])
@@ -362,7 +362,7 @@ def test_the_fused_crop_kernel_pads_when_the_source_is_smaller_or_empty():
 def test_aligned_volume_and_mask_share_the_crop_and_only_the_image_is_normalized(ds):
     tf = T.Compose(T.RandomCrop((8, 8, 8), source=["image", "mask"]), T.Normalize(mean=100.0, std=4.0, source="image"))
     for batch in loader(ds, tf, batch_size=4, seed=5):
-        for rec, image, mask in zip(batch["record"].tolist(), batch["image"], batch["mask"]):
+        for rec, image, mask in zip(batch["sample_idx"].tolist(), batch["image"], batch["mask"]):
             raw = image[0].numpy() * 4.0 + 100.0
             lo = origin_of(raw, rec)
             box = tuple(slice(a, a + 8) for a in lo)
@@ -383,7 +383,7 @@ def test_workers_and_shuffle_see_the_same_crops(ds):
 def test_a_view_of_the_dataset_loads_only_its_rows(ds):
     sub = ds.select([5, 1])
     batch = next(iter(sub.loader(2, transforms=T.Compose(T.CenterCrop((4, 4, 4), source=["image", "mask"])))))
-    assert sorted(batch["record"].tolist()) == [1, 5]
+    assert sorted(batch["sample_idx"].tolist()) == [1, 5]
 
 
 # -- the vol3d.chunk_crop_norm FAST path -----------------------------------------------------------------------------
@@ -410,7 +410,7 @@ def test_fast_path_is_chosen_and_equals_the_reference(ds, monkeypatch, decoder):
     for f, r in zip(fast, ref):
         torch.testing.assert_close(f["image"], r["image"], atol=1e-5, rtol=0)
         torch.testing.assert_close(f["mask"], r["mask"], atol=0, rtol=0)
-        assert f["record"].tolist() == r["record"].tolist()
+        assert f["sample_idx"].tolist() == r["sample_idx"].tolist()
     assert "vol3d.chunk_crop_norm" in loader(ds, pipeline(), seed=11).explain().__str__()
 
 
@@ -485,7 +485,7 @@ def test_preemption_resume_is_bit_exact_for_foreground_and_epoch_samplers(ds, wo
         assert len(got) == len(ref)
         for a, b in zip(got, ref):
             assert torch.equal(a["image"], b["image"]) and torch.equal(a["mask"], b["mask"])
-            assert torch.equal(a["record"], b["record"])
+            assert torch.equal(a["sample_idx"], b["sample_idx"])
 
 
 def test_foreground_size_comes_from_the_crop_or_the_argument(ds):

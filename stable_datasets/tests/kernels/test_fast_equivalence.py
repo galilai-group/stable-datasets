@@ -191,23 +191,24 @@ def _assert_batch_equivalent(
     exact_uint8: bool = False,
 ):
     """Reusable assertion comparing FAST output against reference=True output on identical drawn params."""
-    assert torch.equal(fast_batch["record"].cpu(), ref_batch["record"].cpu())
-    for key in fast_batch:
-        if key in ("record", "batch", "label"):
-            continue
-        fv, rv = fast_batch[key], ref_batch[key]
+    pair = {"approximate": approximate, "min_psnr_db": min_psnr_db, "exact_uint8": exact_uint8}
+
+    def compare(fv, rv):
         if isinstance(fv, dict):
-            assert isinstance(rv, dict) and set(fv.keys()) == set(rv.keys())
-            for sk in fv:
-                _assert_tensor_pair(
-                    fv[sk], rv[sk], approximate=approximate, min_psnr_db=min_psnr_db, exact_uint8=exact_uint8
-                )
+            assert isinstance(rv, dict) and set(fv) == set(rv)
+            for k in fv:
+                if k in ("sample_idx", "label"):
+                    assert torch.equal(fv[k].cpu(), rv[k].cpu())
+                elif k != "batch":
+                    compare(fv[k], rv[k])
         elif isinstance(fv, list):
             assert isinstance(rv, list) and len(fv) == len(rv)
             for a, b in zip(fv, rv):
-                _assert_tensor_pair(a, b, approximate=approximate, min_psnr_db=min_psnr_db, exact_uint8=exact_uint8)
-        elif isinstance(fv, torch.Tensor):
-            _assert_tensor_pair(fv, rv, approximate=approximate, min_psnr_db=min_psnr_db, exact_uint8=exact_uint8)
+                compare(a, b)
+        else:
+            _assert_tensor_pair(fv, rv, **pair)
+
+    compare(fast_batch, ref_batch)
 
 
 def _assert_tensor_pair(

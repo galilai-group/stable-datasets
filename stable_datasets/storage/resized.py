@@ -119,7 +119,7 @@ class ResizedImageStorage(RowStorage):
     ):
         """A :class:`~stable_datasets.loading.PlanLoader` over one image column through the planner, so fused decode
         and view paths (and partial-MCU decoding) apply. Batches hold the image (key ``column``), ``label`` (the
-        ``label`` column of the dataset, if it has one) and the row ``record``. ``transforms`` is a pipeline of
+        ``label`` column of the dataset, if it has one) and the row ``sample_idx``. ``transforms`` is a pipeline of
         :mod:`stable_datasets.transforms`; the rest are :class:`PlanLoader` arguments."""
         from .packed import pack_loader
 

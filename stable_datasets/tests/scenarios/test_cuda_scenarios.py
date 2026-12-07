@@ -123,7 +123,7 @@ def test_cuda_dino_multiview_two_global_six_local(image_ds, make_loader):
     got = []
     for batch in loader:
         assert _on_gpu(batch)
-        n = len(batch["id"])
+        n = len(S.ids_of(batch))
         shapes = [tuple(v["image"].shape) for v in batch["views"]]
         assert shapes == [(n, 3, 24, 24)] * 2 + [(n, 3, 12, 12)] * 6
         got.append(S.to_cpu(batch))

@@ -24,6 +24,7 @@ from ..transforms import Compose
 from ..transforms.compiler import CompiledPipeline
 from ..transforms.kernels.registry import normalize_device
 from ..transforms.kernels.views import execute_view_fast_dict
+from ..transforms.multiview import carry_unused, direct_multiview
 from ..transforms.node import walk
 from ..transforms.timeseries import RandomCrop1D
 from ._rng import draw_params
@@ -183,7 +184,9 @@ def finish_series_cpu(spec, sb: SeriesBatch) -> dict[str, Any]:
         )
         if out is None:
             raise RuntimeError("the view stage entry selected at loader construction is no longer available")
-    out.update(_collate_site2_extras(sb.samples, raw, out, spec.ragged_keys, spec.pad_value))
+    carry_unused(
+        out, _collate_site2_extras(sb.samples, raw, out, spec.ragged_keys, spec.pad_value), direct_multiview(raw)
+    )
     _with_ragged_lengths(out, spec.ragged_keys)
     return _finalize_batch_backend(
         out, backend="torch", layout=spec.layout, modality=spec.modality, transform=spec.transform

@@ -115,7 +115,8 @@ def test_lejepa_multicrop_and_torchvision_random_apply_fuse_on_the_cuda_stream(t
     )
     shapes = [tuple(v["image"].shape) for v in batch["views"]]
     assert shapes == [(4, 3, 32, 32)] * 2 + [(4, 3, 16, 16)] * 2
-    assert all(torch.isfinite(v["image"]).all() for v in batch["views"]) and batch["label"].shape == (4,)
+    assert set(batch) == {"views"}
+    assert all(torch.isfinite(v["image"]).all() and v["label"].shape == (4,) for v in batch["views"])
 
 
 def _clip_view(size, scale, *extra):
@@ -156,6 +157,26 @@ def test_levjepa_tubelet_context_and_dense_target_fuse_without_source_kwargs(tmp
     assert tuple(ctx["tokens"].shape) == (2, 2, 3 * 2 * 8 * 8) and tuple(ctx["keep_idx"].shape) == (2, 2)
     assert tuple(tgt["video"].shape) == (2, 4, 3, 16, 16)
     assert torch.isfinite(ctx["tokens"]).all()
+
+
+@pytest.mark.parametrize("cuda", [False, True], ids=["host", "cuda_stream"])
+@pytest.mark.parametrize("named", [False, True], ids=["list", "named"])
+def test_every_view_of_a_loader_batch_carries_the_label_and_row_index(tmp_path, request, cuda, named):
+    if cuda:
+        request.getfixturevalue("fake_cuda")
+    ds = _imagenet_like(tmp_path)
+    ds = ds.add_column("sample_idx", list(range(len(ds))))
+    view = lambda: _ssl_view(32, (0.3, 1.0), blur_p=0.0, solarize_p=0.0)  # noqa: E731
+    tf = T.MultiView({"student": view(), "teacher": view()}) if named else T.MultiView([view(), view()])
+    kw = {"device": "cuda"} if cuda else {}
+    batch = _first_batch(ds.loader(4, transforms=tf, shuffle=False, workers=2, drop_last=True, batches=1, **kw))
+    assert set(batch) == ({"student", "teacher"} if named else {"views"})
+    views = list(batch.values()) if named else batch["views"]
+    assert len(views) == 2
+    for v in views:
+        assert set(v) == {"image", "label", "sample_idx"}
+        assert v["sample_idx"].tolist() == [0, 1, 2, 3] and v["label"].tolist() == [0, 1, 2, 0]
+        assert tuple(v["image"].shape) == (4, 3, 32, 32)
 
 
 WIN = 128

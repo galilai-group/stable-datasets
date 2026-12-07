@@ -117,7 +117,7 @@ def _hybrid_batch(i):
         index=i,
         src={"canvas": torch.full((4, 16, 16, 3), i % 251, dtype=torch.uint8)},
         params=[{"boxes": np.zeros((4, 4), np.int64)}],
-        extras={"record": torch.arange(4) + i},
+        extras={"sample_idx": torch.arange(4) + i},
     )
 
 

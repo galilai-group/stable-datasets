@@ -56,6 +56,7 @@ from ..transforms.kernels.registry import (
 )
 from ..transforms.kernels.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
 from ..transforms.kernels.volume import execute_regions, fused_batch, fused_batch_gpu, gpu_gather_ok
+from ..transforms.multiview import carry_unused, direct_multiview
 from ..transforms.node import first_ops_by_key, node_of, walk
 from ..transforms.random import fold_random_apply
 from ..transforms.sources import resolve_sources
@@ -355,24 +356,47 @@ def _plan_for_batch(
     return plan, len(plan)
 
 
-def _collate_codec_outputs(xs: list[Any], plan: Plan, b: int, key: str, pad_value: float | int = 0) -> dict[str, Any]:
+def _codec_batch(result: Any, plan: Plan, b: int, key: str, chain: Any, *, to_array: Any) -> dict[str, Any]:
+    """A codec-plan loader's batch: ``result`` (a dict, or the tensor under ``key``), the rows' ``sample_idx`` and the
+    plan's ``label``, and the loader's batch number ``batch``. A ``MultiView`` chain's views (bare tensors, in a list or
+    by name) become view dicts holding ``key`` plus those row columns, as for a dataset loader; with
+    ``keep_unused=False`` the row columns stay at the top level."""
+    mv = direct_multiview(chain)
+    if mv is None:
+        out = dict(result) if isinstance(result, Mapping) else {key: result}
+    else:
+
+        def view(v: Any) -> dict[str, Any]:
+            return dict(v) if isinstance(v, Mapping) else {key: v}
+
+        out = dict(result) if isinstance(result, Mapping) else {mv.target: result}
+        if mv.is_named:
+            out.update({n: view(out[n]) for n in mv.names})
+        else:
+            out[mv.target] = [view(v) for v in out[mv.target]]
+    rows = {"sample_idx": to_array(plan.record.copy())}
+    if plan.label is not None:
+        rows["label"] = to_array(np.asarray(plan.label))
+    carry_unused(out, rows, mv if mv is not None and mv.keep_unused else None)
+    out["batch"] = b
+    return out
+
+
+def _collate_codec_outputs(
+    xs: list[Any], plan: Plan, b: int, key: str, chain: Any, pad_value: float | int = 0
+) -> dict[str, Any]:
     import torch
 
     if not xs:
-        out: dict[str, Any] = {key: [], "record": torch.empty(0, dtype=torch.int64), "batch": b}
-    elif isinstance(xs[0], Mapping):
-        out = collate_samples(xs, pad_value=pad_value)
-        out["record"] = torch.from_numpy(plan.record.copy())
-        out["batch"] = b
+        return {key: [], "sample_idx": torch.empty(0, dtype=torch.int64), "batch": b}
+    mv = direct_multiview(chain)
+    if mv is not None and not mv.is_named:
+        xs = [x if isinstance(x, Mapping) else {mv.target: x} for x in xs]
+    if mv is not None or isinstance(xs[0], Mapping):
+        result = collate_samples(xs, pad_value=pad_value)
     else:
-        out = {
-            key: collate_values(xs, pad_value=pad_value),
-            "record": torch.from_numpy(plan.record.copy()),
-            "batch": b,
-        }
-    if plan.label is not None and "label" not in out:
-        out["label"] = torch.as_tensor(np.asarray(plan.label))
-    return out
+        result = collate_values(xs, pad_value=pad_value)
+    return _codec_batch(result, plan, b, key, chain, to_array=torch.as_tensor)
 
 
 def _finalize_batch_backend(
@@ -463,33 +487,17 @@ def _wrap_codec_fast_output(
     plan: Plan,
     b: int,
     key: str,
+    chain: Any,
     *,
     backend: str = "torch",
 ) -> dict[str, Any]:
     if backend == "jax":
         from ..transforms.kernels.jax import to_jax_array, to_jax_batch
 
-        if isinstance(fast_res, Mapping):
-            out: dict[str, Any] = to_jax_batch(dict(fast_res))
-        else:
-            out = {key: to_jax_batch(fast_res)}
-        out["record"] = to_jax_array(plan.record.copy())
-        out["batch"] = b
-        if plan.label is not None and "label" not in out:
-            out["label"] = to_jax_array(np.asarray(plan.label))
-        return out
-
+        return _codec_batch(to_jax_batch(fast_res), plan, b, key, chain, to_array=to_jax_array)
     import torch
 
-    if isinstance(fast_res, Mapping):
-        out = dict(fast_res)
-    else:
-        out = {key: fast_res}
-    out["record"] = torch.from_numpy(plan.record.copy())
-    out["batch"] = b
-    if plan.label is not None and "label" not in out:
-        out["label"] = torch.as_tensor(np.asarray(plan.label))
-    return out
+    return _codec_batch(fast_res, plan, b, key, chain, to_array=torch.as_tensor)
 
 
 def fetch_batch_bytes(
@@ -611,7 +619,7 @@ def decode_batch_bytes(
 
     def finish(fast_res: Any, *, wrap_backend: str = "torch", finalize_backend: str | None) -> dict:
         with probe.span("collate"):
-            out = _wrap_codec_fast_output(fast_res, plan, b, key, backend=wrap_backend)
+            out = _wrap_codec_fast_output(fast_res, plan, b, key, planner.chain, backend=wrap_backend)
             if finalize_backend is not None:
                 out = _finalize_batch_backend(
                     out, backend=finalize_backend, layout=eff_layout, modality=mod, transform=planner.chain
@@ -684,7 +692,7 @@ def decode_batch_bytes(
     with probe.span("transform"), custom_ops_reference(reference):
         xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
     with probe.span("collate"):
-        collated = _collate_codec_outputs(xs, plan, b, key, pad_value=pad_value)
+        collated = _collate_codec_outputs(xs, plan, b, key, planner.chain, pad_value=pad_value)
         out = _finalize_batch_backend(
             collated, backend=eff_backend, layout=eff_layout, modality=mod, transform=planner.chain
         )
@@ -1002,15 +1010,12 @@ def _collate_site2_extras(
     pad_value: float | int | dict[str, float | int],
 ) -> dict[str, Any]:
     """Collate the columns a fused view does not consume (labels, metadata, ragged audio / series, ...)."""
-    keep_unused = getattr(raw, "keep_unused", True)
-    consumed_roots = {s.split(".", 1)[0] for s in getattr(raw, "sources", ())}
-    is_mv = isinstance(raw, MultiView) or (
-        isinstance(raw, Compose) and any(isinstance(sub, MultiView) for sub in raw.ops)
-    )
+    mv = direct_multiview(raw)
+    consumed_roots = {s.split(".", 1)[0] for s in getattr(raw, "sources", ())} if mv is not None else set()
     extra_keys = [
         k
         for k in samples[0].keys()
-        if k not in exclude and k != "_params" and not (is_mv and k in consumed_roots) and keep_unused
+        if k not in exclude and k != "_params" and k not in consumed_roots and (mv is None or mv.keep_unused)
     ]
     if not extra_keys:
         return {}
@@ -1045,16 +1050,14 @@ def _try_dataset_site2_batch(
     if fast_out is None:
         return None, params
 
-    fast_out.update(_collate_site2_extras(samples, raw, fast_out, spec.ragged_keys, spec.pad_value))
-    _with_ragged_lengths(fast_out, spec.ragged_keys)
+    extras = _collate_site2_extras(samples, raw, fast_out, spec.ragged_keys, spec.pad_value)
     if spec.backend == "jax":
-        extras_only = {k: v for k, v in fast_out.items() if not _is_jax_value(v)}
-        if extras_only:
-            from ..transforms.kernels.jax import to_jax_batch
+        from ..transforms.kernels.jax import to_jax_batch
 
-            for k, v in extras_only.items():
-                fast_out[k] = to_jax_batch(v)
-    else:
+        extras = {k: v if _is_jax_value(v) else to_jax_batch(v) for k, v in extras.items()}
+    carry_unused(fast_out, extras, direct_multiview(raw))
+    _with_ragged_lengths(fast_out, spec.ragged_keys)
+    if spec.backend != "jax":
         fast_out = _finalize_batch_backend(
             fast_out, backend="torch", layout=spec.layout, modality=spec.modality, transform=spec.transform
         )
@@ -1247,8 +1250,7 @@ def finish_dataset_staged(staged: StagedBatch, spec: _DatasetBatchSpec, device: 
     )
     if out is None:
         raise RuntimeError("the CUDA view stage entry selected at loader construction is no longer available")
-    for k, v in to_device(staged.extras, device).items():
-        out.setdefault(k, v)
+    carry_unused(out, to_device(staged.extras, device), direct_multiview(raw))
     _with_ragged_lengths(out, spec.ragged_keys)
     return _finalize_batch_backend(
         out, backend="torch", layout=spec.layout, modality=spec.modality, transform=spec.transform
@@ -1508,7 +1510,7 @@ def stage_codec_hybrid(
         if canvas is not None and k == 0:
             xs = [canvas.slice_sample(i) for i in range(n)]
         outs = [_chain_apply(hybrid.suffix, xs[i], p_suffix, i, origin[i]) for i in range(n)]
-        collated = _collate_codec_outputs(outs, plan, b, key, pad_value=pad_value)
+        collated = _collate_codec_outputs(outs, plan, b, key, hybrid.suffix, pad_value=pad_value)
         batch = _finalize_batch_backend(
             collated, backend="torch", layout="NCHW", modality="img2d", transform=hybrid.suffix
         )
@@ -1557,7 +1559,7 @@ def finish_codec_hybrid(staged: StagedBatch, hybrid: _HybridStage, key: str, dev
     )
     if fast_res is None:
         raise RuntimeError("the CUDA view stage entry selected at loader construction is no longer available")
-    wrapped = _wrap_codec_fast_output(fast_res, staged.plan, staged.index, key, backend="torch")
+    wrapped = _wrap_codec_fast_output(fast_res, staged.plan, staged.index, key, hybrid.suffix, backend="torch")
     batch = _finalize_batch_backend(wrapped, backend="torch", layout=layout, modality="img2d", transform=hybrid.suffix)
     return to_device(batch, device)
 

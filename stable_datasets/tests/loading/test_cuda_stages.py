@@ -503,7 +503,7 @@ def test_codec_loader_without_cuda_decode_runs_decode_in_workers_and_views_on_st
     loader.close()
     assert len(got) == len(ref) == 5
     for a, b in zip(got, ref):
-        assert torch.equal(a["record"], b["record"]) and a["batch"] == b["batch"]
+        assert torch.equal(a["sample_idx"], b["sample_idx"]) and a["batch"] == b["batch"]
         assert torch.equal(a["image"], b["image"])
 
 
@@ -527,7 +527,7 @@ def test_codec_loader_bytes_stage_ships_compressed_buffers_and_matches_cpu(tmp_p
     loader.close()
     assert len(got) == len(cpu) == 5
     for a, b in zip(got, cpu):
-        assert torch.equal(a["record"], b["record"]) and a["batch"] == b["batch"]
+        assert torch.equal(a["sample_idx"], b["sample_idx"]) and a["batch"] == b["batch"]
         assert torch.allclose(a["image"], b["image"], atol=1e-5)
 
 
@@ -542,7 +542,7 @@ def test_codec_multi_epoch_parity_workers_0_vs_2_persistent(tmp_path, fake_cuda)
             w2.set_epoch(epoch)
             a, b = list(w0), list(w2)
             for x, y in zip(a, b):
-                assert torch.equal(x["record"], y["record"]) and torch.equal(x["image"], y["image"])
+                assert torch.equal(x["sample_idx"], y["sample_idx"]) and torch.equal(x["image"], y["image"])
         for i, _ in enumerate(w2):
             if i == 1:
                 break
@@ -621,8 +621,8 @@ def test_cuda_codec_loader_site1_gpu_decode_and_site2_match_cpu_reference(tmp_pa
     loader.close()
     assert len(got) == len(ref) == 5
     for a, b in zip(got, ref):
-        assert a["image"].is_cuda and a["record"].is_cuda
-        assert torch.equal(a["record"].cpu(), b["record"])
+        assert a["image"].is_cuda and a["sample_idx"].is_cuda
+        assert torch.equal(a["sample_idx"].cpu(), b["sample_idx"])
         assert torch.allclose(a["image"].cpu(), b["image"], atol=0.1)
 
 

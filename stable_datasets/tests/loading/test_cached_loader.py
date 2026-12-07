@@ -72,7 +72,7 @@ def make_loader(
     return PlanLoader(planner, source, bs, seed=seed, drop_last=drop_last, warn_fusion_breaks=False, **kw)
 
 
-def flat(batches, key="record"):
+def flat(batches, key="sample_idx"):
     return torch.cat([b[key] for b in batches]).tolist() if batches else []
 
 
@@ -107,7 +107,7 @@ def test_batches_over_a_cache_equal_batches_over_the_source(store, cached, shuff
     got = list(make_loader(records, source, shuffle=shuffle))
     assert len(got) == len(want) == N // 4
     for a, b in zip(got, want):
-        assert torch.equal(a["record"], b["record"]) and torch.equal(a["image"], b["image"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"]) and torch.equal(a["image"], b["image"])
     assert shuffle != "windowed" or flat(got) != sorted(flat(got))
 
 
@@ -173,7 +173,7 @@ def test_workers_in_spawned_processes_share_one_cache_directory(store, cached):
     got = list(make_loader(records, source, shuffle="windowed", workers=2))
     assert len(got) == len(want)
     for a, b in zip(got, want):
-        assert torch.equal(a["record"], b["record"]) and torch.equal(a["image"], b["image"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"]) and torch.equal(a["image"], b["image"])
     count, nbytes = source.scan()
     assert count > 0 and nbytes <= -(-source.file_size(0) // BLOCK) * BLOCK, "one copy of each block"
     assert not [f for f in source.rebuild().items() if f[0] == "stale_removed" and f[1]]
@@ -198,7 +198,7 @@ def test_a_cache_smaller_than_the_data_stays_within_budget_and_correct(store, ca
 def reference(records, local, shuffle, bs=3):
     ref = {}
     for b in make_loader(records, local, bs, shuffle=shuffle):
-        for j, r in enumerate(b["record"]):
+        for j, r in enumerate(b["sample_idx"]):
             ref[int(r)] = b["image"][j]
     return ref
 
@@ -228,8 +228,8 @@ def test_loader_state_resumes_the_epoch_exactly_across_world_sizes(store, cached
         loader = make_loader(records, source, 3, shuffle=shuffle, rank=rank, world=new[0], per_node=new[1])
         loader.load_state_dict(state)
         for b in loader:
-            rest += b["record"].tolist()
-            for j, r in enumerate(b["record"]):
+            rest += b["sample_idx"].tolist()
+            for j, r in enumerate(b["sample_idx"]):
                 assert torch.equal(b["image"][j], ref[int(r)]), f"record {int(r)} was augmented differently"
     total = seen + rest
     assert len(total) == len(set(total)), "a sample was read twice"
@@ -250,7 +250,7 @@ def test_a_resumed_epoch_is_bitwise_the_uninterrupted_one(store, cached, shuffle
     got = head + tail
     assert len(got) == len(full)
     for a, b in zip(got, full):
-        assert torch.equal(a["record"], b["record"]) and torch.equal(a["image"], b["image"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"]) and torch.equal(a["image"], b["image"])
 
 
 def test_a_state_saved_under_another_order_is_refused_and_a_legacy_one_loads(store, cached):

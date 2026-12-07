@@ -66,7 +66,7 @@ def batches(ds, tf, **kw):
 def assert_same(got, ref, keys, *, atol=0.0):
     assert len(got) == len(ref) > 0
     for a, b in zip(got, ref):
-        assert a["record"].tolist() == b["record"].tolist()
+        assert a["sample_idx"].tolist() == b["sample_idx"].tolist()
         for k in keys:
             assert a[k].dtype == b[k].dtype and a[k].shape == b[k].shape, (k, a[k].dtype, b[k].dtype)
             torch.testing.assert_close(a[k], b[k], atol=atol, rtol=0)

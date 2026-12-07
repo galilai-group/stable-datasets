@@ -74,7 +74,7 @@ def test_the_tuned_minimum_cache_holds_the_pack_so_the_second_epoch_never_leaves
     first = list(loader)
     assert source.wait_prefetch(60)
     for a, b in zip(first, want):
-        assert torch.equal(a["record"], b["record"]) and torch.equal(a["image"], b["image"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"]) and torch.equal(a["image"], b["image"])
     before = source.stats()
     assert before.misses > 0
 
@@ -82,7 +82,7 @@ def test_the_tuned_minimum_cache_holds_the_pack_so_the_second_epoch_never_leaves
     second = list(loader)
     assert source.wait_prefetch(60)
     delta = source.stats() - before
-    assert sorted(torch.cat([b["record"] for b in second]).tolist()) == list(range(N))
+    assert sorted(torch.cat([b["sample_idx"] for b in second]).tolist()) == list(range(N))
     assert delta.misses == 0 and delta.upstream_bytes == 0 and delta.hit_ratio == 1.0
     assert delta.evictions == 0, "the tuned minimum cache is enough to keep every block"
 
@@ -108,4 +108,4 @@ def test_shuffle_auto_follows_the_tuned_cache_size(pack, tmp_path):
         want = list(_loader(records, local, shuffle=order))
         assert len(got) == len(want) == N // BATCH
         for a, b in zip(got, want):
-            assert torch.equal(a["record"], b["record"]) and torch.equal(a["image"], b["image"])
+            assert torch.equal(a["sample_idx"], b["sample_idx"]) and torch.equal(a["image"], b["image"])

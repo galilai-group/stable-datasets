@@ -215,7 +215,7 @@ def test_bytes_stage_ships_packed_views_and_the_main_stage_accepts_them(tmp_path
     loader.close()
     assert len(got) == len(ref)
     for a, b in zip(got, ref):
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["g"]["sample_idx"], b["g"]["sample_idx"])
 
     reference_spec = PlanBatches(
         planner, source, 4, 55, make_control(0, 0, 1, shared=False), "image", True, False, 0,
@@ -232,15 +232,15 @@ def test_planner_loader_caps_batches_at_the_epoch_end(tmp_path, workers):
     got = list(loader)
     loader.close()
     assert len(loader) == len(got) == 5
-    assert [len(b["record"]) for b in got] == [4, 4, 4, 4, 2]
-    assert sorted(torch.cat([b["record"] for b in got]).tolist()) == list(range(18))
+    assert [len(b["sample_idx"]) for b in got] == [4, 4, 4, 4, 2]
+    assert sorted(torch.cat([b["sample_idx"] for b in got]).tolist()) == list(range(18))
     if workers:
         return
     assert len(list(PlanLoader(planner, source, batch_size=4, seed=55, start=3, batches=10))) == 2
     assert len(list(PlanLoader(planner, source, batch_size=4, seed=55, batches=3))) == 3
     assert len(list(PlanLoader(planner, source, batch_size=4, seed=55, start=9, batches=3))) == 0
     got = list(PlanLoader(planner, source, batch_size=4, seed=55, batches=12, drop_last=True))
-    assert [len(b["record"]) for b in got] == [4, 4, 4, 4]
+    assert [len(b["sample_idx"]) for b in got] == [4, 4, 4, 4]
 
 
 def test_dataset_loader_caps_batches_at_the_epoch_end_and_endless_samplers_yield_exactly_the_batches(tmp_path):

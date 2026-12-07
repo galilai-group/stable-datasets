@@ -105,7 +105,7 @@ def test_dino_multiview_two_global_six_local_over_epochs(image_ds, make_loader):
         assert sorted(S.batch_ids(batches)) == list(range(N))
         for b in batches:
             views = [v["image"] for v in b["views"]]
-            n = len(b["id"])
+            n = len(S.ids_of(b))
             assert [tuple(v.shape) for v in views] == [(n, 3, 24, 24)] * 2 + [(n, 3, 12, 12)] * 6
             assert all(torch.isfinite(v).all() for v in views)
             assert not torch.equal(views[0], views[1]), "the two global views draw independent augmentations"

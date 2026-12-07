@@ -234,7 +234,7 @@ class TileStorage(RowStorage):
         out the partial tiles at the right and bottom edge of a slide. Pass a sampler such as
         :class:`~stable_datasets.loading.Tissue` to draw tiles by their tissue; the default visits every tile once per
         epoch. Batches hold ``image`` (and ``mask`` when ``transforms`` read it), ``label`` and, from the planner
-        path, the tile row ``record``."""
+        path, the tile row ``sample_idx``."""
         from ..loading import PlanLoader, SamplingIndex
         from .packed import pack_loader
 

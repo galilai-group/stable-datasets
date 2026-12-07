@@ -121,7 +121,8 @@ def test_apply_batch_patch_mask_and_multiview_and_combinators():
     mv_out = mv_named.apply_batch(batch, mv_params)
     assert mv_out["g"]["image"].shape == (6, 3, 32, 32)
     assert mv_out["l"]["image"].shape == (6, 3, 16, 16)
-    assert torch.equal(mv_out["label"], batch["label"])
+    assert set(mv_out) == {"g", "l"}
+    assert torch.equal(mv_out["g"]["label"], batch["label"]) and torch.equal(mv_out["l"]["label"], batch["label"])
     _assert_matches_per_sample(mv_out, _reference_per_sample(mv_named, batch, mv_params), atol=1e-5)
 
     # RandomApply & RandomChoice

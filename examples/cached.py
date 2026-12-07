@@ -130,14 +130,14 @@ def main() -> None:
             ld = node_loader(ds, store, root / "elastic", node=rank, nodes=2, shuffle="windowed", limit="1GiB", bs=4)
             it = iter(ld)
             for _ in range(3):
-                seen += next(it)["record"].tolist()
+                seen += next(it)["sample_idx"].tolist()
             it.close()
             state = ld.state_dict()
         for rank in range(4):
             ld = node_loader(ds, store, root / "elastic", node=rank, nodes=4, shuffle="windowed", limit="1GiB", bs=4)
             ld.load_state_dict(state)
             for batch in ld:
-                seen += batch["record"].tolist()
+                seen += batch["sample_idx"].tolist()
         assert sorted(seen) == list(range(len(ds))), "every sample exactly once"
         print(
             f"\nresumed 2 -> 4 ranks at sample {state['samples_consumed']}: {len(seen)} samples, none repeated or lost"

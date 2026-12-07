@@ -210,15 +210,23 @@ def to_cpu(obj):
     return obj.cpu() if isinstance(obj, torch.Tensor) else obj
 
 
+def ids_of(batch, key="id"):
+    """The ``key`` column of a batch; a multi-view batch holds it in every view."""
+    if key in batch:
+        return batch[key]
+    views = batch["views"] if "views" in batch else list(batch.values())
+    return views[0][key]
+
+
 def batch_ids(batches, key="id") -> list[int]:
-    return [i for b in batches for i in b[key].tolist()]
+    return [i for b in batches for i in ids_of(b, key).tolist()]
 
 
 def samples(batches, id_key="id") -> dict[int, dict]:
     out: dict[int, dict] = {}
     for b in batches:
         cols = [(p, t) for p, t in leaves(b) if p != (id_key,) and isinstance(t, torch.Tensor)]
-        for i, sample_id in enumerate(b[id_key].tolist()):
+        for i, sample_id in enumerate(ids_of(b, id_key).tolist()):
             assert sample_id not in out, f"sample {sample_id} was yielded twice"
             out[sample_id] = {p: t[i] for p, t in cols}
     return out

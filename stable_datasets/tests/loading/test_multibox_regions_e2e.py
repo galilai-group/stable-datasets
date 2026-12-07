@@ -120,8 +120,8 @@ def test_flip_then_rrc_and_flip_before_multiview_selective_reads_match_reference
     mv = Planner(RestartJpeg(), records, Compose(Flip(p=1.0), views), sampler=EpochSampler(6, shuffle=False))
     fast_mv = next(iter(PlanLoader(mv, source, batch_size=6, seed=31, reference=False)))
     ref_mv = next(iter(PlanLoader(mv, source, batch_size=6, seed=31, reference=True)))
-    for v_fast, v_ref in zip(fast_mv["image"], ref_mv["image"]):
-        assert torch.allclose(v_fast, v_ref, rtol=0, atol=5e-4)
+    for v_fast, v_ref in zip(fast_mv["views"], ref_mv["views"]):
+        assert torch.allclose(v_fast["image"], v_ref["image"], rtol=0, atol=5e-4)
 
 
 @pytest.mark.parametrize("named", [False, True])
@@ -161,11 +161,11 @@ def test_multiview_union_decode_matches_reference(tmp_path, named):
 
     if named:
         for k in ("global_a", "local_a", "local_b"):
-            assert torch.allclose(fast_batch[k], ref_batch[k], rtol=0, atol=5e-4)
+            assert torch.allclose(fast_batch[k]["image"], ref_batch[k]["image"], rtol=0, atol=5e-4)
     else:
-        assert len(fast_batch["image"]) == 3
-        for v_fast, v_ref in zip(fast_batch["image"], ref_batch["image"]):
-            assert torch.allclose(v_fast, v_ref, rtol=0, atol=5e-4)
+        assert len(fast_batch["views"]) == 3
+        for v_fast, v_ref in zip(fast_batch["views"], ref_batch["views"]):
+            assert torch.allclose(v_fast["image"], v_ref["image"], rtol=0, atol=5e-4)
 
 
 def test_patch_mask_token_footprints_reads_fewer_mcus_and_matches_reference(tmp_path):

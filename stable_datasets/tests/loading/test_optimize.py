@@ -152,7 +152,7 @@ def test_plan_loader_defaults_to_exact_and_matches_the_reference(tmp_path):
     assert ref.reference and not ref.fused_views and ref.optimization.off
     assert PlanLoader(planner, source, batch_size=4, seed=5, reference=True).reference
     for a, b in zip(list(exact), list(ref)):
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"])
         assert torch.allclose(a["image"], b["image"], atol=0.1)
 
 
@@ -179,7 +179,7 @@ def test_plan_loader_disable_fused_views_keeps_fast_decode_but_runs_the_referenc
     assert loader.view_fast is None or not loader.view_fast.matched
     fused = PlanLoader(planner, source, batch_size=4, seed=5)
     for a, b in zip(list(loader), list(fused)):
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"])
         assert torch.allclose(a["image"], b["image"], atol=0.1)
 
 

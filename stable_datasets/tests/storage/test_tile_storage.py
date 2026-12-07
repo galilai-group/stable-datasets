@@ -364,7 +364,7 @@ def test_decoded_patches_equal_the_region_read_at_the_same_level(tiff_slide, tmp
         direct = tifffile.imread(tiff_slide, series=0, level=lv)
         loader = ds.loader(6, transforms=T.Compose(T.CenterCrop(32)), level=lv, reference=reference, batches=1, seed=1)
         for batch in loader:
-            for patch, rec in zip(batch["image"].numpy(), batch["record"].tolist()):
+            for patch, rec in zip(batch["image"].numpy(), batch["sample_idx"].tolist()):
                 y0, x0 = y[rec] + 16, x[rec] + 16
                 assert level[rec] == lv
                 expected = direct[y0 : y0 + 32, x0 : x0 + 32].transpose(2, 0, 1)
@@ -378,7 +378,7 @@ def test_chroma_upsampling_is_the_only_difference_from_a_whole_tile_decoder(tiff
     ds = lossless_store(tiff_slide_420, tmp_path, levels=(0,))
     direct = tifffile.imread(tiff_slide_420, series=0, level=0)
     batch = next(iter(ds.loader(8, transforms=T.Compose(T.CenterCrop(32)), level=0, batches=1, seed=1)))
-    for patch, rec in zip(batch["image"].numpy(), batch["record"].tolist()):
+    for patch, rec in zip(batch["image"].numpy(), batch["sample_idx"].tolist()):
         y0, x0 = ds[rec]["y"] + 16, ds[rec]["x"] + 16
         assert np.abs(patch.astype(int) - direct[y0 : y0 + 32, x0 : x0 + 32].transpose(2, 0, 1)).mean() < 2
 
@@ -427,7 +427,7 @@ def test_preemption_resume_is_bit_exact_for_tissue_and_epoch_samplers(tiff_slide
         resumed.close()
         assert len(got) == len(ref)
         for a, b in zip(got, ref):
-            assert torch.equal(a["image"], b["image"]) and torch.equal(a["record"], b["record"])
+            assert torch.equal(a["image"], b["image"]) and torch.equal(a["sample_idx"], b["sample_idx"])
 
 
 def test_loader_is_seed_deterministic_and_worker_invariant(tiff_slide, tmp_path):
@@ -436,7 +436,8 @@ def test_loader_is_seed_deterministic_and_worker_invariant(tiff_slide, tmp_path)
     make = lambda **kw: list(ds.loader(4, transforms=tf, level=0, sampler=Tissue(0.3), batches=3, seed=7, **kw))  # noqa: E731
     first, again = make(), make()
     assert all(
-        torch.equal(a["image"], b["image"]) and torch.equal(a["record"], b["record"]) for a, b in zip(first, again)
+        torch.equal(a["image"], b["image"]) and torch.equal(a["sample_idx"], b["sample_idx"])
+        for a, b in zip(first, again)
     )
     parallel = make(workers=2)
     assert all(torch.equal(a["image"], b["image"]) for a, b in zip(first, parallel))
@@ -445,10 +446,10 @@ def test_loader_is_seed_deterministic_and_worker_invariant(tiff_slide, tmp_path)
 def test_loader_without_a_sampler_visits_each_tile_once_per_epoch(tmp_path):
     ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
     batches = list(ds.loader(5, transforms=T.Compose(T.CenterCrop(32)), level=0, shuffle=True, seed=2))
-    records = torch.cat([b["record"] for b in batches]).tolist()
+    records = torch.cat([b["sample_idx"] for b in batches]).tolist()
     full = [i for i in range(len(ds)) if (ds[i]["height"], ds[i]["width"]) == (64, 64)]
     assert sorted(records) == full
-    assert all(b["label"].tolist() == [ds[r]["label"] for r in b["record"].tolist()] for b in batches)
+    assert all(b["label"].tolist() == [ds[r]["label"] for r in b["sample_idx"].tolist()] for b in batches)
 
 
 def test_level_mpp_and_partial_tile_selection(tmp_path):
@@ -457,7 +458,7 @@ def test_level_mpp_and_partial_tile_selection(tmp_path):
     level, mpp, h, w = columns(ds, "level", "mpp", "height", "width")
 
     def records(**kw):
-        return set(torch.cat([b["record"] for b in ds.loader(4, transforms=tf, **kw)]).tolist())
+        return set(torch.cat([b["sample_idx"] for b in ds.loader(4, transforms=tf, **kw)]).tolist())
 
     assert records() == records(level=0) == set(np.flatnonzero((level == 0) & (h == 64) & (w == 64)))
     assert records(mpp=0.5) == records(level=1)
@@ -474,7 +475,7 @@ def test_loader_over_a_selected_view_addresses_the_physical_records(tmp_path):
     first_slide = np.flatnonzero(np.asarray(ds.column("slide")) == "slide1")
     view = ds.select(first_slide.tolist())
     batches = list(view.loader(4, transforms=T.Compose(T.CenterCrop(16)), level=0))
-    records = torch.cat([b["record"] for b in batches]).tolist()
+    records = torch.cat([b["sample_idx"] for b in batches]).tolist()
     assert records and set(records) <= set(first_slide.tolist())
     assert all(b["label"].tolist() == [1] * len(b["label"]) for b in batches)
 
@@ -580,7 +581,7 @@ def test_tissue_loader_samples_tissue_not_glass(tmp_path):
     drawn = [
         r
         for b in ds.loader(16, transforms=tf, level=0, sampler=Tissue(0.6), batches=4, seed=1)
-        for r in b["record"].tolist()
+        for r in b["sample_idx"].tolist()
     ]
     assert set(drawn) <= set(full.tolist())
 

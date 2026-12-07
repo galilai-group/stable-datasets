@@ -8,6 +8,11 @@ Detailed per-change notes for this release live in the git history; this is the 
   caches, `core/features/`), `storage/` (layouts, `backends/`, `sources/`), `codecs/` (JPEG and H.264 decoders,
   `video_decode`), `transforms/` (ops and fused `kernels/`) and `loading/` (planner, samplers, loaders, `tuning/`).
   `from stable_datasets import ...` is unchanged.
+- `MultiView` follows stable-pretraining's view layout: the output is only the views (`{"views": [...]}` or
+  `{name: view}`), and every view holds the input keys no branch consumes (`label`, `sample_idx`, metadata), so
+  `views[i]["label"]` works. They no longer appear at the top level. `keep_unused=False` still drops them. Loaders
+  built on the planner (`pack_loader`, the tile, volume, video and resized stores) name the row index `sample_idx`
+  instead of `record`, and give a `MultiView` the same view dicts, with `sample_idx` and `label` inside each view.
 - Caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are gone.
 - `stable_datasets.framestore`, its extra and `SharedClipLoader` are removed; video and frame caches are read through
   the storage layouts (`VideoStorage`, `ds.loader()`).

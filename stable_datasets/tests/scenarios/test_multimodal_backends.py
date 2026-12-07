@@ -78,8 +78,8 @@ CASES = {
     "callable": ("image_ds", _callable_tf, {}),
     "torchvision": ("image_ds", _tv_tf, {}),
 }
-# the codec-plan (planner) path names the physical row ``record`` instead of carrying the ``id`` column
-ID_KEY = {"jpeg-store": "record"}
+# the codec-plan (planner) path names the physical row ``sample_idx`` instead of carrying the ``id`` column
+ID_KEY = {"jpeg-store": "sample_idx"}
 
 
 def _loader(request, make_loader, case, bs=4, **kw):
@@ -136,7 +136,9 @@ def test_optimize_exact_is_lossless_and_approx_is_a_bounded_dct_downscale(jpeg_s
     assert "decode stage reference" in str(ref_loader.explain())
 
     S.assert_batches_close(exact, ref, atol=1e-4, what="exact vs reference")
-    assert S.batch_ids(approx, "record") == S.batch_ids(exact, "record"), "approximation never changes sampling"
+    assert S.batch_ids(approx, "sample_idx") == S.batch_ids(exact, "sample_idx"), (
+        "approximation never changes sampling"
+    )
     errors = [
         (x - y).abs()
         for a, b in zip(approx, exact)

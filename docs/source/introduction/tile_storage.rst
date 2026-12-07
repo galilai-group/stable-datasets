@@ -70,7 +70,7 @@ Two read paths, chosen from the transforms:
   :class:`~stable_datasets.storage.record_index.RecordIndex` and the fused decode stage: a crop reads only the
   restart segments of the MCUs it covers and decodes only those (``loader.explain(analyze=True)`` reports the bytes read
   and MCUs decoded). The fused view stage applies. Crops stay inside their tile. Batches hold ``image`` (uint8 before
-  ``Normalize``), ``label`` and the tile's ``record``.
+  ``Normalize``), ``label`` and the tile's ``sample_idx``.
 * **Image and mask** (``source=["image", "mask"]`` on an op). Whole tiles of both columns are decoded (a PNG mask has no
   partial decode) and the fused ``img2d.paired_spatial`` view crops them together: bilinear for the image, nearest for
   the mask, so a mask never gains a label.

@@ -22,6 +22,7 @@ from stable_datasets.loading.mixing import _apportion, _child_seed
 from stable_datasets.tests.loading import _mixer_support as support
 from stable_datasets.tests.loading._mixer_support import Stream, assert_same, take, view_tf
 from stable_datasets.tests.loading.test_cuda_stages import _jpeg_planner, fake_cuda  # noqa: F401
+from stable_datasets.transforms import MultiView
 
 
 MODES = ["random", "stratified", "per_source"]
@@ -403,6 +404,18 @@ def test_keys_include_source_and_key_mismatch(ds_a, ds_b):
     mixed = DatasetMixer({"a": ds_a, "s": Stream(32, 4)})
     with pytest.raises(ValueError, match="different keys"):
         list(mixed.loader(8, epoch_size=32, batching="stratified", transforms=view_tf(), loader_kwargs=LK))
+
+
+def test_multiview_children_mix_into_views_that_each_carry_the_other_columns(ds_a, ds_b):
+    tf = MultiView([view_tf(), view_tf()])
+    loader = make(mixer_of(ds_a, ds_b), bs=8, batching="stratified", epoch_size=32, transforms=tf, include_source=True)
+    batches = list(loader)
+    assert len(batches) == 4
+    for b in batches:
+        assert set(b) == {"views", "source"}
+        first, second = (v["id"].tolist() for v in b["views"])
+        assert first == second and all(set(v) == {"image", "label", "id"} for v in b["views"])
+        assert source_of(first) == [loader.names[i] for i in b["source"].tolist()]
 
 
 def hetero(ds_a, jpegs, tmp_path, *, stateful=True, **kw):

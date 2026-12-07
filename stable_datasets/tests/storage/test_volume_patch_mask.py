@@ -98,7 +98,7 @@ def analyze(ds, tf, batch_size=4, **kw):
 def assert_batches_equal(got, ref, *, keys, atol=0.0):
     assert len(got) == len(ref) > 0
     for a, b in zip(got, ref):
-        assert a["record"].tolist() == b["record"].tolist()
+        assert a["sample_idx"].tolist() == b["sample_idx"].tolist()
         for k in keys:
             assert a[k].dtype == b[k].dtype and a[k].shape == b[k].shape, k
             torch.testing.assert_close(a[k], b[k], atol=atol, rtol=0)
@@ -126,7 +126,7 @@ def test_mae_random_masking_is_exact_and_matches_the_dense_crop(aligned):
     tf = centre_pipeline(keep_ratio=0.25)
     (batch,) = list(loader(aligned, tf, seed=3))
     assert tuple(batch["image"].shape) == (4, 16, 512) and tuple(batch["idx"].shape) == (4, 16)
-    for rec, tokens, idx in zip(batch["record"].tolist(), batch["image"], batch["idx"]):
+    for rec, tokens, idx in zip(batch["sample_idx"].tolist(), batch["image"], batch["idx"]):
         shape = ALIGNED[rec]
         lo = [(s - 32) // 2 for s in shape]
         crop = vol(shape, rec)[tuple(slice(a, a + 32) for a in lo)][None]
@@ -295,7 +295,7 @@ def test_preemption_resume_is_bit_exact(unaligned, workers):
     assert len(got) == len(ref) > 2
     for a, b in zip(got, ref):
         assert torch.equal(a["image"], b["image"]) and torch.equal(a["idx"], b["idx"])
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"])
 
 
 def test_masks_do_not_depend_on_the_batch_composition(unaligned):
@@ -303,7 +303,7 @@ def test_masks_do_not_depend_on_the_batch_composition(unaligned):
     by_row = {}
     for batch_size in (2, 3):
         for b in loader(unaligned, tf, batch_size=batch_size, seed=5):
-            for rec, idx, img in zip(b["record"].tolist(), b["idx"], b["image"]):
+            for rec, idx, img in zip(b["sample_idx"].tolist(), b["idx"], b["image"]):
                 by_row.setdefault(rec, []).append((idx, img))
     assert by_row and all(len(v) == 2 for v in by_row.values())
     for (i0, x0), (i1, x1) in by_row.values():

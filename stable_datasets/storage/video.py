@@ -154,7 +154,7 @@ class VideoStorage(Storage):
     ):
         """A :class:`~stable_datasets.loading.PlanLoader` of clips through the planner. Batches hold the clip (key: the
         video column; ``(B, frames, C, H, W)``, or ``(B, frames, H, W, C)`` with ``layout="NHWC"``), ``label`` (a numeric
-        per-video field of that name, if the store has one) and the video ``record``. ``windows``: a
+        per-video field of that name, if the store has one) and the video ``sample_idx``. ``windows``: a
         :class:`~stable_datasets.loading.ClipWindows` (default: random clips of ``frames`` frames ``stride`` apart);
         ``transforms``: a pipeline of :mod:`stable_datasets.transforms`, whose spatial and tubelet ``PatchMask`` ops
         narrow what is decoded; ``sampler`` draws index rows (default an ``EpochSampler``: each video, or each

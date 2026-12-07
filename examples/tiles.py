@@ -63,7 +63,7 @@ def main() -> None:
         batches=4,
     )
     batch = next(iter(loader))
-    print("image batch:", tuple(batch["image"].shape), "from tile rows", batch["record"][:6].tolist())
+    print("image batch:", tuple(batch["image"].shape), "from tile rows", batch["sample_idx"][:6].tolist())
     print(loader.explain(analyze=True))
 
     # 3) the same tiles with their masks: one spatial crop of both, nearest for the mask

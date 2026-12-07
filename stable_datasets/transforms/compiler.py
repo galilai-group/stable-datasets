@@ -20,7 +20,7 @@ import numpy as np
 from ._custom_ops import custom_ops_reference
 from ._paths import get_segments, parse_path
 from .compose import Compose, sparse_contrast_mask
-from .multiview import MultiView
+from .multiview import MultiView, carry_unused, direct_multiview
 from .node import (
     Combinator,
     batch_size_of,
@@ -88,13 +88,6 @@ def draw_root(transform: Any, rng: Any, shapes: Any) -> Any:
             p["_in"] = arr
         return p
     return transform.draw(rng, shapes)
-
-
-def _has_multiview(transform: Any) -> bool:
-    """Whether ``transform`` is a ``MultiView`` or a ``Compose`` with one as a direct op (its inputs are consumed)."""
-    return isinstance(transform, MultiView) or (
-        isinstance(transform, Compose) and any(isinstance(sub, MultiView) for sub in transform.ops)
-    )
 
 
 class _SlotTable:
@@ -801,16 +794,10 @@ class CompiledPipeline:
         out = self.materialize(slots, params_record=p_rec)
 
         # Preserve extra passthrough keys not bound at compile time (unless MultiView drops unused keys).
-        keep_unused = getattr(self.transform, "keep_unused", True)
-        if keep_unused:
-            consumed_roots = {s.split(".", 1)[0] for s in self.transform.sources}
-            is_mv = _has_multiview(self.transform)
-            for k, v in batch.items():
-                if k in out or k == "_params":
-                    continue
-                if is_mv and k in consumed_roots:
-                    continue
-                out[k] = v
+        mv = direct_multiview(self.transform)
+        consumed_roots = {s.split(".", 1)[0] for s in self.transform.sources} if mv is not None else set()
+        unused = {k: v for k, v in batch.items() if k != "_params" and k not in consumed_roots}
+        carry_unused(out, unused, mv)
         return self._apply_torch_layout(out, eff_layout, mod)
 
     def _execute_fast(
@@ -909,16 +896,28 @@ def compile_pipeline(
             for src in cur.sources:
                 mv_consumed_roots.add(src.split(".", 1)[0])
 
-    # Also detect list-style dotted paths in input_keys (e.g. "views.0.image") only if MultiView uses them;
-    # otherwise dotted paths materialize as clean nested dicts.
+    mv = direct_multiview(node)
+    view_roots = (
+        ()
+        if mv is None or not mv.keep_unused
+        else mv.names
+        if mv.is_named
+        else tuple(f"{mv.target}.{i}" for i in range(len(mv)))
+    )
+
+    # Inputs no MultiView consumes pass through, inside every view when there is one.
     out_key_slots: list[tuple[str, int]] = []
     seen_out: set[str] = set()
 
     for k in req_inputs:
         root_k = k.split(".", 1)[0]
-        if root_k in mv_consumed_roots and _has_multiview(node):
+        if mv is not None and root_k in mv_consumed_roots:
             continue
-        out_key_slots.append((k, table.intern(k)))
+        slot = table.intern(k)
+        if mv is None:
+            out_key_slots.append((k, slot))
+        else:
+            out_key_slots.extend((f"{r}.{k}", slot) for r in view_roots)
         seen_out.add(k)
 
     for k in table.names:
