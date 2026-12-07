@@ -43,6 +43,10 @@ Detailed per-change notes for this release live in the git history; this is the 
 
 - `Planner` turns a batch into arrays before any byte is read; `PlanLoader` / `ds.loader(..., device=)` builds batches
   ahead in spawned CPU workers, with elastic exact-step preemption resume.
+- `RandomChoice` and `RandomApply` run each branch only on the rows that chose it (parameters sliced to those rows,
+  results scattered back) instead of running every branch on the whole batch and blending with `torch.where`; each row
+  is bit-identical to the per-sample `apply`, branches with different dtypes promote, and different output shapes come
+  back as a list.
 - Transforms draw their random parameters per batch; fused CPU (numba), CUDA (Triton) and JAX view kernels cover images,
   video clips, EEG / 1D series (`PatchMask(dims=1)`) and 3D volumes (`PatchMask3D`).
 - `ToImage` (PIL image, HWC array or uint8 / float tensor to a float32 CHW tensor in `[0, 1]`) and `RGB` (grayscale

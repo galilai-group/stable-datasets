@@ -26,9 +26,12 @@ from .node import (
     batch_size_of,
     coerce_op,
     is_batched_tensor_mapping,
+    merge_rows,
     shapes_from_batch,
     shapes_from_sample,
+    slice_params,
     stack_batch_outputs,
+    take_rows,
     walk,
 )
 from .ops import ColorJitter, Op
@@ -391,62 +394,59 @@ def _run_steps_batch(
 
         elif isinstance(step, _RandomApplyStep):
             mask = p["apply"]
-            if not np.any(mask):
+            on, off = np.flatnonzero(mask), np.flatnonzero(~mask)
+            if len(on) == 0:
                 continue
-            if np.all(mask):
+            if len(off) == 0:
                 _run_steps_batch(step.inner_steps, slots, p["inner"], batch_size, is_compose=step.inner_is_compose)
                 continue
-            cand = list(slots)
-            _run_steps_batch(step.inner_steps, cand, p["inner"], batch_size, is_compose=step.inner_is_compose)
-            import torch
-
-            for idx in range(len(slots)):
-                new_v, old_v = cand[idx], slots[idx]
-                if new_v is old_v:
+            sub = [take_rows(v, on, batch_size) for v in slots]
+            taken = list(sub)
+            _run_steps_batch(
+                step.inner_steps,
+                sub,
+                slice_params(p["inner"], on, batch_size),
+                len(on),
+                is_compose=step.inner_is_compose,
+            )
+            for idx, new_v in enumerate(sub):
+                if new_v is taken[idx]:
                     continue
-                if isinstance(new_v, torch.Tensor) and isinstance(old_v, torch.Tensor) and new_v.shape == old_v.shape:
-                    m_t = torch.as_tensor(mask, device=new_v.device, dtype=torch.bool).view(
-                        batch_size, *([1] * (new_v.ndim - 1))
-                    )
-                    old_cast = old_v.to(dtype=new_v.dtype) if old_v.dtype != new_v.dtype else old_v
-                    slots[idx] = torch.where(m_t, new_v, old_cast)
-                else:
-                    slots[idx] = new_v
+                if slots[idx] is None:
+                    raise ValueError("RandomApply writes a key its input lacks: skipped rows would have no value")
+                kept = take_rows(slots[idx], off, batch_size)
+                slots[idx] = merge_rows(batch_size, [(on, new_v), (off, kept)])
 
         elif isinstance(step, _RandomChoiceStep):
             choice = p["choice"]
-            cands = []
+            ran = []
             for k in range(len(step.branch_steps)):
-                c_slots = list(slots)
+                rows = np.flatnonzero(choice == k)
+                if not len(rows):
+                    continue
+                whole = len(rows) == batch_size
+                sub = list(slots) if whole else [take_rows(v, rows, batch_size) for v in slots]
+                taken = list(sub)
                 _run_steps_batch(
                     step.branch_steps[k],
-                    c_slots,
-                    p["inner"][k],
-                    batch_size,
+                    sub,
+                    p["inner"][k] if whole else slice_params(p["inner"][k], rows, batch_size),
+                    len(rows),
                     is_compose=step.branch_is_compose[k],
                 )
-                cands.append(c_slots)
-            import torch
-
+                ran.append((rows, sub, taken))
             for idx in range(len(slots)):
-                if all(c[idx] is slots[idx] for c in cands):
+                if all(sub[idx] is taken[idx] for _, sub, taken in ran):
                     continue
-                vals = [c[idx] for c in cands]
-                first = vals[0]
-                if isinstance(first, torch.Tensor) and all(
-                    isinstance(v, torch.Tensor) and v.shape == first.shape for v in vals
-                ):
-                    res = first.clone()
-                    for k, v in enumerate(vals):
-                        sel = choice == k
-                        if np.any(sel):
-                            m_t = torch.as_tensor(sel, device=res.device, dtype=torch.bool).view(
-                                batch_size, *([1] * (res.ndim - 1))
-                            )
-                            res = torch.where(m_t, v.to(dtype=res.dtype), res)
-                    slots[idx] = res
-                else:
-                    slots[idx] = stack_batch_outputs([vals[int(choice[i])][i] for i in range(batch_size)])
+                parts = []
+                for rows, sub, taken in ran:
+                    if sub[idx] is not taken[idx]:
+                        parts.append((rows, sub[idx]))
+                    elif slots[idx] is not None:
+                        parts.append((rows, taken[idx]))
+                    else:
+                        raise ValueError("RandomChoice branches disagree: one writes a key another leaves unset")
+                slots[idx] = merge_rows(batch_size, parts)
 
         elif isinstance(step, _MultiViewStep):
             branch_params = p["branches"]

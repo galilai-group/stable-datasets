@@ -224,14 +224,62 @@ def stack_batch_outputs(items: list[Any]) -> Any:
     return items
 
 
-def select_batch_rows(mask: np.ndarray, new: Any, old: Any, n: int) -> Any:
-    """Per-sample ``where(mask, new, old)`` for batched tensors (anything else: ``new``)."""
+def take_rows(value: Any, rows: np.ndarray, n: int) -> Any:
+    """The ``rows`` of a batched ``value`` of ``n`` rows: tensors and arrays by index, lists per element, dicts per key.
+
+    Anything that is not ``n`` rows long (scalars, strings, lists of dicts such as ``MultiView`` views) is kept whole.
+    """
     import torch
 
-    if isinstance(new, torch.Tensor) and isinstance(old, torch.Tensor) and new.shape == old.shape:
-        m_t = torch.as_tensor(mask, device=new.device, dtype=torch.bool).view(n, *([1] * (new.ndim - 1)))
-        return torch.where(m_t, new, old.to(dtype=new.dtype) if old.dtype != new.dtype else old)
-    return new
+    if isinstance(value, Mapping):
+        return {k: take_rows(v, rows, n) for k, v in value.items()}
+    if isinstance(value, torch.Tensor):
+        return value[torch.as_tensor(rows, device=value.device)] if value.ndim and value.shape[0] == n else value
+    if isinstance(value, np.ndarray):
+        return value[rows] if value.ndim and value.shape[0] == n else value
+    if isinstance(value, (list, tuple)):
+        if len(value) == n and not any(isinstance(v, Mapping) for v in value):
+            return [value[i] for i in rows.tolist()]
+        return type(value)(take_rows(v, rows, n) for v in value)
+    return value
+
+
+def slice_params(params: Any, rows: np.ndarray, n: int) -> Any:
+    """Drawn parameters of ``n`` samples cut down to ``rows``: every array of ``n`` rows, at any depth, is indexed.
+
+    Parameters are per-sample arrays by convention (``extract_sample_params`` reads ``v[i]`` of every array), so a
+    branch run on the rows it was chosen for sees exactly the values the per-sample ``apply`` reads.
+    """
+    return take_rows(params, rows, n)
+
+
+def merge_rows(n: int, parts: Sequence[tuple[np.ndarray, Any]]) -> Any:
+    """Reassemble ``n`` rows from ``parts`` of ``(rows, values)`` that together cover every row exactly once.
+
+    Tensors of one trailing shape are scattered into one tensor of their promoted dtype; outputs of different shapes
+    stay a list of per-row values (tensors of one shape are re-stacked by ``stack_batch_outputs``).
+    """
+    import torch
+
+    if len(parts) == 1:
+        return parts[0][1]
+    values = [v for _, v in parts]
+    if (
+        all(isinstance(v, torch.Tensor) and v.ndim >= 1 for v in values)
+        and len({tuple(v.shape[1:]) for v in values}) == 1
+    ):
+        dtype = values[0].dtype
+        for v in values[1:]:
+            dtype = torch.promote_types(dtype, v.dtype)
+        out = torch.empty((n, *values[0].shape[1:]), dtype=dtype, device=values[0].device)
+        for rows, v in parts:
+            out[torch.as_tensor(rows, device=out.device)] = v.to(dtype)
+        return out
+    items: list[Any] = [None] * n
+    for rows, v in parts:
+        for j, i in enumerate(rows.tolist()):
+            items[i] = v[j]
+    return stack_batch_outputs(items)
 
 
 class Combinator(Node):

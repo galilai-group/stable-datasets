@@ -11,7 +11,7 @@ import numpy as np
 
 from ._paths import get_path, has_path, set_path
 from .compose import Compose
-from .node import Combinator, Node, coerce_op, select_batch_rows, stack_batch_outputs
+from .node import Combinator, Node, coerce_op, merge_rows, slice_params, take_rows
 from .ops import Op
 from .regions import Regions
 
@@ -173,18 +173,21 @@ class RandomApply(Combinator):
 
     def _apply_batch_dict(self, xs: Mapping[str, Any], params: dict[str, Any], n: int, rec: bool) -> dict[str, Any]:
         mask = params["apply"]
-        if not np.any(mask):
+        on, off = np.flatnonzero(mask), np.flatnonzero(~mask)
+        if len(on) == 0:
             out = dict(xs)
+        elif len(off) == 0:
+            out = self.op.apply_batch(xs, params["inner"], record_params=False)
         else:
-            cand = self.op.apply_batch(xs, params["inner"], record_params=False)
-            if np.all(mask):
-                out = cand
-            else:
-                out = dict(xs)
-                for tgt in (*self.targets, *self.extra_targets):
-                    new_v = get_path(cand, tgt)
-                    old_v = get_path(xs, tgt) if has_path(xs, tgt) else None
-                    out = set_path(out, tgt, new_v if old_v is None else select_batch_rows(mask, new_v, old_v, n))
+            cand = self.op.apply_batch(take_rows(xs, on, n), slice_params(params["inner"], on, n), record_params=False)
+            out = dict(xs)
+            for tgt in (*self.targets, *self.extra_targets):
+                if not has_path(xs, tgt):
+                    raise ValueError(
+                        f"RandomApply writes {tgt!r}, which its input lacks: skipped rows would have no value"
+                    )
+                kept = take_rows(get_path(xs, tgt), off, n)
+                out = set_path(out, tgt, merge_rows(n, [(on, get_path(cand, tgt)), (off, kept)]))
         if rec:
             out["_params"] = [self.sample_params(params, i) for i in range(n)]
         return out
@@ -325,28 +328,27 @@ class RandomChoice(Combinator):
         return out
 
     def _apply_batch_dict(self, xs: Mapping[str, Any], params: dict[str, Any], n: int, rec: bool) -> dict[str, Any]:
-        import torch
-
         choice = params["choice"]
+        ran = []
+        for k, (op, p_k) in enumerate(zip(self.ops, params["inner"])):
+            rows = np.flatnonzero(choice == k)
+            if len(rows):
+                whole = len(rows) == n
+                sub_xs, sub_p = (xs, p_k) if whole else (take_rows(xs, rows, n), slice_params(p_k, rows, n))
+                ran.append((rows, op.apply_batch(sub_xs, sub_p, record_params=False)))
         out = dict(xs)
-        cands = [op.apply_batch(xs, p_k, record_params=False) for op, p_k in zip(self.ops, params["inner"])]
         for tgt in (*self.targets, *self.extra_targets):
-            vals = [get_path(c, tgt) if has_path(c, tgt) else None for c in cands]
-            first = next((v for v in vals if v is not None), None)
-            if isinstance(first, torch.Tensor) and all(
-                isinstance(v, torch.Tensor) and v.shape == first.shape for v in vals
-            ):
-                res = first.clone()
-                for k, v in enumerate(vals):
-                    sel = choice == k
-                    if np.any(sel):
-                        m_t = torch.as_tensor(sel, device=res.device, dtype=torch.bool).view(
-                            n, *([1] * (res.ndim - 1))
-                        )
-                        res = torch.where(m_t, v.to(dtype=res.dtype), res)
-                out = set_path(out, tgt, res)
-            else:
-                out = set_path(out, tgt, stack_batch_outputs([vals[int(choice[i])][i] for i in range(n)]))
+            parts = []
+            for rows, res in ran:
+                if has_path(res, tgt):
+                    parts.append((rows, get_path(res, tgt)))
+                elif has_path(xs, tgt):
+                    parts.append((rows, take_rows(get_path(xs, tgt), rows, n)))
+                else:
+                    raise ValueError(
+                        f"RandomChoice branches disagree on {tgt!r}: one writes it and another leaves it unset"
+                    )
+            out = set_path(out, tgt, merge_rows(n, parts))
         if rec:
             out["_params"] = [self.sample_params(params, i) for i in range(n)]
         return out
