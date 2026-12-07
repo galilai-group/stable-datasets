@@ -24,6 +24,9 @@ Detailed per-change notes for this release live in the git history; this is the 
   square before); `Resize((h, w))` is still exact. A batch whose images resize to different shapes comes back as a list
   of exact outputs instead of a stacked tensor. `torchvision.transforms.Resize(256)` now lowers to it instead of
   falling back (a `max_size` still falls back). `derive` sizes a stored image's `max_side` from the longer edge.
+- Calling a pipeline or op on a collated batch dict (`tf(batch)`) raises `ValueError` pointing to `apply_batch`; it used
+  to draw one random parameter for every row. A tensor's rank cannot tell a video clip from a batch of images, so a
+  batch is recognised by a source of rank 2 or more beside a `label` or `sample_idx` vector of the same length.
 - Caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are gone.
 - `stable_datasets.framestore`, its extra and `SharedClipLoader` are removed; video and frame caches are read through
   the storage layouts (`VideoStorage`, `ds.loader()`).

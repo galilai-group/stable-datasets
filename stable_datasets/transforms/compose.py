@@ -138,6 +138,10 @@ class Compose(Combinator):
     - Dict-in / dict-out execution (``__call__(sample)``, ``apply(sample, params, i)``), with flat keys,
       dotted paths, list-valued shared keys, and optional ``record_params=True`` (writes ``_params``).
     - Raw tensor execution (``apply(tensor, params, i, origin=...)``) for ``Planner`` and reference tests.
+    - Batched execution (``apply_batch(batch)``): per-sample random draws on a collated dict, a list of dicts or a
+      list of tensors. ``__call__`` takes *one* sample: a collated batch dict (a source of rank 2 or more beside a
+      ``label`` or ``sample_idx`` vector of the same leading length) raises ``ValueError`` instead of sharing one
+      draw across every row.
     - Backward multi-box ``Regions`` propagation (handling ``Flip -> Crop``, ``Flip -> RRC``, and
       ``PatchMask`` sparse ``token_footprints``).
 

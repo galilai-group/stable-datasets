@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from ._paths import get_path, has_path, spatial_shape_of
+from ._paths import get_path, has_path, reject_batched_sample, spatial_shape_of
 
 
 class Node:
@@ -273,11 +273,16 @@ class Combinator(Node):
         rng: np.random.Generator | None = None,
         record_params: bool | None = None,
     ) -> Any:
-        """Single-sample execution on a plain Python dict or raw tensor (matches batched reference)."""
+        """Single-sample execution on a plain Python dict or raw tensor (matches batched reference).
+
+        A collated batch dict raises ``ValueError``: one call draws one random parameter, so use ``apply_batch``.
+        """
         from .explain import check_fusion_breaks_once
 
         rng = np.random.default_rng() if rng is None else rng
         check_fusion_breaks_once(self)
+        if isinstance(sample, Mapping):
+            reject_batched_sample(self, sample, tuple(first_ops_by_key(self, sample)))
         shapes = shapes_from_sample(self, sample) if isinstance(sample, Mapping) else self._raw_sample_shape(sample)
         params = self.draw(rng, shapes)  # type: ignore[attr-defined]
         return self.apply(sample, params, 0, record_params=record_params)  # type: ignore[attr-defined]

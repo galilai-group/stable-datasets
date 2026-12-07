@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from .._paths import extract_sample_params, get_path, normalize_keys, set_path, spatial_shape_of
+from .._paths import extract_sample_params, get_path, normalize_keys, reject_batched_sample, set_path, spatial_shape_of
 from ..node import Node
 from ..regions import Regions
 
@@ -406,9 +406,10 @@ class Op(Node):
         rng: np.random.Generator | None = None,
         record_params: bool = False,
     ) -> Any:
-        """Single-sample execution on a plain Python dict (``Mapping``) or raw tensor."""
+        """Single-sample execution on a plain Python dict (``Mapping``) or raw tensor; a batch dict raises ``ValueError``."""
         rng = np.random.default_rng() if rng is None else rng
         if isinstance(sample, Mapping):
+            reject_batched_sample(self, sample, self.sources)
             first = get_path(sample, self.sources[0])
             shapes = self._sample_shape(first, key=self.sources[0])
             params = self.draw(rng, shapes)
