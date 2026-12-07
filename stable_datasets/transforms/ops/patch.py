@@ -25,10 +25,15 @@ class PatchMask(Op):
     sample, from ``keep_ratio`` (a fraction of the patches) or ``num_keep``, and writes them ``(S,)`` int64 under
     ``mask_target`` (``"mask_visible"``, the name stable-pretraining's MAE reads; ``None`` writes nothing).
 
-    ``regions()`` emits ``S`` patch boxes per sample (``kind="sparse_patches"``), which propagate backward through
-    ``Normalize``, ``ColorJitter``, ``Flip``, crops and ``RandomResizedCrop`` (``token_footprints``) so codecs read and
-    decode only the MCUs / chunks overlapping a kept patch (a 3D :class:`~stable_datasets.storage.VolumeStorage`
-    reads only the chunks a kept cubelet touches).
+    **Overwrite or keep the source.** With ``target == source`` (the default) the mask *overwrites* ``source`` with the
+    kept patch tokens, and ``regions()`` emits ``S`` patch boxes per sample (``kind="sparse_patches"``). They propagate
+    backward through ``Normalize``, ``ColorJitter``, ``Flip``, crops and ``RandomResizedCrop`` (``token_footprints``) so
+    codecs read and decode only the MCUs / chunks overlapping a kept patch (a 3D
+    :class:`~stable_datasets.storage.VolumeStorage` reads only the chunks a kept cubelet touches); the pixels of the
+    unkept patches are never decoded, so the loader logs that once at ``INFO``. With a separate ``target``
+    (``PatchMask(target="patches")``) ``source`` survives whole next to the tokens, so the item is decoded in full, once,
+    and the kept patches are gathered from it in memory: ``source`` holds the dense item and ``target`` the same
+    tokens the overwriting mask would give for the same seed.
 
     ``apply()`` gathers the kept patches in ``PatchEmbed`` ``(c, *patch)`` order: ``(..., S, C * prod(patch))`` when
     ``flatten=True`` (matching ``transforms.kernels.views.view_patches``) or ``(..., S, C, *patch)`` otherwise. 1D windows are
@@ -115,6 +120,12 @@ class PatchMask(Op):
     @property
     def is_tubelet(self) -> bool:
         return self.tubelet_size is not None
+
+    @property
+    def overwrites(self) -> bool:
+        """Whether the kept tokens replace ``source`` (``target == source``) so unkept patches need never be decoded;
+        with a separate ``target`` the whole of ``source`` stays in the batch and is decoded in full."""
+        return self.targets == self.sources
 
     @property
     def extra_targets(self) -> tuple[str, ...]:
@@ -220,7 +231,7 @@ class PatchMask(Op):
         return np.broadcast_to(np.array([s, cells], dtype=np.int64), (len(shapes), 2)).copy()
 
     def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
-        if self.is_tubelet and "patch_idx" not in params:
+        if not self.overwrites or (self.is_tubelet and "patch_idx" not in params):
             return Regions.full(shapes)
         shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
         patch = np.asarray(self._patch_shape(), dtype=np.int64)

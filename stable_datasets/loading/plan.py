@@ -68,10 +68,10 @@ def _find_tubelet(chain: Any, params: Any):
     if isinstance(chain, CompiledPipeline):
         return _find_tubelet(chain.transform, params)
     if isinstance(chain, PatchMask):
-        return (chain, params) if chain.is_tubelet else None
+        return (chain, params) if chain.is_tubelet and chain.overwrites else None
     if isinstance(chain, Compose):
         for op, p in zip(chain.ops, params):
-            if isinstance(op, PatchMask) and op.is_tubelet:
+            if isinstance(op, PatchMask) and op.is_tubelet and op.overwrites:
                 return op, p
     return None
 

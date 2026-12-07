@@ -50,6 +50,12 @@ Detailed per-change notes for this release live in the git history; this is the 
   results scattered back) instead of running every branch on the whole batch and blending with `torch.where`; each row
   is bit-identical to the per-sample `apply`, branches with different dtypes promote, and different output shapes come
   back as a list.
+- `PatchMask` has two fast paths. With `target == source` (the default) it overwrites the source with the kept tokens,
+  the codec decodes only those patches (images, tubelets, volumes, 1D series), and the loader logs once at `INFO` that
+  selective decoding replaced the source. With a separate `target` (`PatchMask(target="patches")`) the source is decoded
+  in full once, through the same fast decode and fused views, and the mask gathers into `target` in memory: the batch
+  holds the dense source, `target` and `mask_visible`. Codec-planned image and video loaders now write `mask_visible`
+  too, and a fused dataset view no longer drops the dense source when the mask has its own `target`.
 - Transforms draw their random parameters per batch; fused CPU (numba), CUDA (Triton) and JAX view kernels cover images,
   video clips, EEG / 1D series (`PatchMask(dims=1)`) and 3D volumes (`PatchMask3D`).
 - `ToImage` (PIL image, HWC array or uint8 / float tensor to a float32 CHW tensor in `[0, 1]`) and `RGB` (grayscale

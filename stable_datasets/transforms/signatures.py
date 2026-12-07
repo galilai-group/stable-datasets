@@ -41,7 +41,7 @@ def _all(ops: Sequence[Op], types: tuple[type, ...]) -> bool:
 
 
 def _is_patch_mask(op: Any, dims: int) -> bool:
-    return isinstance(op, PatchMask) and op.ndim == dims and not op.is_tubelet
+    return isinstance(op, PatchMask) and op.ndim == dims and not op.is_tubelet and op.overwrites
 
 
 def _vol3d(ops: Sequence[Op]) -> str | None:
@@ -111,7 +111,7 @@ def _ts1d(ops: Sequence[Op]) -> bool:
     if not (_all(ops, _TS1D) and any(isinstance(op, _TS1D_CORE) for op in ops)):
         return False
     tokenizers = [i for i, op in enumerate(ops) if isinstance(op, PatchMask)]
-    if any(op.ndim != 1 or op.is_tubelet for op in ops if isinstance(op, PatchMask)):
+    if any(op.ndim != 1 or op.is_tubelet or not op.overwrites for op in ops if isinstance(op, PatchMask)):
         return False
     return not tokenizers or tokenizers == [len(ops) - 1]
 

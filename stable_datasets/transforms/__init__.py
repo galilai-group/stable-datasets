@@ -26,7 +26,8 @@ Dictionaries follow the stable-pretraining conventions, so a batch feeds its for
   sample: its branch outputs plus every input key no branch consumes (``label``, ``sample_idx``, metadata;
   ``keep_unused=False`` drops them), so ``views[i]["label"]`` works;
 - ``PatchMask`` writes the kept patch indices under ``mask_visible`` (``mask_target=``; ``None`` writes nothing), the name
-  its MAE masking uses.
+  its MAE masking uses. With ``target == source`` the tokens replace the source and only the kept patches are decoded;
+  with a separate ``target`` the source stays whole next to them and is decoded in full, once.
 
 Keys compile once at loader setup into integer slots via ``compile_pipeline()`` so the hot loop performs
 zero Python dict lookups. Static ``explain()`` reports decode pushdown, fusion sites, and fusion breaks.

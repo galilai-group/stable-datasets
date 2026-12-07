@@ -79,6 +79,10 @@ Clip loaders
     windows = ClipWindows(16, stride=2, mode="uniform", clips=4)       # 4 evenly spaced clips per video
     loader = ds.loader(64, windows=windows)   # `windows=` overrides frames/stride; the default sampler is an EpochSampler
 
+A tubelet ``PatchMask`` overwrites the clip with its tokens, so only the kept frames and blocks are decoded (the loader
+logs that once at ``INFO``). ``PatchMask(..., tubelet_size=2, target="tokens")`` keeps the dense clip under ``video``
+next to the tokens: the clip is decoded in full once and the tubelets are gathered from it.
+
 - ``mode="random"`` (default) draws a start frame per visit; ``"uniform"`` and ``"strided"`` (every ``hop``
   frames) give ``clips`` fixed windows per video, one sampling row each, so an ``EpochSampler`` covers every window
   once per epoch.

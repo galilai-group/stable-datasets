@@ -274,7 +274,7 @@ def _fold_stage(op: Op) -> int | None:
 
 def _is_series_patch_mask(op: Op) -> bool:
     """A 1D :class:`PatchMask` (``PatchMask1D`` or ``PatchMask(..., dims=1)``) over a ``(T, C)`` window."""
-    return isinstance(op, PatchMask) and op.ndim == 1 and not op.is_tubelet
+    return isinstance(op, PatchMask) and op.ndim == 1 and not op.is_tubelet and op.overwrites
 
 
 def _fusable_run(items: list[tuple[Op, Any]], start: int, key: str, x) -> int:

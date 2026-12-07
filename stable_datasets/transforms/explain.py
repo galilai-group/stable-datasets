@@ -81,7 +81,7 @@ _AUDIO_TS_FUSABLE_TYPES = (
 
 
 def _is_series_mask(op: Any) -> bool:
-    return isinstance(op, PatchMask) and op.ndim == 1 and not op.is_tubelet
+    return isinstance(op, PatchMask) and op.ndim == 1 and not op.is_tubelet and op.overwrites
 
 
 @dataclass(frozen=True)
@@ -221,7 +221,7 @@ def _classify_op(op: Any) -> tuple[str, bool, bool, str | None, bool]:
     if isinstance(op, Resize):
         return ("spatial_full", False, False, None, False)
     if isinstance(op, PatchMask):
-        return ("sparse_mask", True, True, None, False)
+        return ("sparse_mask" if op.overwrites else "keep_source_mask", True, True, None, False)
     if isinstance(op, _VIEW_FUSABLE_TYPES):
         return ("view_fused", True, True, None, False)
     if isinstance(op, GaussianBlur):
@@ -285,7 +285,7 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
                 FusionBreak(name, idx, _op_name(op), brk_reason, silenced=brk_silenced or silence or not enabled)
             )
 
-        if isinstance(op, PatchMask):
+        if isinstance(op, PatchMask) and op.overwrites:
             has_patch_mask = True
             has_tubelet = has_tubelet or op.is_tubelet
 
@@ -374,7 +374,8 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
     is_video = any(s in ("video", "frames", "clip") for s in branch.sources)
     mod_prefix = "video" if is_video else "img2d"
     fast_view_sig: tuple[Any, ...] | None = None
-    ops_sig = match_ops_signature(branch.ops)
+    gathers = bool(branch.ops) and isinstance(branch.ops[-1], PatchMask) and not branch.ops[-1].overwrites
+    ops_sig = match_ops_signature(branch.ops[:-1] if gathers else branch.ops)
     if ops_sig is not None:
         view_site = ops_sig[1][0]
         fast_view_sig = ops_sig[1]
@@ -392,6 +393,8 @@ def _analyze_branch(name: str, branch: Compose, *, silence: bool = False) -> Bra
         fast_view_sig = ("video.dense_clips",) if is_video else ("img2d.dense_ssl",)
     else:
         view_site = "reference"
+    if gathers and view_site != "reference":
+        view_site += " + gather"
 
     return BranchExplain(
         name=name,

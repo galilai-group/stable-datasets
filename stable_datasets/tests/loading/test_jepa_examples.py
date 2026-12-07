@@ -136,7 +136,7 @@ def _levjepa_tf():
             "context": _clip_view(
                 16,
                 (0.3, 1.0),
-                T.PatchMask(8, keep_ratio=0.25, tubelet_size=2, target="tokens", mask_target="keep_idx"),
+                T.PatchMask(8, keep_ratio=0.25, tubelet_size=2, mask_target="keep_idx"),
             ),
             "target": _clip_view(16, (0.3, 1.0)),
         }
@@ -154,9 +154,9 @@ def test_levjepa_tubelet_context_and_dense_target_fuse_without_source_kwargs(tmp
 
     batch = _first_batch(ds.loader(2, transforms=_levjepa_tf(), workers=2, **kw, batches=1))
     ctx, tgt = batch["context"], batch["target"]
-    assert tuple(ctx["tokens"].shape) == (2, 2, 3 * 2 * 8 * 8) and tuple(ctx["keep_idx"].shape) == (2, 2)
+    assert tuple(ctx["video"].shape) == (2, 2, 3 * 2 * 8 * 8) and tuple(ctx["keep_idx"].shape) == (2, 2)
     assert tuple(tgt["video"].shape) == (2, 4, 3, 16, 16)
-    assert torch.isfinite(ctx["tokens"]).all()
+    assert torch.isfinite(ctx["video"]).all()
 
 
 @pytest.mark.parametrize("cuda", [False, True], ids=["host", "cuda_stream"])

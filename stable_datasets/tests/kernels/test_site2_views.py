@@ -101,7 +101,7 @@ SITE2_CASES = [
             ColorJitter(0.4, 0.4, 0.2, 0.05, p=1.0, contrast_pivot="image"),
             Solarize(0.6, p=0.3),
             Normalize(),
-            PatchMask(patch_size=16, keep_ratio=0.35, target="patches", mask_target="patch_idx"),
+            PatchMask(patch_size=16, keep_ratio=0.35, mask_target="patch_idx"),
         ),
     ),
     (
@@ -114,7 +114,7 @@ SITE2_CASES = [
             ColorJitter(0.4, 0.4, 0.2, 0.05, p=1.0, contrast_pivot="view"),
             Grayscale(p=0.3),
             Normalize(),
-            PatchMask(patch_size=16, keep_ratio=0.35, target="patches", mask_target="patch_idx"),
+            PatchMask(patch_size=16, keep_ratio=0.35, mask_target="patch_idx"),
         ),
     ),
     (
@@ -150,7 +150,7 @@ SITE2_CASES = [
             Flip(p=0.5, source="video"),
             ColorJitter(0.4, 0.4, 0.2, 0.0, p=1.0, contrast_pivot="image", source="video"),
             Normalize(source="video"),
-            PatchMask(patch_size=16, keep_ratio=0.35, source="video", target="patches", mask_target="patch_idx"),
+            PatchMask(patch_size=16, keep_ratio=0.35, source="video", mask_target="patch_idx"),
         ),
     ),
     (
@@ -162,7 +162,7 @@ SITE2_CASES = [
             Flip(p=0.5, source="video"),
             ColorJitter(0.4, 0.4, 0.2, 0.0, p=1.0, contrast_pivot="view", source="video"),
             Normalize(source="video"),
-            PatchMask(patch_size=16, keep_ratio=0.35, source="video", target="patches", mask_target="patch_idx"),
+            PatchMask(patch_size=16, keep_ratio=0.35, source="video", mask_target="patch_idx"),
         ),
     ),
 ]
@@ -215,7 +215,7 @@ def test_vol3d_sparse_patches_cpu_fast_equivalence_vs_reference():
         RandomCrop((8, 12, 16), source="volume"),
         Flip(p=0.5, axis=-3, source="volume"),
         Normalize(mean=(0.1, -0.2), std=(1.5, 0.7), channel_axis=-4, source="volume"),
-        PatchMask3D((4, 4, 8), keep_ratio=0.5, source="volume", target="tokens", mask_target="keep"),
+        PatchMask3D((4, 4, 8), keep_ratio=0.5, source="volume", mask_target="keep"),
     )
     top_sel, _, view_plan = select_view_fast(tf, device="cpu", modality="vol3d", reference=False)
     assert top_sel is not None and top_sel.matched and (top_sel.codec, top_sel.signature) == VOL3D_SPARSE_KEY
@@ -227,8 +227,8 @@ def test_vol3d_sparse_patches_cpu_fast_equivalence_vs_reference():
     params = compiled.draw(np.random.default_rng(4), {"volume": np.tile([20, 24, 28], (3, 1))})
     ref = compiled.apply_batch(batch, params, reference=True)
     out = compiled.apply_batch(batch, params)
-    assert tuple(out["tokens"].shape) == (3, 6, 2 * 4 * 4 * 8)
-    torch.testing.assert_close(out["tokens"], ref["tokens"], atol=1e-5, rtol=0)
+    assert tuple(out["volume"].shape) == (3, 6, 2 * 4 * 4 * 8)
+    torch.testing.assert_close(out["volume"], ref["volume"], atol=1e-5, rtol=0)
     assert torch.equal(out["keep"], ref["keep"]) and torch.equal(out["label"], batch["label"])
 
 
@@ -261,7 +261,7 @@ def test_site2_cpu_fast_equivalence_vs_reference(name, modality, expected_sig, t
 
     fast_out = compiled.apply_batch(batch, params, reference=False)
     ref_out = compiled.apply_batch(batch, params, reference=True)
-    # When PatchMask renames source -> target ("patches"), sparse view-stage intentionally skips materializing
+    # When PatchMask overwrites its source with tokens, the sparse view-stage intentionally skips materializing
     # the intermediate dense source tensor; verify all final target outputs + passthrough keys match exactly.
     bp = view_plan.branches[0]
     assert bp is not None
@@ -314,9 +314,7 @@ def _video_launch_meta(*, contrast=0.4, pivot="image", sparse=False, canvas=(96,
         Normalize(source="video"),
     ]
     if sparse:
-        ops.append(
-            PatchMask(patch_size=16, keep_ratio=0.35, source="video", target="patches", mask_target="patch_idx")
-        )
+        ops.append(PatchMask(patch_size=16, keep_ratio=0.35, source="video", mask_target="patch_idx"))
     tf = Compose(*ops)
     _, _, view_plan = select_view_fast(tf, device="cpu", modality="video", reference=False)
     plan = view_plan.branches[0]
@@ -369,7 +367,7 @@ def test_site2_normalize_on_one_channel_images_matches_reference_width(norm, pat
     1-channel image to its own 3 channels. The fused path must give the reference's shape and values."""
     ops = [RandomResizedCrop(32, scale=(0.4, 0.9)), Flip(p=0.5), norm]
     if patches:
-        ops.append(PatchMask(patch_size=16, keep_ratio=0.5, target="patches", mask_target="patch_idx"))
+        ops.append(PatchMask(patch_size=16, keep_ratio=0.5, mask_target="patch_idx"))
     tf = Compose(*ops)
     top_sel, _, view_plan = select_view_fast(tf, device="cpu", modality="img2d", reference=False)
     assert top_sel is not None and top_sel.matched and view_plan is not None and view_plan.matched_all
@@ -377,7 +375,7 @@ def test_site2_normalize_on_one_channel_images_matches_reference_width(norm, pat
     batch = {"image": torch.randint(0, 256, (3, 1, 40, 40), generator=g, dtype=torch.uint8)}
     compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
     params = compiled.draw(np.random.default_rng(8), {"image": np.tile([40, 40], (3, 1))})
-    key = "patches" if patches else "image"
+    key = "image"
     ref = compiled.apply_batch(batch, params, reference=True)[key]
     fast = compiled.apply_batch(batch, params)[key]
     direct = execute_view_fast_dict(batch, view_plan, params, device="cpu")

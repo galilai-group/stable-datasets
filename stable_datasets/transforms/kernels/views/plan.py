@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ..registry import normalize_device
@@ -46,6 +46,9 @@ class BranchViewPlan:
     patch_mask_idx: int | None = None
     trailing_indices: tuple[int, ...] = ()
     contrast_pivot: str = "image"
+    # A final PatchMask that keeps its source: ``ops`` stop before it, and it gathers from the branch's result.
+    gather: Any = None
+    gather_idx: int | None = None
     # Paired spatial metadata (for img2d.paired_spatial)
     paired_image_sources: tuple[str, ...] = ()
     paired_mask_sources: tuple[str, ...] = ()
@@ -74,6 +77,11 @@ class PipelineViewPlan:
     @property
     def matched_all(self) -> bool:
         return bool(self.branches) and all(b is not None for b in self.branches)
+
+
+def branch_runs_on(bp: BranchViewPlan, device: Any) -> bool:
+    """Whether ``bp``'s fused entries run on ``device``: a mask that keeps its source gathers torch tensors."""
+    return bp.gather is None or normalize_device(device) != "jax"
 
 
 def _infer_modality(transform: Any, modality: str | None = None) -> str:
@@ -194,6 +202,8 @@ def _match_single_stream_branch(
 
     if not ops:
         return None, "empty pipeline"
+    if any(isinstance(op, PatchMask) and not op.overwrites for op in ops):
+        return None, "a PatchMask that keeps its source fuses only as the last op"
 
     # Check paired spatial first when any leading op has multiple sources.
     if isinstance(ops[0], Op) and len(ops[0].sources) > 1:
@@ -351,11 +361,37 @@ def _collect_io_keys(ops: tuple[Any, ...]) -> tuple[tuple[str, ...], tuple[str, 
     return tuple(srcs), tuple(tgts), tuple(extras)
 
 
+def _match_keep_source_mask(
+    name: str, ops: tuple[Any, ...], *, modality: str
+) -> tuple[BranchViewPlan | None, str | None]:
+    """A branch that ends in a ``PatchMask`` keeping its source: the ops before it match as usual and the mask gathers its
+    tokens from their result, so the item is decoded and fused once, in full, and the mask does not narrow the decode."""
+    pm, body = ops[-1], ops[:-1]
+    if not body:
+        return None, "a PatchMask that keeps its source has no fused view stage of its own"
+    plan, reason = _match_branch(name, body, modality=modality, is_single_op=False)
+    if plan is None:
+        return None, reason
+    if plan.patch_mask_idx is not None or plan.signature == ("img2d.paired_spatial",):
+        return None, "a PatchMask that keeps its source cannot follow another mask or a paired spatial view"
+    if plan.contrast_pivot == "view":
+        return None, "ColorJitter(contrast_pivot='view') needs the PatchMask to overwrite its source"
+    if pm.is_tubelet and plan.codec != "video":
+        return None, "tubelet PatchMask needs a video source"
+    if pm.sources[0] not in plan.targets:
+        return None, "the PatchMask does not read what the preceding ops write"
+    return replace(plan, gather=pm, gather_idx=len(body)), None
+
+
 def _match_branch(
     name: str, ops: tuple[Any, ...], *, modality: str, is_single_op: bool
 ) -> tuple[BranchViewPlan | None, str | None]:
     """Image/video view signatures first, then the ``vol3d`` / ``audio`` / ``ts1d`` / ``text`` op-type signatures."""
+    from ...ops import PatchMask
     from ...signatures import match_ops_signature, split_trailing_callables
+
+    if ops and isinstance(ops[-1], PatchMask) and not ops[-1].overwrites:
+        return _match_keep_source_mask(name, ops, modality=modality)
 
     plan, reason = _match_single_stream_branch(name, ops, modality=modality, is_single_op=is_single_op)
     if plan is not None:
@@ -485,6 +521,15 @@ def select_view_fast(
                 device=norm_dev,
                 entry=None,
                 fallback_reason=fb,
+            )
+        elif not branch_runs_on(bp, norm_dev):
+            sel = FastSelection(
+                stage="view",
+                codec=plan.codec,
+                signature=("unmatched",),
+                device=norm_dev,
+                entry=None,
+                fallback_reason="a PatchMask that keeps its source gathers torch tensors; JAX runs it as the reference",
             )
         else:
             sel = select_fast("view", bp.codec, bp.signature, norm_dev, reference=reference)

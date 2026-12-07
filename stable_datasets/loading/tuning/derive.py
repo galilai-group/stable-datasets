@@ -123,7 +123,7 @@ def inspect_pipeline(
     node = coerce_op(pipeline.transform if hasattr(pipeline, "transform") else pipeline)
     nodes = list(walk(node))
     crops = tuple(tuple(int(s) for s in n._size(n.ndim)) for n in nodes if isinstance(n, (RandomCrop, CenterCrop)))
-    sparse = any(isinstance(n, PatchMask) for n in nodes)
+    sparse = any(isinstance(n, PatchMask) and n.overwrites for n in nodes)
     modality = modality or ("volume" if any(len(c) == 3 for c in crops) else "image")
     if modality not in MODALITIES:
         raise ValueError(f"modality must be one of {MODALITIES}, got {modality!r}")

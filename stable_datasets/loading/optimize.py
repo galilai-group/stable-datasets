@@ -101,7 +101,7 @@ class Optimization:
             sparse = False
             for nxt in ops[i + 1 :]:
                 if isinstance(nxt, PatchMask):
-                    sparse = not nxt.is_tubelet
+                    sparse = nxt.overwrites and not nxt.is_tubelet
                     break
                 if not (isinstance(nxt, Flip) or getattr(nxt, "pointwise", False)):
                     break

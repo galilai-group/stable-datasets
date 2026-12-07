@@ -123,6 +123,23 @@ Two stages cooperate, and both equal ``reference=True`` exactly:
   fitted scalers on them, and writes the tokens; dropped patches are never materialized. The ops are any flips, one 3D
   crop, more flips, scalers, then the mask.
 
+Overwrite or keep the source
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The mask above *overwrites* ``image`` (``target`` is its ``source``), which is what lets the loader skip the unkept
+cubelets: it decodes only the kept chunks and logs once, at ``INFO``, that selective decoding is active and replaced
+``image`` with the kept tokens. To keep the whole crop next to the tokens, give the mask a separate ``target``:
+
+.. code-block:: python
+
+    T.PatchMask3D(16, keep_ratio=0.25, target="cubelets")
+    batch["image"]          # (4, C, 96, 96, 96): the dense crop, decoded once through the usual fused view stage
+    batch["cubelets"]       # (4, S, C * 16 * 16 * 16): the same tokens the overwriting mask gives for the same seed
+    batch["mask_visible"]   # (4, S)
+
+Nothing is decoded selectively then (the crop is read in full, once) and the mask gathers its cubelets from the result in
+memory, on CPU and CUDA; the same holds for images, video clips and 1D series. JAX gathers on the reference path.
+
 Aligned arrays share one chunk plan: ``RandomCrop(source=["image", "mask"])`` before ``PatchMask3D(source="image")`` crops
 the mask densely, so the arrays then read the union of both footprints (the whole crop).
 

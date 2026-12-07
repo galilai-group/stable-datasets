@@ -16,6 +16,7 @@ Registered view-stage ``FAST`` entries (looked up statically by ``(stage="view",
 from __future__ import annotations
 
 from .execute import (
+    branch_result,
     execute_view_fast_canvas,
     execute_view_fast_dict,
     prepare_view_launches,
@@ -51,6 +52,7 @@ __all__ = [
     "PipelineViewPlan",
     "ViewLaunch",
     "Views",
+    "branch_result",
     "execute_view_fast_canvas",
     "execute_view_fast_dict",
     "fast_img2d_dense_ssl",

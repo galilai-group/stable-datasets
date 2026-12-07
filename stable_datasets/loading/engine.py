@@ -30,11 +30,12 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import numpy as np
+from loguru import logger as logging
 
 from ..core.auto import hint
 from ..core.fallbacks import active_fallbacks, warn_once
 from ..storage.sources.stats import CacheStats, SourceStats
-from ..transforms import Compose, MultiView, Op, RandomApply, RandomChoice
+from ..transforms import Compose, MultiView, Op, PatchMask, RandomApply, RandomChoice
 from ..transforms._custom_ops import custom_ops_reference
 from ..transforms._paths import get_path
 from ..transforms.compiler import (
@@ -54,7 +55,12 @@ from ..transforms.kernels.registry import (
     normalize_device,
     select_fast,
 )
-from ..transforms.kernels.views import execute_view_fast_canvas, execute_view_fast_dict, select_view_fast
+from ..transforms.kernels.views import (
+    branch_result,
+    execute_view_fast_canvas,
+    execute_view_fast_dict,
+    select_view_fast,
+)
 from ..transforms.kernels.volume import execute_regions, fused_batch, fused_batch_gpu, gpu_gather_ok
 from ..transforms.multiview import carry_unused, direct_multiview
 from ..transforms.node import first_ops_by_key, node_of, walk
@@ -92,6 +98,45 @@ from .stages import (
 
 _STATE_VERSION = 1
 _V2_TRANSFORM_TYPES = (Op, Compose, MultiView, RandomApply, RandomChoice, CompiledPipeline)
+
+
+def _side_output_column(chain: Any, key: str) -> str | None:
+    """The column name a codec-plan chain reads when it also writes beyond that column (an op with a ``target`` of its
+    own or extra outputs, such as ``PatchMask(target="patches")`` and its ``mask_visible``), else ``None``: the chain then
+    runs on the bare decoded tensor and its result is the column."""
+    raw = node_of(chain)
+    if raw is None or direct_multiview(raw) is not None:
+        return None
+    ops = [n for n in walk(raw) if isinstance(n, Op)]
+    if not any(op.extra_targets or op.targets != op.sources for op in ops):
+        return None
+    sources = getattr(raw, "sources", ())
+    return sources[0] if len(sources) == 1 else key
+
+
+def _gather_kept(view_plan: Any, params: Any, res: Any) -> Any:
+    """``res``, a fused volume batch, with the tokens of the ``PatchMask`` that keeps its source (``res`` itself without one)."""
+    if res is None or view_plan is None or view_plan.kind != "single" or view_plan.branches[0].gather is None:
+        return res
+    return branch_result(view_plan.branches[0], params, res)
+
+
+def _log_selective_decode(transform: Any, key: str | None) -> None:
+    """Say once that ``PatchMask`` overwrites its source, so the unkept patches are never decoded from disk. ``key`` is the
+    column a codec-plan loader decodes, which an unbound op reads."""
+    sources = dict.fromkeys(
+        key if key is not None and op.source is None else op.sources[0]
+        for op in walk(node_of(transform))
+        if isinstance(op, PatchMask) and op.overwrites
+    )
+    if not sources:
+        return
+    names = ", ".join(repr(s) for s in sources)
+    logging.info(
+        f"PatchMask: selective decoding is active and replaced {names} with the kept patch tokens; the unkept "
+        "pixels / regions were not decoded from disk. Pass a separate target, e.g. "
+        f'PatchMask(..., target="patches"), to keep the full {names} alongside the patches.'
+    )
 
 
 def _format_dct_scales(scales: set[int]) -> str | None:
@@ -629,7 +674,11 @@ def decode_batch_bytes(
 
     if mod == "vol3d" and use_views and eff_backend == "torch" and device != "cpu" and _in_main_process():
         with probe.span("decode"):
-            fast_res = fused_batch_gpu(plan, planner, buf, piece_start, view_plan, plan.params, device)
+            fast_res = _gather_kept(
+                view_plan,
+                plan.params,
+                fused_batch_gpu(plan, planner, buf, piece_start, view_plan, plan.params, device),
+            )
         if fast_res is not None:
             return finish(fast_res, finalize_backend="torch")
         # What the GPU gather does not take (a dtype, compression or pipeline it lacks) is built on the CPU; the caller
@@ -650,7 +699,9 @@ def decode_batch_bytes(
         )
     if mod == "vol3d" and use_views and device == "cpu" and eff_backend == "torch":
         with probe.span("decode"):
-            fast_res = fused_batch(plan, planner, buf, piece_start, view_plan, plan.params)
+            fast_res = _gather_kept(
+                view_plan, plan.params, fused_batch(plan, planner, buf, piece_start, view_plan, plan.params)
+            )
         if fast_res is not None:
             return finish(fast_res, finalize_backend="torch")
     if isinstance(buf, MappedBytes):  # the fused pass did not take the batch: the other decoders need a buffer
@@ -686,11 +737,21 @@ def decode_batch_bytes(
         decoded = [canvas.slice_sample(i) for i in range(len(plan))]
     if mod == "vol3d" and not reference and view_plan is not None:
         with probe.span("transform"):
-            fast_res = execute_regions(decoded, view_plan, eff_params, eff_origin)
+            fast_res = _gather_kept(view_plan, eff_params, execute_regions(decoded, view_plan, eff_params, eff_origin))
         if fast_res is not None:
             return finish(fast_res, finalize_backend=eff_backend)
+    column = _side_output_column(planner.chain, key)
     with probe.span("transform"), custom_ops_reference(reference):
-        xs = [_chain_apply(planner.chain, decoded[i], eff_params, i, eff_origin[i]) for i in range(len(plan))]
+        xs = [
+            _chain_apply(
+                planner.chain,
+                decoded[i] if column is None or isinstance(decoded[i], Mapping) else {column: decoded[i]},
+                eff_params,
+                i,
+                eff_origin[i],
+            )
+            for i in range(len(plan))
+        ]
     with probe.span("collate"):
         collated = _collate_codec_outputs(xs, plan, b, key, planner.chain, pad_value=pad_value)
         out = _finalize_batch_backend(
@@ -1758,6 +1819,15 @@ class PlanLoader:
         self.warn_fusion_breaks = bool(warn_fusion_breaks)
         if self.warn_fusion_breaks and isinstance(tf_for_view, _V2_TRANSFORM_TYPES):
             emit_fusion_break_warnings(tf_for_view, stacklevel=3)
+        if (
+            isinstance(tf_for_view, _V2_TRANSFORM_TYPES)
+            and not self.reference
+            and (
+                (planner is not None and not planner.full_decode)
+                or (_dataset_spec is not None and _dataset_spec.series is not None)
+            )
+        ):
+            _log_selective_decode(tf_for_view, key if planner is not None else None)
         mod_for_view = _infer_loader_modality(
             self.planner,
             None if _dataset_spec is None else _dataset_spec.dataset,

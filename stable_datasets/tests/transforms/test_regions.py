@@ -195,7 +195,7 @@ def test_patch_mask_backward_regions_match_levjepa_token_footprints():
         Flip(p=0.5, source="video"),
         ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, contrast_pivot="view", source="video"),
         Normalize(source="video"),
-        PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
+        PatchMask(patch_size=16, keep_ratio=0.25, source="video", mask_target="patch_idx"),
     )
     shapes = np.array([[320, 480], [256, 384], [480, 640], [240, 320]], dtype=np.int64)
     params = tf.draw(np.random.default_rng(123), shapes)
@@ -209,7 +209,7 @@ def test_patch_mask_backward_regions_match_levjepa_token_footprints():
         Flip(p=0.5, source="video"),
         ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, source="video"),
         Normalize(source="video"),
-        PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
+        PatchMask(patch_size=16, keep_ratio=0.25, source="video", mask_target="patch_idx"),
     )
     exact_regs = tf_exact.regions(params, source="video")
     assert exact_regs.kind == "box"
@@ -253,13 +253,13 @@ def test_patch_mask_sparse_footprint_pixel_equivalence_and_video_clip():
     rrc = RandomResizedCrop(128, scale=(0.5, 0.9))
     flip = Flip(p=1.0)
     norm = Normalize()
-    pm = PatchMask(patch_size=16, keep_ratio=0.25, target="patches", mask_target="patch_idx")
+    pm = PatchMask(patch_size=16, keep_ratio=0.25, mask_target="patch_idx")
     tf = Compose(rrc, flip, norm, pm)
 
     shapes = np.array([[h, w]], dtype=np.int64)
     params = tf.draw(np.random.default_rng(7), shapes)
     full_out = tf.apply({"image": img}, params, 0)
-    full_patches = full_out["patches"]  # (S, 3*16*16)
+    full_patches = full_out["image"]  # (S, 3*16*16)
     patch_idx = full_out["patch_idx"]
     assert full_patches.shape == (16, 3 * 16 * 16)
     assert patch_idx.shape == (16,)
@@ -296,13 +296,13 @@ def test_patch_mask_sparse_footprint_pixel_equivalence_and_video_clip():
             f"patch {k} max diff={(p_norm - full_patches[k]).abs().max()}"
         )
         # Also verify raw [0, 1] patch matches within atol=1e-5.
-        raw_full = Compose(rrc, flip, pm).apply({"image": img}, [params[0], params[1], params[3]], 0)["patches"][k]
+        raw_full = Compose(rrc, flip, pm).apply({"image": img}, [params[0], params[1], params[3]], 0)["image"][k]
         assert torch.allclose(p_raw.reshape(-1), raw_full, rtol=0, atol=1e-5)
 
     # Also check 4D video clip (T, C, H, W) -> (T, S, C * P * P) and flatten=False.
     clip = torch.randint(0, 256, (4, 3, h, w), generator=g, dtype=torch.uint8)
     clip_out = tf.apply({"image": clip}, params, 0)
-    assert clip_out["patches"].shape == (4, 16, 3 * 16 * 16)
+    assert clip_out["image"].shape == (4, 16, 3 * 16 * 16)
 
     pm_unflat = PatchMask(patch_size=16, num_keep=8, flatten=False)
     unflat_out = Compose(rrc, pm_unflat)({"image": img}, rng=np.random.default_rng(3))

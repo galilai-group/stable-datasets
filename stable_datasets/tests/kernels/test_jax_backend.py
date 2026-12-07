@@ -307,19 +307,19 @@ def test_unflattened_patches_layout_nchw_and_nhwc():
         RandomResizedCrop(64, scale=(0.4, 0.9)),
         Flip(p=0.5),
         Normalize(),
-        PatchMask(patch_size=16, keep_ratio=0.35, target="patches", mask_target="patch_idx", flatten=False),
+        PatchMask(patch_size=16, keep_ratio=0.35, mask_target="patch_idx", flatten=False),
     )
     batch = {"image": _make_img_batch(3, 80, 96, seed=4)}
     compiled = compile_pipeline(tf, input_keys=["image"], warn_fusion_breaks=False)
     params = compiled.draw(np.random.default_rng(8), {"image": np.tile([80, 96], (3, 1))})
     ref = compiled.apply_batch(batch, params, reference=True)
-    assert ref["patches"].ndim == 5  # (B, S, C, ph, pw)
+    assert ref["image"].ndim == 5  # (B, S, C, ph, pw)
     for layout in ("NCHW", "NHWC"):
         for reference in (False, True):
             out = compiled.apply_batch(batch, params, backend="jax", layout=layout, reference=reference)
             _assert_close(
-                out["patches"],
-                _to_layout(ref["patches"], layout, "patches_unflat"),
+                out["image"],
+                _to_layout(ref["image"], layout, "patches_unflat"),
                 what=f"unflat/{layout}/{reference}",
             )
             _assert_close(out["patch_idx"], ref["patch_idx"], what="patch_idx")

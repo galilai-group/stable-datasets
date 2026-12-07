@@ -289,7 +289,7 @@ def _video(plan: LoaderPlan) -> Recommendation:
     windows = plan.kwargs.get("windows")
     stride = windows.stride if windows is not None else plan.kwargs.get("stride", 1)
     nodes = _nodes(plan.transforms)
-    sparse = any(isinstance(n, PatchMask) for n in nodes)
+    sparse = any(isinstance(n, PatchMask) and n.overwrites for n in nodes)
     codec = "jpeg" if sparse or stride > 1 else "h264"
     short_edge = None
     first = next((n for n in nodes if isinstance(n, Resize | RandomResizedCrop | RandomCrop | CenterCrop)), None)
@@ -323,7 +323,9 @@ def _volume(plan: LoaderPlan) -> Recommendation:
     crop = _crop_size(plan.transforms)
     if crop is None and isinstance(sampler, Foreground) and sampler.size is not None:
         crop = tuple(int(s) for s in sampler.size)
-    mask = next((n for n in _nodes(plan.transforms) if isinstance(n, PatchMask) and n.ndim == 3), None)
+    mask = next(
+        (n for n in _nodes(plan.transforms) if isinstance(n, PatchMask) and n.ndim == 3 and n.overwrites), None
+    )
     patch = None if mask is None else tuple(int(p) for p in mask._patch_shape())
     if crop is None and patch is None:
         return Recommendation(None, "no 3D crop: whole volumes are read, whatever their chunks")
