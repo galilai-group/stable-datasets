@@ -27,7 +27,7 @@ Extend the registry with :func:`register_translator`::
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -404,6 +404,33 @@ def _tv_normalize(fn: Any) -> Any:
     return Normalize(mean=mean, std=std)
 
 
+def _tv_to_image(fn: Any) -> Any:
+    from .ops import ToImage
+
+    return ToImage()
+
+
+def _tv_to_dtype(fn: Any) -> Any:
+    from .ops import ToImage
+
+    dtype = getattr(fn, "dtype", None)
+    if isinstance(dtype, Mapping):
+        image = {k: v for k, v in dtype.items() if getattr(k, "__name__", None) == "Image"}
+        rest = [v for k, v in dtype.items() if k not in image]
+        dtype = next(iter(image.values())) if len(image) == 1 and all(v is None for v in rest) else None
+    if str(dtype) != "torch.float32":
+        return decline(f"dtype={getattr(fn, 'dtype', None)!r} is not torch.float32")
+    if not getattr(fn, "scale", False):
+        return decline("scale=False casts without scaling; native ToImage scales uint8 to [0, 1]")
+    return ToImage()
+
+
+def _tv_rgb(fn: Any) -> Any:
+    from .ops import RGB
+
+    return RGB()
+
+
 def _tv_compose(fn: Any) -> Any:
     from .compose import Compose
 
@@ -488,6 +515,10 @@ def _register_builtins() -> None:
         ("GaussianBlur", _tv_gaussian_blur),
         ("RandomSolarize", _tv_random_solarize),
         ("Normalize", _tv_normalize),
+        ("ToImage", _tv_to_image),
+        ("ToTensor", _tv_to_image),
+        ("ToDtype", _tv_to_dtype),
+        ("RGB", _tv_rgb),
         ("RandomApply", _tv_random_apply),
         ("RandomChoice", _tv_random_choice),
         ("Compose", _tv_compose),

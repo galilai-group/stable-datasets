@@ -303,7 +303,8 @@ class Op(Node):
     ) -> Any:
         """Apply this op to a batched tensor ``xs`` of shape ``(B, ...)`` on its current device (CPU or GPU).
 
-        Built-in ops override this with vectorized PyTorch kernels so GPU batches run without CPU round-trips.
+        Built-in ops override this with vectorized PyTorch kernels so GPU batches run without CPU round-trips. This
+        default applies ``apply`` per sample and stacks equal-shaped outputs; outputs of different shapes stay a list.
         """
         n = len(xs)
         items = [
@@ -319,12 +320,13 @@ class Op(Node):
         ]
         if not items:
             return xs
-        if _is_torch_tensor(items[0]):
-            import torch
+        if all(getattr(v, "shape", None) == getattr(items[0], "shape", 0) for v in items):
+            if _is_torch_tensor(items[0]):
+                import torch
 
-            return torch.stack(items, dim=0)
-        if isinstance(items[0], np.ndarray):
-            return np.stack(items, axis=0)
+                return torch.stack(items, dim=0)
+            if isinstance(items[0], np.ndarray):
+                return np.stack(items, axis=0)
         return items
 
     def apply_batch(

@@ -745,6 +745,7 @@ def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
     """Run recognized trailing ops purely in JAX (``jax.jit`` + ``jax.vmap``) without PyTorch round-trips."""
     jax, jnp = require_jax()
     from ...ops import (
+        RGB,
         ColorJitter,
         Flip,
         GaussianBlur,
@@ -752,6 +753,7 @@ def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
         Normalize,
         PercentileScaler,
         Solarize,
+        ToImage,
         ZScoreScaler,
         _UnmarkedCallable,
     )
@@ -792,6 +794,10 @@ def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
             cur = jnp.where(fl_b, jnp.flip(cur, axis=flip_ax), cur)
         elif isinstance(op, (ColorJitter, Grayscale, Solarize)):
             cur = _apply_standalone_photometry_jax(cur, op, p, layout=layout)
+        elif isinstance(op, ToImage):
+            cur = _to_image_jax(cur)
+        elif isinstance(op, RGB):
+            cur = _rgb_jax(cur, layout=layout)
         elif isinstance(op, _UnmarkedCallable):
             cur = run_custom_callable_jax(op, cur)
         else:
@@ -810,6 +816,28 @@ def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
             elif layout == "NHWC" and cur.ndim == 5:
                 cur = jnp.transpose(cur, (0, 1, 3, 4, 2))
     return cur
+
+
+def _to_image_jax(x):
+    _, jnp = require_jax()
+    if x.dtype == jnp.uint8:
+        return x.astype(jnp.float32) / jnp.float32(255)
+    if jnp.issubdtype(x.dtype, jnp.floating):
+        return x.astype(jnp.float32)
+    raise TypeError(f"ToImage takes uint8 or floating-point pixels, got {x.dtype}")
+
+
+def _rgb_jax(x, *, layout: LayoutType):
+    _, jnp = require_jax()
+    axis = -1 if layout == "NHWC" and x.ndim in (4, 5) else -3
+    channels = x.shape[axis]
+    if channels == 3:
+        return x
+    if channels == 1:
+        return jnp.repeat(x, 3, axis=axis)
+    if channels == 4:
+        return jnp.take(x, jnp.arange(3), axis=axis)
+    raise ValueError(f"RGB takes 1, 3 or 4 channels, got {channels}")
 
 
 def _apply_standalone_photometry_jax(x, op, p, *, layout: LayoutType = "NHWC"):

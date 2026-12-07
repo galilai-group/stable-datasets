@@ -46,6 +46,7 @@ from .explain import (
 from .multiview import MultiView
 from .node import Node, walk
 from .ops import (
+    RGB,
     CenterCrop,
     ColorJitter,
     FittedOp,
@@ -63,6 +64,7 @@ from .ops import (
     RandomResizedCrop,
     Resize,
     Solarize,
+    ToImage,
     ZScoreScaler,
 )
 from .ops.photometric import MEAN, STD
@@ -117,6 +119,7 @@ __all__ = [
     "PatchMask3D",
     "PercentileScaler",
     "PolarityInvert",
+    "RGB",
     "RandomApply",
     "RandomChoice",
     "RandomCrop",
@@ -129,6 +132,7 @@ __all__ = [
     "Solarize",
     "SpanMask",
     "TimeMask",
+    "ToImage",
     "TokenMask",
     "TokenWindow",
     "Tokenize",

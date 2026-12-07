@@ -1,7 +1,8 @@
-"""Transform ops, grouped by concern: ``base`` (``Op``), ``spatial``, ``photometric``, ``patch``, ``fitted``."""
+"""Transform ops, grouped by concern: ``base`` (``Op``), ``spatial``, ``photometric``, ``convert``, ``patch``, ``fitted``."""
 
 from .base import Op, _broadcast_batch_param, _is_torch_tensor, device_param, staged_params
 from .callables import _UnmarkedCallable
+from .convert import RGB, ToImage
 from .fitted import FittedOp, PercentileScaler, ZScoreScaler, _reshape_channel_stat
 from .patch import PatchMask, PatchMask1D, PatchMask2D, PatchMask3D
 from .photometric import (
@@ -29,10 +30,12 @@ __all__ = [
     "PatchMask2D",
     "PatchMask3D",
     "PercentileScaler",
+    "RGB",
     "RandomCrop",
     "RandomResizedCrop",
     "Resize",
     "Solarize",
+    "ToImage",
     "ZScoreScaler",
     "_UnmarkedCallable",
     "_adjust_hue_torch",

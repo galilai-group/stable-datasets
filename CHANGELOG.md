@@ -38,6 +38,9 @@ Detailed per-change notes for this release live in the git history; this is the 
   ahead in spawned CPU workers, with elastic exact-step preemption resume.
 - Transforms draw their random parameters per batch; fused CPU (numba), CUDA (Triton) and JAX view kernels cover images,
   video clips, EEG / 1D series (`PatchMask(dims=1)`) and 3D volumes (`PatchMask3D`).
+- `ToImage` (PIL image, HWC array or uint8 / float tensor to a float32 CHW tensor in `[0, 1]`) and `RGB` (grayscale
+  repeated, RGBA drops alpha). `torchvision` `ToTensor`, `v2.ToImage`, `v2.ToDtype(torch.float32, scale=True)` and `v2.RGB`
+  lower to them. An op whose per-sample outputs differ in shape now returns a list instead of failing to stack.
 - `DatasetMixer` for weighted mixing, `auto_tune(...)` and the planner cost model, and a `PerformanceWarning` once per
   reason whenever a slower fallback path is taken.
 
