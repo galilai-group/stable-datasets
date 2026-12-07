@@ -815,6 +815,7 @@ def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
 def _apply_standalone_photometry_jax(x, op, p, *, layout: LayoutType = "NHWC"):
     jax, jnp = require_jax()
     from ...ops import ColorJitter, Grayscale, Solarize
+    from ...ops.photometric import _uint8_level
 
     y = to_jax_array(x)
     was_uint8 = not jnp.issubdtype(y.dtype, jnp.floating)
@@ -860,8 +861,7 @@ def _apply_standalone_photometry_jax(x, op, p, *, layout: LayoutType = "NHWC"):
     elif isinstance(op, Solarize):
         sol = jnp.asarray(p["solarize"], dtype=jnp.bool_).reshape(b, *([1] * (y.ndim - 1)))
         if was_uint8:
-            thresh = int(round(op.threshold * 255)) if op.threshold <= 1.0 else int(op.threshold)
-            out = jnp.where(sol & (y >= thresh), 255 - y, y)
+            out = jnp.where(sol & (y >= _uint8_level(op.threshold)), 255 - y, y)
         else:
             out = jnp.where(sol & (y >= jnp.float32(op.threshold)), jnp.float32(1.0) - y, y)
     else:

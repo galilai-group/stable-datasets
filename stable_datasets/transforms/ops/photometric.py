@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Literal
@@ -275,9 +276,20 @@ class Grayscale(Op):
         return ("Grayscale", self.p)
 
 
+def _uint8_level(threshold: float) -> int:
+    """The smallest uint8 level whose ``level / 255`` is ``>= threshold``."""
+    return math.ceil(threshold * 255 - 1e-6)
+
+
 @dataclass(frozen=True)
 class Solarize(Op):
-    """Invert pixels ``>= threshold`` with probability ``p`` (``1 - x`` for float, ``255 - x`` for uint8)."""
+    """Invert pixels ``>= threshold`` with probability ``p`` (``1 - x`` for float, ``255 - x`` for uint8).
+
+    ``threshold`` is a fraction of the full range, in ``[0, 1]``, whatever the dtype: ``0.5`` inverts float pixels
+    ``>= 0.5`` and uint8 pixels ``>= 128``, and uint8 level ``t`` is ``t / 255``. Every path (reference, batched, fused
+    views on CPU / CUDA, JAX) reads it this way, so a threshold never turns into a no-op once an earlier op has
+    converted uint8 to float.
+    """
 
     threshold: float = 0.5
     p: float = 0.2
@@ -290,6 +302,11 @@ class Solarize(Op):
 
     def __post_init__(self) -> None:
         self._validate_keys()
+        if not 0.0 <= self.threshold <= 1.0:
+            raise ValueError(
+                f"Solarize threshold is a fraction of the full range in [0, 1], got {self.threshold!r}; "
+                "for a uint8 level such as 128 pass 128 / 255"
+            )
 
     def draw(self, rng: np.random.Generator, shapes: np.ndarray) -> dict[str, np.ndarray]:
         return {"solarize": rng.random(len(shapes)) < self.p}
@@ -301,8 +318,7 @@ class Solarize(Op):
             return x
         if x.is_floating_point():
             return torch.where(x >= self.threshold, 1.0 - x, x)
-        thresh = int(round(self.threshold * 255)) if self.threshold <= 1.0 else int(self.threshold)
-        return torch.where(x >= thresh, 255 - x, x)
+        return torch.where(x >= _uint8_level(self.threshold), 255 - x, x)
 
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if not _is_torch_tensor(xs) or xs.shape[0] == 0:
@@ -315,8 +331,7 @@ class Solarize(Op):
         mask = _broadcast_batch_param(sol, xs.ndim, device=xs.device, dtype=torch.bool, name="solarize")
         if xs.is_floating_point():
             return torch.where(mask & (xs >= self.threshold), 1.0 - xs, xs)
-        thresh = int(round(self.threshold * 255)) if self.threshold <= 1.0 else int(self.threshold)
-        return torch.where(mask & (xs >= thresh), 255 - xs, xs)
+        return torch.where(mask & (xs >= _uint8_level(self.threshold)), 255 - xs, xs)
 
     def signature(self) -> tuple:
         return ("Solarize", self.threshold, self.p)

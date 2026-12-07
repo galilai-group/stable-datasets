@@ -13,6 +13,9 @@ Detailed per-change notes for this release live in the git history; this is the 
   `views[i]["label"]` works. They no longer appear at the top level. `keep_unused=False` still drops them. Loaders
   built on the planner (`pack_loader`, the tile, volume, video and resized stores) name the row index `sample_idx`
   instead of `record`, and give a `MultiView` the same view dicts, with `sample_idx` and `label` inside each view.
+- `Solarize(threshold)` is a fraction of the full range in `[0, 1]` on every dtype (uint8 level `t` is `t / 255`), and a
+  threshold outside it raises. `torchvision.transforms.RandomSolarize(128)` lowers to `Solarize(128 / 255)`, so it still
+  inverts pixels after a resample has turned uint8 into floats.
 - Caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are gone.
 - `stable_datasets.framestore`, its extra and `SharedClipLoader` are removed; video and frame caches are read through
   the storage layouts (`VideoStorage`, `ds.loader()`).

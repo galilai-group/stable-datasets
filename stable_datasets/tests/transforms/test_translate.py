@@ -423,7 +423,25 @@ def test_random_solarize_declines_the_threshold_whose_unit_is_ambiguous(tv):
         warnings.simplefilter("ignore", T.FusionBreakWarning)
         assert isinstance(_lowered(tv.RandomSolarize(1.0, p=1.0)), _UnmarkedCallable)
     assert isinstance(_lowered(tv.RandomSolarize(0.5, p=1.0)), T.Solarize)
-    assert _lowered(tv.RandomSolarize(128.5, p=1.0)).threshold == 129.0
+    assert _lowered(tv.RandomSolarize(128.5, p=1.0)).threshold == pytest.approx(128.5 / 255)
+    assert _lowered(tv.RandomSolarize(128, p=1.0)).threshold == pytest.approx(128 / 255)
+    for out_of_range in (-1, 300):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", T.FusionBreakWarning)
+            assert isinstance(_lowered(tv.RandomSolarize(out_of_range, p=1.0)), _UnmarkedCallable)
+
+
+@pytest.mark.parametrize("threshold", [64, 128, 200])
+def test_random_solarize_with_a_uint8_level_still_acts_after_floats(tv, threshold):
+    """``RandomSolarize(128)`` is a uint8 level: it must invert the same pixels on the float stream a resample leaves."""
+    x = torch.arange(256, dtype=torch.uint8).repeat(3, 1).reshape(3, 16, 16)
+    ext = tv.RandomSolarize(threshold, p=1.0)
+    want = ext(x)
+    assert not torch.equal(want, x)
+    got = T.Compose(ext)({"image": x.float() / 255}, rng=np.random.default_rng(0))["image"]
+    assert got.is_floating_point() and torch.equal((got * 255).round().to(torch.uint8), want)
+    resized = T.Compose(T.Resize((16, 16)), ext)({"image": x}, rng=np.random.default_rng(0))["image"]
+    assert (resized != T.Resize((16, 16))({"image": x})["image"]).any(), "a Resize before it must not disarm it"
 
 
 def test_real_torchvision_deterministic_ops_match_torchvision_numerically(tv):

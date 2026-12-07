@@ -45,6 +45,9 @@ EXTRA = {
     "sparse": lambda: _view_chain(patch=True),
     "sparse_image_pivot": lambda: _view_chain(patch=True, pivot="image"),
     "multiview_blur": lambda: CHAINS["multiview"](),
+    "uint8_level_threshold": lambda: T.Compose(
+        T.RandomResizedCrop(40, scale=(0.25, 0.9)), T.Solarize(128 / 255, p=1.0), T.Normalize()
+    ),
 }
 
 
