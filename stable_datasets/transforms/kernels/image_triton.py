@@ -1,4 +1,4 @@
-"""Fused Triton kernels of the image augmentations: Gaussian noise, the pointwise colour ops of ``RandAugment`` and ``RandomChannelPermutation``.
+"""Fused Triton kernels of the image augmentations: Gaussian noise, ``RandAugment`` and ``RandomChannelPermutation``.
 
 ``TRITON_INTERPRET=1`` runs the kernels on CPU tensors, which is how the CPU-only test suite checks them.
 
@@ -10,9 +10,17 @@ and writes both outputs of every pair (``r cos(theta)`` at ``j`` and ``r sin(the
 transcendental is evaluated twice. The values are those of the torch generator up to float32 rounding of
 ``log`` / ``cos`` / ``sin``; a sample's noise depends on its seed alone, so resumed and re-batched runs reproduce it.
 
-**Colour ops**: brightness, saturation, contrast, posterize and solarize of a batch whose images each drew one of them, in
-one launch (plus one for the contrast means), where torch spends about 40 small kernels. The arithmetic is torch's,
-operation by operation with floating-point contraction off, so the result is the same as the torch ops'.
+**RandAugment**: every image of the batch draws one op per round, and a round is two launches whatever mix of ops the
+batch holds (the torch version sorts the images by op and spends about 70 launches per round on gathers, per-op
+passes and scatters). A statistics kernel computes what the batch's ops need from a whole image (the grayscale mean
+of contrast, the channel extremes of autocontrast, the lookup table of equalize; programs of the other images return at
+once), then one kernel writes every output pixel as its image's op says: the resample of the five geometric ops (an
+affine gather, nearest or bilinear with a fill), the colour ops, the 3x3 sharpness stencil, autocontrast, equalize
+or a copy. Rounds ping-pong between two buffers, and one ``(B, rounds, 8)`` float32 ``meta`` tensor carries every
+image's op id, factor and 2x3 matrix for all rounds. The arithmetic is torch's, operation by operation, with
+floating-point contraction off; the resample computes its source coordinates directly, so it can differ from
+``grid_sample`` by a float32 rounding. The statistics loops have a trip count fixed at compile time, so a new image size
+compiles once (Triton's interpreter cannot take a loop bound from a runtime kernel argument on every version).
 
 **Channel permutation**: the permutation of an image is the stable argsort of ``(B, C)`` hashes of its seed; the kernel
 hashes the channels in registers, ranks them with a small compare matrix and copies each output channel plane from the
@@ -24,11 +32,15 @@ from __future__ import annotations
 import functools
 import math
 
+import numpy as np
+
 from .volume_triton import _interpreting, triton_usable
 
 
 _SALT = 0x7F4A7C15
 _BLOCK = 1024
+_STATS_BLOCK = 2048
+_APPLY_BLOCK = 512
 _PERMUTE_BLOCK = 2048
 
 
@@ -116,87 +128,244 @@ def gaussian_noise(x, seed, std, mean, clip: bool, unit: bool):
     return out
 
 
+_RANDAUGMENT_STATS = (
+    8,
+    12,
+    13,
+)  # contrast, autocontrast, equalize: the ops that read a whole image before writing a pixel
+
+
 @functools.cache
-def _color_kernels(interpret: bool):
-    """``(gray_mean, color)``; cached on ``interpret`` for the reason given at :func:`_kernel`."""
+def _randaugment_kernels(interpret: bool):
+    """``(stats, apply)``; cached on ``interpret`` for the reason given at :func:`_kernel`."""
     import triton
     import triton.language as tl
 
     @triton.jit
-    def gray_mean_kernel(x, mean, hw, UINT8: tl.constexpr, BLOCK: tl.constexpr):
+    def stats_kernel(
+        x, meta, lut, st, r, rounds, hw,
+        NIT: tl.constexpr, C: tl.constexpr, UINT8: tl.constexpr, BLOCK: tl.constexpr,
+    ):  # fmt: skip
         b = tl.program_id(0)
-        base = b.to(tl.int64) * 3 * hw
-        acc = tl.full([BLOCK], 0.0, tl.float32)
-        for start in range(0, hw, BLOCK):
-            p = start + tl.arange(0, BLOCK)
-            ok = p < hw
-            r = tl.load(x + base + p, mask=ok, other=0).to(tl.float32)
-            g = tl.load(x + base + hw + p, mask=ok, other=0).to(tl.float32)
-            bl = tl.load(x + base + 2 * hw + p, mask=ok, other=0).to(tl.float32)
-            gray = 0.2989 * r + 0.587 * g + 0.114 * bl
-            if UINT8:
-                gray = tl.floor(gray)
-            acc += tl.where(ok, gray, 0.0)
-        tl.store(mean + b, tl.math.div_rn(tl.sum(acc, 0), hw * 1.0))
+        ch = tl.program_id(1)
+        op = tl.load(meta + (b * rounds + r) * 8).to(tl.int32)
+        plane = b * C + ch
+        base = plane.to(tl.int64) * hw
+        ar = tl.arange(0, BLOCK)
+        bound = 255.0 if UINT8 else 1.0
+        if op == 13:
+            hist = tl.full([256], 0, tl.int32)
+            for it in range(NIT):
+                hp = it * BLOCK + ar
+                hok = hp < hw
+                hv = tl.load(x + base + hp, mask=hok, other=0)
+                hlvl = hv.to(tl.int32) if UINT8 else (hv * 255.999).to(tl.int32)
+                hist += tl.histogram(hlvl, 256, mask=hok)
+            idx = tl.arange(0, 256)
+            cum = tl.cumsum(hist, 0)
+            last = tl.max(tl.where(hist > 0, idx, 0), 0)
+            top = tl.sum(tl.where(idx == last, hist, 0), 0)
+            step = (hw - top) // 255
+            level = tl.minimum(tl.maximum(((cum - hist) + step // 2) // tl.maximum(step, 1), 0), 255)
+            tl.store(lut + plane * 256 + idx, tl.where(step != 0, level, idx))
+        elif op == 12:
+            lo = tl.full([BLOCK], 3.0e38, tl.float32)
+            hi = tl.full([BLOCK], -3.0e38, tl.float32)
+            for ai in range(NIT):
+                ap = ai * BLOCK + ar
+                aok = ap < hw
+                av = tl.load(x + base + ap, mask=aok, other=0).to(tl.float32)
+                lo = tl.minimum(lo, tl.where(aok, av, 3.0e38))
+                hi = tl.maximum(hi, tl.where(aok, av, -3.0e38))
+            lo_s = tl.min(lo, 0)
+            its = tl.max(hi, 0)
+            flat = its == lo_s
+            tl.store(st + plane * 2, tl.where(flat, 0.0, lo_s))
+            tl.store(st + plane * 2 + 1, tl.where(flat, 1.0, (its - lo_s) * (1.0 / bound)))
+        elif op == 8:
+            if ch == 0:
+                acc = tl.full([BLOCK], 0.0, tl.float32)
+                for ci in range(NIT):
+                    cp = ci * BLOCK + ar
+                    cok = cp < hw
+                    g0 = tl.load(x + base + cp, mask=cok, other=0).to(tl.float32)
+                    gray = g0
+                    if C == 3:
+                        g1 = tl.load(x + base + hw + cp, mask=cok, other=0).to(tl.float32)
+                        g2 = tl.load(x + base + 2 * hw + cp, mask=cok, other=0).to(tl.float32)
+                        gray = 0.2989 * g0 + 0.587 * g1 + 0.114 * g2
+                    if UINT8:
+                        gray = tl.floor(gray)
+                    acc += tl.where(cok, gray, 0.0)
+                tl.store(st + plane * 2, tl.math.div_rn(tl.sum(acc, 0), hw * 1.0))
 
     @triton.jit
-    def color_kernel(
-        x, out, meta, mean, hw, levels, mask, threshold,
-        UINT8: tl.constexpr, BLOCK: tl.constexpr,
+    def apply_kernel(
+        x, out, meta, lut, st, r, rounds, H, W, levels, keep, threshold, f0, f1, f2,
+        C: tl.constexpr, UINT8: tl.constexpr, NEAREST: tl.constexpr, BLOCK: tl.constexpr,
     ):  # fmt: skip
+        hw = H * W
         p = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
         b = tl.program_id(1)
         ok = p < hw
-        base = b.to(tl.int64) * 3 * hw
-        code = tl.load(meta + 2 * b)
-        f = tl.load(meta + 2 * b + 1)
-        m = tl.load(mean + b)
-        r = tl.load(x + base + p, mask=ok, other=0).to(tl.float32)
-        g = tl.load(x + base + hw + p, mask=ok, other=0).to(tl.float32)
-        bl = tl.load(x + base + 2 * hw + p, mask=ok, other=0).to(tl.float32)
-        gray = 0.2989 * r + 0.587 * g + 0.114 * bl
-        if UINT8:
-            gray = tl.floor(gray)
-        target = tl.where(code == 1.0, gray, tl.where(code == 2.0, m, 0.0))
+        base = b.to(tl.int64) * C * hw
+        mb = meta + (b * rounds + r) * 8
+        op = tl.load(mb).to(tl.int32)
+        f = tl.load(mb + 1)
         bound = 255.0 if UINT8 else 1.0
-        for c in tl.static_range(3):
-            v = tl.load(x + base + c * hw + p, mask=ok, other=0)
-            y = v.to(tl.float32)
-            blend = tl.minimum(tl.maximum(y * f + target * (1.0 - f), 0.0), bound)
-            if UINT8:
-                post = (v.to(tl.int32) & mask).to(tl.float32)
-                sol = tl.where(y >= threshold * bound, 255.0 - y, y)
+        row = p // W
+        col = p - row * W
+        if op == 0:
+            for c in tl.static_range(C):
+                tl.store(out + base + c * hw + p, tl.load(x + base + c * hw + p, mask=ok), mask=ok)
+        elif (op >= 1) & (op <= 5):
+            half_w = (W - 1) * 0.5
+            half_h = (H - 1) * 0.5
+            xo = col.to(tl.float32) - half_w
+            yo = row.to(tl.float32) - half_h
+            ix = tl.load(mb + 2) * xo + tl.load(mb + 3) * yo + (tl.load(mb + 4) + half_w)
+            iy = tl.load(mb + 5) * xo + tl.load(mb + 6) * yo + (tl.load(mb + 7) + half_h)
+            fx = tl.floor(ix)
+            fy = tl.floor(iy)
+            dx = ix - fx
+            dy = iy - fy
+            if NEAREST:
+                odd_x = fx - 2.0 * tl.floor(fx * 0.5) == 1.0
+                odd_y = fy - 2.0 * tl.floor(fy * 0.5) == 1.0
+                xi = tl.where((dx > 0.5) | ((dx == 0.5) & odd_x), fx + 1.0, fx).to(tl.int32)
+                yi = tl.where((dy > 0.5) | ((dy == 0.5) & odd_y), fy + 1.0, fy).to(tl.int32)
+                inside = ok & (xi >= 0) & (xi < W) & (yi >= 0) & (yi < H)
             else:
-                post = tl.minimum(tl.maximum(tl.floor(y * levels), 0.0), levels - 1.0) / levels
-                sol = tl.where(y >= threshold * bound, 1.0 - y, y)
-            res = tl.where(code < 2.5, blend, tl.where(code < 3.5, post, sol))
-            tl.store(out + base + c * hw + p, res.to(out.dtype.element_ty), mask=ok)
+                x0 = fx.to(tl.int32)
+                y0 = fy.to(tl.int32)
+                has_x0 = (x0 >= 0) & (x0 < W)
+                has_x1 = (x0 >= -1) & (x0 < W - 1)
+                has_y0 = (y0 >= 0) & (y0 < H)
+                has_y1 = (y0 >= -1) & (y0 < H - 1)
+                in00 = ok & has_x0 & has_y0
+                in01 = ok & has_x1 & has_y0
+                in10 = ok & has_x0 & has_y1
+                in11 = ok & has_x1 & has_y1
+                w00 = (1.0 - dx) * (1.0 - dy)
+                w01 = dx * (1.0 - dy)
+                w10 = (1.0 - dx) * dy
+                w11 = dx * dy
+                cover = tl.where(in00, w00, 0.0) + tl.where(in01, w01, 0.0) + tl.where(in10, w10, 0.0)
+                cover = cover + tl.where(in11, w11, 0.0)
+            for c in tl.static_range(C):
+                fill = f0 if c == 0 else (f1 if c == 1 else f2)
+                src = x + base + c * hw
+                if NEAREST:
+                    near = tl.load(src + yi * W + xi, mask=inside, other=0).to(tl.float32)
+                    warped = tl.where(inside, near, fill)
+                else:
+                    v00 = tl.load(src + y0 * W + x0, mask=in00, other=0).to(tl.float32)
+                    v01 = tl.load(src + y0 * W + x0 + 1, mask=in01, other=0).to(tl.float32)
+                    v10 = tl.load(src + (y0 + 1) * W + x0, mask=in10, other=0).to(tl.float32)
+                    v11 = tl.load(src + (y0 + 1) * W + x0 + 1, mask=in11, other=0).to(tl.float32)
+                    mix = v00 * w00 + v01 * w01 + v10 * w10 + v11 * w11
+                    away = mix - fill
+                    warped = tl.where(cover < 0.5, fill + cover * away, mix - away * (1.0 - cover))
+                if UINT8:
+                    warped = tl.minimum(tl.maximum((warped + 12582912.0) - 12582912.0, 0.0), 255.0)
+                tl.store(out + base + c * hw + p, warped.to(out.dtype.element_ty), mask=ok)
+        elif op == 9:
+            interior = ok & (row >= 1) & (row < H - 1) & (col >= 1) & (col < W - 1)
+            for c in tl.static_range(C):
+                chan = x + base + c * hw
+                centre = tl.load(chan + p, mask=ok, other=0).to(tl.float32)
+                total = centre * 0.0
+                for step in tl.static_range(-1, 2):
+                    line = tl.load(chan + p + step * W - 1, mask=interior, other=0).to(tl.float32)
+                    line = line + tl.load(chan + p + step * W, mask=interior, other=0).to(tl.float32)
+                    line = line + tl.load(chan + p + step * W + 1, mask=interior, other=0).to(tl.float32)
+                    total = total + line
+                blur = (total + centre * 4.0) * (1.0 / 13.0)
+                if UINT8:
+                    blur = (blur + 12582912.0) - 12582912.0
+                diff = centre - blur
+                sharp = tl.where(f < 0.5, blur + f * diff, centre - diff * (1.0 - f))
+                sharp = tl.where(interior, tl.minimum(tl.maximum(sharp, 0.0), bound), centre)
+                tl.store(out + base + c * hw + p, sharp.to(out.dtype.element_ty), mask=ok)
+        elif op == 12:
+            for c in tl.static_range(C):
+                low = tl.load(st + (b * C + c) * 2)
+                scale = tl.load(st + (b * C + c) * 2 + 1)
+                pix = tl.load(x + base + c * hw + p, mask=ok, other=0).to(tl.float32)
+                stretched = tl.minimum(tl.maximum(tl.math.div_rn(pix - low, scale), 0.0), bound)
+                tl.store(out + base + c * hw + p, stretched.to(out.dtype.element_ty), mask=ok)
+        elif op == 13:
+            for c in tl.static_range(C):
+                raw = tl.load(x + base + c * hw + p, mask=ok, other=0)
+                level = raw.to(tl.int32) if UINT8 else (raw * 255.999).to(tl.int32)
+                mapped = tl.load(lut + (b * C + c) * 256 + level, mask=ok, other=0)
+                if UINT8:
+                    tl.store(out + base + c * hw + p, mapped.to(out.dtype.element_ty), mask=ok)
+                else:
+                    tl.store(out + base + c * hw + p, tl.math.div_rn(mapped.to(tl.float32), 255.0), mask=ok)
+        else:
+            red = tl.load(x + base + p, mask=ok, other=0).to(tl.float32)
+            gray = red
+            if C == 3:
+                green = tl.load(x + base + hw + p, mask=ok, other=0).to(tl.float32)
+                blue = tl.load(x + base + 2 * hw + p, mask=ok, other=0).to(tl.float32)
+                gray = 0.2989 * red + 0.587 * green + 0.114 * blue
+            if UINT8:
+                gray = tl.floor(gray)
+            target = tl.where(op == 7, gray, tl.where(op == 8, tl.load(st + b * C * 2), 0.0))
+            for c in tl.static_range(C):
+                val = tl.load(x + base + c * hw + p, mask=ok, other=0)
+                y = val.to(tl.float32)
+                blend = tl.minimum(tl.maximum(y * f + target * (1.0 - f), 0.0), bound)
+                if UINT8:
+                    post = (val.to(tl.int32) & keep).to(tl.float32)
+                    sol = tl.where(y >= threshold * bound, 255.0 - y, y)
+                else:
+                    post = tl.minimum(tl.maximum(tl.floor(y * levels), 0.0), levels - 1.0) / levels
+                    sol = tl.where(y >= threshold * bound, 1.0 - y, y)
+                colour = tl.where(op <= 8, blend, tl.where(op == 10, post, sol))
+                tl.store(out + base + c * hw + p, colour.to(out.dtype.element_ty), mask=ok)
 
-    return gray_mean_kernel, color_kernel
+    return stats_kernel, apply_kernel
 
 
-def color_ops(x, meta, contrast: tuple[int, int], bits: int, threshold: float):
-    """Apply to image ``i`` of ``x`` (``(B, 3, H, W)``, ``uint8`` or ``float32``) the op ``meta[i]`` names.
+def randaugment(x, meta, ops, interpolation: str, fill, bits: int, threshold: float):
+    """``RandAugment`` of ``x`` (``(B, C, H, W)`` ``uint8`` or ``float32``, ``C`` 1 or 3): image ``i`` of round ``r`` gets
+    the op ``meta[i, r]`` names, as ``len(meta[0])`` rounds of two launches each.
 
-    ``meta`` is a ``(B, 2)`` float32 device tensor of ``(code, factor)``: code 0 brightness, 1 saturation, 2 contrast
-    (each by ``factor``), 3 posterize to ``bits`` bits, 4 solarize at ``threshold`` of the full range. The images
-    ``contrast[0]:contrast[1]`` are the ones with code 2, so their grayscale means are computed alone."""
+    ``meta`` is a ``(B, rounds, 8)`` float32 device tensor of ``(op, factor, a, b, c, d, e, f)``: ``op`` the id of
+    :data:`stable_datasets.transforms.ops.randaugment._OPS` (0 identity, 1 to 5 geometric, 6 brightness, 7 saturation,
+    8 contrast, 9 sharpness, 10 posterize to ``bits`` bits, 11 solarize at ``threshold`` of the full range, 12
+    autocontrast, 13 equalize), ``factor`` the ``1 +/- strength`` of the four factor ops and ``(a, b, c; d, e, f)`` the
+    matrix from output to input pixel coordinates (centre origin, pixel-centre units) of the geometric ones. ``ops`` is
+    the host copy of ``meta[..., 0]``; ``fill`` is a fraction of the full range per channel (one value for all)."""
     import torch
 
     x = x.contiguous()
-    b, hw = x.shape[0], x.shape[2] * x.shape[3]
+    b, c, h, w = x.shape
+    rounds, hw = meta.shape[1], h * w
     uint8 = x.dtype == torch.uint8
-    mean_kernel, color_kernel = _color_kernels(_interpreting())
-    mean = torch.empty(b, dtype=torch.float32, device=x.device)
-    lo, hi = contrast
-    if hi > lo:
-        mean_kernel[(hi - lo,)](x[lo:hi], mean[lo:hi], hw, UINT8=uint8, BLOCK=_BLOCK, enable_fp_fusion=False)
-    out = torch.empty_like(x)
-    color_kernel[(-(-hw // _BLOCK), b)](
-        x, out, meta, mean, hw, float(1 << bits), ((1 << bits) - 1) << (8 - bits) if bits < 8 else 255, threshold,
-        UINT8=uint8, BLOCK=_BLOCK, enable_fp_fusion=False,
-    )  # fmt: skip
-    return out
+    stats, apply = _randaugment_kernels(_interpreting())
+    bound = 255.0 if uint8 else 1.0
+    fills = [*(np.broadcast_to(np.asarray(fill, np.float64), (c,)) * bound).tolist(), *[0.0] * (3 - c)]
+    keep = ((1 << bits) - 1) << (8 - bits) if bits < 8 else 255
+    lut = torch.empty((b * c, 256), dtype=torch.int32, device=x.device)
+    st = torch.empty((b * c, 2), dtype=torch.float32, device=x.device)
+    bufs = [torch.empty_like(x) for _ in range(min(rounds, 2))]
+    cur = x
+    for r in range(rounds):
+        if np.isin(ops[:, r], _RANDAUGMENT_STATS).any():
+            stats[(b, c)](
+                cur, meta, lut, st, r, rounds, hw,
+                NIT=-(-hw // _STATS_BLOCK), C=c, UINT8=uint8, BLOCK=_STATS_BLOCK, enable_fp_fusion=False,
+            )  # fmt: skip
+        nxt = bufs[r % 2]
+        apply[(-(-hw // _APPLY_BLOCK), b)](
+            cur, nxt, meta, lut, st, r, rounds, h, w, float(1 << bits), keep, threshold, *fills,
+            C=c, UINT8=uint8, NEAREST=interpolation == "nearest", BLOCK=_APPLY_BLOCK, enable_fp_fusion=False,
+        )  # fmt: skip
+        cur = nxt
+    return cur
 
 
 @functools.cache

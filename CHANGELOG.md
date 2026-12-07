@@ -77,14 +77,16 @@ Detailed per-change notes for this release live in the git history; this is the 
   volumes (with `mean=` and `clip=` for series too). Their `torchvision` / `v2` counterparts lower to them, so they
   trail a fused view kernel without a `FusionBreakWarning`, and a `ToImage` right after the crop (`RandomResizedCrop`,
   `ToImage`, `ToDtype(float32, scale=True)`, `Normalize`) no longer leaves `Normalize` outside the view kernel.
-- The three GPU image augmentations that trailed Kornia launch far fewer kernels, with the same stateless randomness
-  (a sample's pixels depend on its seed alone, so resumed runs reproduce them). `GaussianNoise` is one Triton kernel on
-  CUDA that hashes the noise in registers and writes `x + std * z + mean` in a single pass (Murmur3 + Box-Muller, the
-  values of the torch generator up to float32 rounding; the torch path remains on CPU and without Triton).
-  `RandomChannelPermutation` works the permutations out on the host from the seeds and moves pixels with one row gather.
-  `RandAugment` sorts each round's images by op: one warp for the five geometric ops, one Triton kernel for the five
-  colour ops, one upload of the sort and factors per round. `benchmarks/augmentation_ab.py` measures old against new,
-  stateless against stateful, and Kornia and `torchvision` v2, on CUDA and CPU.
+- The three GPU image augmentations that trailed Kornia run in a handful of launches, with the same stateless
+  randomness (a sample's pixels depend on its seed alone, so resumed runs reproduce them). `GaussianNoise` is one
+  Triton kernel on CUDA that hashes the noise in registers and writes `x + std * z + mean` in a single pass (Murmur3 +
+  Box-Muller, the values of the torch generator up to float32 rounding). `RandomChannelPermutation` is one Triton
+  launch that hashes, ranks and copies. `RandAugment` is two Triton launches per round whatever the mix of ops (a
+  statistics kernel for contrast, autocontrast and equalize, then one kernel that resamples, recolours, sharpens or
+  copies each image as its op says), fed by one `(B, rounds, 8)` parameter tensor that a batch stager copies once; its
+  draw is vectorized, with the geometric matrices looked up per image size. CPU, JAX and no-Triton keep the torch paths
+  (`RandAugment` sorts by op there). `benchmarks/augmentation_ab.py` measures old against new, stateless against
+  stateful, and Kornia and `torchvision` v2, on CUDA and CPU.
 - `DatasetMixer` for weighted mixing, `auto_tune(...)` and the planner cost model, and a `PerformanceWarning` once per
   reason whenever a slower fallback path is taken.
 

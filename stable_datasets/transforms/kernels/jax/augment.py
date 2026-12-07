@@ -65,7 +65,7 @@ def lift(arr, like):
     return jnp.asarray(arr)
 
 
-def fuses_color(x) -> bool:
+def fuses_randaugment(x) -> bool:
     del x
     return False
 

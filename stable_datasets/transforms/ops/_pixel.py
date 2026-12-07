@@ -63,19 +63,20 @@ def lift(arr, like):
     return device_param(None, arr, device=like.device)
 
 
-def fuses_color(x) -> bool:
-    """Whether :func:`fused_color` takes ``x``."""
+def fuses_randaugment(x) -> bool:
+    """Whether :func:`fused_randaugment` takes ``x``."""
     from ..kernels import image_triton
 
-    return x.shape[1] == 3 and image_triton.usable(x)
+    return x.shape[1] in (1, 3) and image_triton.usable(x)
 
 
-def fused_color(x, meta, contrast: tuple[int, int], bits: int, threshold: float):
-    """Brightness, saturation, contrast, posterize or solarize of each image, as ``meta`` (``(B, 2)`` device ``(code,
-    factor)``) says, in one Triton launch (see ``kernels.image_triton.color_ops``)."""
+def fused_randaugment(x, meta, interpolation: str, fill, bits: int, threshold: float):
+    """Every round of ``RandAugment`` as two Triton launches (see ``kernels.image_triton.randaugment``); ``meta`` is the
+    host ``(B, rounds, 8)`` array of ``(op, factor, 2x3 matrix)``, copied to the device in one upload unless staged."""
     from ..kernels import image_triton
 
-    return image_triton.color_ops(x, meta, contrast, bits, threshold)
+    device_meta = device_param("meta", meta, device=x.device, dtype=torch.float32)
+    return image_triton.randaugment(x, device_meta, meta[..., 0], interpolation, fill, bits, threshold)
 
 
 def block_images(x, block_bytes: int | None) -> int:

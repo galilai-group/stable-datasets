@@ -410,14 +410,13 @@ def test_series_gaussian_noise_mean_and_clip():
 # RandAugment
 # ---------------------------------------------------------------------------------------------------------------
 class _Forced:
-    """A generator stand-in whose first two ``integers`` draws pick the op index and the sign."""
+    """A generator stand-in whose ``integers`` draw picks the op index and the sign (its low bit)."""
 
     def __init__(self, op_index: int, sign: int):
-        self.op_index, self.sign, self.calls = op_index, sign, 0
+        self.pick = 2 * op_index + int(sign < 0)
 
     def integers(self, low, high, size):
-        self.calls += 1
-        return np.full(size, self.op_index if self.calls == 1 else int(self.sign < 0))
+        return np.full(size, self.pick)
 
 
 @pytest.mark.parametrize("dtype", DTYPES)

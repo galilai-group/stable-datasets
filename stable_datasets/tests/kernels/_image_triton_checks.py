@@ -12,7 +12,8 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.transforms.kernels import image_triton
-from stable_datasets.transforms.ops import _pixel
+from stable_datasets.transforms.ops import _pixel, staged_params
+from stable_datasets.transforms.ops.randaugment import _GEOMETRIC, _OPS
 from stable_datasets.transforms.timeseries import _stateless_uniform
 
 
@@ -46,37 +47,57 @@ def check_noise(device):
                 torch.testing.assert_close(got, want, atol=2e-6, rtol=1e-6)
 
 
-def check_color(device):
-    for dtype in (torch.uint8, torch.float32):
-        x = images(dtype, (5, 3, 9, 11), device)
-        factor = torch.tensor([1.4, 0.6, 1.7, 0.2, 1.0], device=device)
-        view = factor.view(5, 1, 1, 1)
-        wants = [
-            _pixel.brightness(x, view),
-            _pixel.saturation(x, view),
-            _pixel.contrast(x, view),
-            _pixel.posterize(x, 3),
-            _pixel.solarize(x, 0.4),
-        ]
-        for code, want in enumerate(wants):
-            meta = torch.stack([torch.full((5,), float(code), device=device), factor], 1)
-            got = image_triton.color_ops(x, meta, (0, 5) if code == 2 else (0, 0), 3, 0.4)
-            assert got.dtype == x.dtype
-            torch.testing.assert_close(got.float(), want.float(), atol=0 if dtype == torch.uint8 else 1e-6, rtol=0)
+class _Forced:
+    """A generator stand-in whose ``integers`` draw gives every image the same op and sign."""
+
+    def __init__(self, op: int, negative: bool):
+        self.pick = 2 * op + int(negative)
+
+    def integers(self, low, high, size):
+        return np.full(size, self.pick)
+
+
+def _compare(got, want, frac, atol):
+    """``got`` is ``want`` up to ``atol``, apart from a fraction ``frac`` of the pixels (ties of a resample round the
+    other way, which float32 coordinate rounding decides)."""
+    assert got.dtype == want.dtype and got.shape == want.shape
+    off = (got.float() - want.float()).abs() > atol
+    assert off.float().mean() <= frac, (off.float().mean().item(), (got.float() - want.float()).abs().max().item())
 
 
 def check_randaugment(device):
+    """Every op of every round, alone and in a chain, against the torch path (the sort by op) the kernels replace."""
     for dtype in (torch.uint8, torch.float32):
+        for shape in [(4, 3, 24, 20), (4, 1, 17, 19)]:
+            xs = images(dtype, shape, device)
+            for mode, fill in (("bilinear", 0.0), ("nearest", 0.2)):
+                o = T.RandAugment(1, 15, interpolation=mode, fill=fill)
+                for op, name in enumerate(_OPS):
+                    for negative in (False, True):
+                        params = o.draw(_Forced(op, negative), np.full((shape[0], 2), shape[2:]))
+                        got = o.apply_batch_tensor(xs, params)
+                        with torch_only():
+                            want = o.apply_batch_tensor(xs, params)
+                        resample = name in _GEOMETRIC
+                        _compare(
+                            got, want,
+                            frac=(0.03 if mode == "nearest" else 0.05) if resample else 0.0,
+                            atol=(1.0 if dtype == torch.uint8 else 1e-5) if resample else (0.0 if dtype == torch.uint8 else 1e-6),
+                        )  # fmt: skip
         for mode in ("bilinear", "nearest"):
             o = T.RandAugment(3, 20, interpolation=mode)
             xs = images(dtype, (64, 3, 24, 20), device)
             params = o.draw(np.random.default_rng(1), np.full((64, 2), (24, 20)))
-            assert _pixel.fuses_color(xs)
-            fused = o.apply_batch_tensor(xs, params)
+            assert _pixel.fuses_randaugment(xs)
+            got = o.apply_batch_tensor(xs, params)
             with torch_only():
-                assert not _pixel.fuses_color(xs)
-                plain = o.apply_batch_tensor(xs, params)
-            torch.testing.assert_close(fused.float(), plain.float(), atol=0 if dtype == torch.uint8 else 1e-6, rtol=0)
+                assert not _pixel.fuses_randaugment(xs)
+                want = o.apply_batch_tensor(xs, params)
+            _compare(got, want, frac=0.08 if mode == "nearest" else 0.03, atol=1.01 if dtype == torch.uint8 else 1e-4)
+            arrays = o.device_arrays(params)
+            assert list(arrays) == ["meta"] and arrays["meta"].shape == (64, 3, 8)
+            with staged_params({"meta": torch.as_tensor(arrays["meta"], device=device)}):
+                assert torch.equal(o.apply_batch_tensor(xs, params), got)
 
 
 def check_permutation(device):
@@ -96,6 +117,5 @@ def check_permutation(device):
 
 def run_all(device):
     check_noise(device)
-    check_color(device)
     check_randaugment(device)
     check_permutation(device)
