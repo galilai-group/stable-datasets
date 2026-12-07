@@ -293,4 +293,6 @@ class RandomChannelPermutation(_ImageOp):
 
     def _run(self, ns, xs, params):
         on = params["on"]
-        return ns.permute_channels(xs, params["seed"], on) if on.any() else xs
+        if not on.any():
+            return xs
+        return ns.permute_channels(xs, params["seed"], None if on.all() else on)

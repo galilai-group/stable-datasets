@@ -59,6 +59,7 @@ GENERIC = {
     "autocontrast": lambda: T.RandomAutocontrast(0.6),
     "sharpness": lambda: T.RandomAdjustSharpness(2.5, 0.6),
     "permutation": lambda: T.RandomChannelPermutation(0.6),
+    "permutation-all": lambda: T.RandomChannelPermutation(1.0),
     "randaugment": lambda: T.RandAugment(3, 12),
     "randaugment-nearest": lambda: T.RandAugment(2, 20, interpolation="nearest"),
 }

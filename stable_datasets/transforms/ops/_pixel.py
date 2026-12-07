@@ -113,13 +113,20 @@ def saturation(x, f):
 
 def sharpness(x, f):
     """Blend with the 3x3 ``[[1, 1, 1], [1, 5, 1], [1, 1, 1]] / 13`` blur; the one-pixel border keeps its value."""
-    h, w = x.shape[2:]
+    c, h, w = x.shape[1:]
     if h <= 2 or w <= 2:
         return x
     xf = _levels(x)
     inner = xf[..., 1:-1, 1:-1]
-    rowsum = xf[..., :-2] + xf[..., 1:-1] + xf[..., 2:]
-    blur = (rowsum[..., :-2, :] + rowsum[..., 1:-1, :] + rowsum[..., 2:, :]).add_(inner, alpha=4.0).mul_(1.0 / 13.0)
+    if x.device.type == "cpu":  # shifted sums are 3x faster than a grouped conv on CPU, cuDNN is faster on CUDA
+        rowsum = xf[..., :-2] + xf[..., 1:-1] + xf[..., 2:]
+        blur = (
+            (rowsum[..., :-2, :] + rowsum[..., 1:-1, :] + rowsum[..., 2:, :]).add_(inner, alpha=4.0).mul_(1.0 / 13.0)
+        )
+    else:
+        kernel = torch.full((3, 3), 1.0 / 13.0, dtype=xf.dtype, device=x.device)
+        kernel[1, 1] = 5.0 / 13.0
+        blur = F.conv2d(xf, kernel.expand(c, 1, 3, 3), groups=c)
     blur = blur if x.is_floating_point() else blur.round_()
     out = xf.clone()
     out[..., 1:-1, 1:-1] = torch.lerp(blur, inner, _factor(f, x))
@@ -245,13 +252,15 @@ def erase(x, box, value, seed=None):
     return torch.where(mask.unsqueeze(1), new.to(x.dtype), x)
 
 
-def permute_channels(x, seed, on):
-    """Reorder the channels of the images with ``on`` set by a random permutation derived from their ``seed``."""
+def permute_channels(x, seed, on=None):
+    """Reorder the channels of the images with ``on`` set (all when ``None``) by a random permutation derived from their ``seed``."""
     from ..timeseries import _stateless_uniform
 
     b, c = x.shape[:2]
     u = _stateless_uniform(
         (b, c), device_param("seed", seed, device=x.device, dtype=torch.long), device=x.device, dtype=torch.float32
     )
-    order = torch.where(rows(on, x, "on", torch.bool).view(b, 1), u.argsort(1), torch.arange(c, device=x.device))
+    order = u.argsort(1)
+    if on is not None:
+        order = torch.where(rows(on, x, "on", torch.bool).view(b, 1), order, torch.arange(c, device=x.device))
     return x[torch.arange(b, device=x.device)[:, None], order]

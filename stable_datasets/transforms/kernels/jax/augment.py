@@ -187,10 +187,11 @@ def erase(x, box, value, seed=None):
     return jnp.where(mask[:, None], new.astype(x.dtype), x)
 
 
-def permute_channels(x, seed, on):
+def permute_channels(x, seed, on=None):
     b, c = x.shape[:2]
     order = jnp.argsort(stateless_uniform_jax((b, c), jnp.asarray(seed)), axis=1)
-    order = jnp.where(jnp.asarray(on)[:, None], order, jnp.arange(c))
+    if on is not None:
+        order = jnp.where(jnp.asarray(on)[:, None], order, jnp.arange(c))
     return x[jnp.arange(b)[:, None], order]
 
 

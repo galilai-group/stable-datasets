@@ -121,7 +121,7 @@ def to_unit_float(x):
 
     if x.is_floating_point():
         return x
-    return x.float().div(255) if x.dtype == torch.uint8 else x.float()
+    return x.float().div_(255) if x.dtype == torch.uint8 else x.float()
 
 
 def _is_torch_tensor(x: Any) -> bool:
