@@ -151,24 +151,29 @@ class BuilderRecipe:
             policy,
             images=layout.screens_images,
         )
+        refused: list[_NotLossless] = []
         if lossless:
-            layout, examples = self._lossless_layout(layout, examples)
+            layout, examples = self._lossless_layout(layout, examples, refused)
         try:
             layout.write(examples, self.features, shard_dir, storage_options=self.storage_options)
         except BaseException as error:
             if policy.tripped is not None and error is not policy.tripped:
                 raise policy.tripped from error
+            if refused and error is not refused[0]:
+                # Lance pulls the examples through the Arrow C Data interface and reports a Python exception raised
+                # there as an ``OSError`` of its own, so the original is what ``build`` has to see.
+                raise refused[0] from error
             raise
         finally:
             if policy.active:
                 policy.flush(shard_dir, self.storage_options)
 
-    def _lossless_layout(self, layout: Storage, examples):
+    def _lossless_layout(self, layout: Storage, examples, refused: list[_NotLossless]):
         """The canonical layout of a dataset of JPEGs: restart-coded, bit for bit the same pixels (about 1% more bytes),
         so a loader at any resolution reads it with the fast decode and nothing needs re-encoding later. A dataset
         whose first example is not a baseline JPEG (PNG, arrays) keeps the layout it had; one whose later example is
         not (progressive, rotated by EXIF, truncated, corrupt) raises ``_NotLossless`` and is built again as it was,
-        because re-coding such an image would change its pixels."""
+        because re-coding such an image would change its pixels. ``refused`` receives that exception as it is raised."""
         from ..codecs.jpeg_header import jpeg_header
         from ..storage.resized import ResizedImageStorage
         from ..storage.rows import RowStorage
@@ -196,7 +201,8 @@ class BuilderRecipe:
                         continue
                     header = jpeg_header(data) if isinstance(data, bytes | bytearray | memoryview) else None
                     if header is None or not header.plain_rgb:
-                        raise _NotLossless(name)
+                        refused.append(_NotLossless(name))
+                        raise refused[0]
                 yield key, example
 
         return ResizedImageStorage(), checked()

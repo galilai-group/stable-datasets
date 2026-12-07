@@ -103,6 +103,19 @@ class MixedPictures(_ImageBuilder):
             yield i, {"image": progressive(i) if i == 7 else jpeg(i), "label": i % 2}
 
 
+class LateMixedPictures(_ImageBuilder):
+    """The first thousand rows are all restart-codable, so Lance has already started writing when the odd one shows up."""
+
+    def _split_generators(self):
+        type(self).calls.append("generators")
+        return [SplitGenerator("train", {"n": 1100})]
+
+    def _iter_examples(self, n):
+        type(self).calls.append("iterate")
+        for i in range(n):
+            yield i, {"image": progressive(i) if i == 1050 else jpeg(i, size=(16, 12)), "label": i % 2}
+
+
 class Signals(_Builder):
     def _info(self):
         return DatasetInfo(features=Features({"x": Series("float32"), "label": ClassLabel(names=["a", "b"])}))
@@ -192,6 +205,18 @@ def test_datasets_that_cannot_be_recoded_losslessly_keep_their_layout_and_bytes(
     assert stored_images(ds)[7] == progressive(7) and stored_images(ds)[0] == jpeg(0)
     assert MixedPictures.calls == ["generators", "iterate", "iterate"], "built again as it was, nothing half written"
     assert len(stores(kw)) == 2
+
+
+def test_an_image_that_cannot_be_recoded_after_the_first_batch_still_falls_back_to_the_row_layout(kw):
+    """Lance reads the examples through the Arrow C Data interface and reports a Python exception raised there as its
+    own ``OSError``, so a refusal after the first record batch must not escape the build."""
+    LateMixedPictures.calls.clear()
+    ds = LateMixedPictures(split="train", **kw)
+    assert type(ds.storage) is RowStorage and len(ds) == 1100
+    images = stored_images(ds)
+    assert images[1050] == progressive(1050) and images[0] == jpeg(0, size=(16, 12))
+    assert LateMixedPictures.calls == ["generators", "iterate", "iterate"]
+    assert len(stores(kw)) == 1
 
 
 def test_materialize_of_an_unbuilt_dataset_is_one_pass_too(kw, tmp_path, prep_calls):
