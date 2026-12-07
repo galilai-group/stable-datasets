@@ -111,6 +111,15 @@ def _broadcast_batch_param(arr: np.ndarray, ndim: int, *, device, dtype=None, na
     return t.view(t.shape[0], *([1] * (ndim - 1)))
 
 
+def to_unit_float(x):
+    """``x`` as floats for arithmetic: uint8 (8-bit image data) is scaled to ``[0, 1]``, other dtypes are cast as is."""
+    import torch
+
+    if x.is_floating_point():
+        return x
+    return x.float().div(255) if x.dtype == torch.uint8 else x.float()
+
+
 def _is_torch_tensor(x: Any) -> bool:
     return hasattr(x, "device") and hasattr(x, "dtype") and hasattr(x, "shape") and not isinstance(x, np.ndarray)
 

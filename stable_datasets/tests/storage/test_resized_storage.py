@@ -97,7 +97,7 @@ def test_columns_option_converts_only_those(tmp_path):
 
 
 def _loader(ds, **kwargs):
-    tf = kwargs.pop("transforms", T.Compose(T.Normalize(mean=0.0, std=1.0)))
+    tf = kwargs.pop("transforms", T.Compose(T.Normalize(mean=0.0, std=1 / 255)))
     return ds.loader(4, transforms=tf, **kwargs)
 
 

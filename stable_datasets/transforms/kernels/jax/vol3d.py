@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from ._core import LayoutType, require_jax, to_jax_array
+from ._core import LayoutType, require_jax, to_jax_array, to_unit_float
 
 
 _VOL3D_CROP_JIT_CACHE: dict[tuple[Any, ...], Any] = {}
@@ -92,12 +92,14 @@ def _get_vol3d_crop_norm_jit(
                 cropped = jnp.where(fw_i, jnp.flip(cropped, axis=2), cropped)
 
             if apply_norm or per_sample_zscore:
-                y = cropped if jnp.issubdtype(cropped.dtype, jnp.floating) else cropped.astype(jnp.float32)
                 if apply_norm:
+                    y = to_unit_float(cropped)
                     if has_channel and mean.shape[0] > 1:
                         y = (y - mean[:, None, None, None]) / std[:, None, None, None]
                     else:
                         y = (y - mean[0]) / std[0]
+                else:
+                    y = cropped if jnp.issubdtype(cropped.dtype, jnp.floating) else cropped.astype(jnp.float32)
                 if per_sample_zscore:
                     reduce_axes = (-3, -2, -1)
                     mu = jnp.mean(y, axis=reduce_axes, keepdims=True)
@@ -278,7 +280,7 @@ def fast_jax_vol3d_chunk_crop_norm(
             _, jnp = require_jax()
             for src, tgt in zip(op.sources, op.targets):
                 x = to_jax_array(get_path(out, src))
-                y = x if jnp.issubdtype(x.dtype, jnp.floating) else x.astype(jnp.float32)
+                y = to_unit_float(x)
                 if len(op.mean) == 1:
                     res = (y - jnp.float32(op.mean[0])) / jnp.float32(op.std[0])
                 else:

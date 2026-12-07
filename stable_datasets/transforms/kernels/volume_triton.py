@@ -9,7 +9,7 @@ table; the kernel never synchronises with the host.
 
 The arena is bytes, so a chunk may start at any offset (a fetched buffer is not aligned); the kernel assembles each
 element from its bytes. ``Normalize`` (scalar mean and std) is fused with the exact rounding of the torch op: float32
-in float32, float16 stepwise in float16, integers through float32.
+in float32, float16 stepwise in float16, integers through float32 (uint8 scaled to [0, 1] first).
 
 ``TRITON_INTERPRET=1`` runs the same kernel on CPU tensors, which is how the CPU-only test suite checks it.
 """
@@ -130,6 +130,8 @@ def _kernel(interpret: bool):
             if KIND == 1:
                 t = (v.to(tl.float32) - mean).to(tl.float16)
                 v = tl.math.div_rn(t.to(tl.float32), std).to(tl.float16)
+            elif KIND == 3:
+                v = tl.math.div_rn(tl.math.div_rn(v.to(tl.float32), 255.0) - mean, std)
             else:
                 v = tl.math.div_rn(v.to(tl.float32) - mean, std)
         v = tl.where(ok, v, 0)

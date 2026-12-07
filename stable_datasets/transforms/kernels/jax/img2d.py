@@ -24,7 +24,7 @@ from typing import Any
 
 import numpy as np
 
-from ._core import LayoutType, convert_nchw_to_layout, require_jax, to_jax_array, to_numpy
+from ._core import LayoutType, convert_nchw_to_layout, require_jax, to_jax_array, to_numpy, to_unit_float
 
 
 # Compiled jax.jit caches keyed by static compile-time hyperparameters (zero retrace on repeated batches).
@@ -762,7 +762,7 @@ def run_trailing_ops_jax(ops, params, x, *, layout: LayoutType = "NHWC"):
         if isinstance(op, GaussianBlur):
             cur = jax_gaussian_blur(cur, p["sigma"], kernel_size=op.kernel_size, layout=layout)
         elif isinstance(op, Normalize):
-            y = cur if jnp.issubdtype(cur.dtype, jnp.floating) else cur.astype(jnp.float32)
+            y = to_unit_float(cur)
             if len(op.mean) == 1:
                 cur = (y - jnp.float32(op.mean[0])) / jnp.float32(op.std[0])
             else:

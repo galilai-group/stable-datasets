@@ -10,7 +10,7 @@ from typing import Any, Literal
 import numpy as np
 
 from ..regions import Regions
-from .base import Op, _broadcast_batch_param, _is_torch_tensor, _sizes, device_param
+from .base import Op, _broadcast_batch_param, _is_torch_tensor, _sizes, device_param, to_unit_float
 
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
@@ -474,7 +474,11 @@ class GaussianBlur(Op):
 
 @dataclass(frozen=True)
 class Normalize(Op):
-    """``(x - mean) / std`` per channel (or scalar across all elements for 1-channel/volumetric data)."""
+    """``(x - mean) / std`` per channel (or scalar across all elements for 1-channel/volumetric data).
+
+    ``uint8`` input is 8-bit image data and is scaled to ``[0, 1]`` first, as every resampling op and the fused view
+    kernels do, so ``Normalize(0.5, 0.5)`` maps a uint8 image to ``[-1, 1]``; other integer dtypes are cast unscaled.
+    """
 
     mean: tuple[float, ...] | float = field(default=MEAN)
     std: tuple[float, ...] | float = field(default=STD)
@@ -496,8 +500,7 @@ class Normalize(Op):
         object.__setattr__(self, "std", s)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-
-        t = x if x.is_floating_point() else x.float()
+        t = to_unit_float(x)
         if len(self.mean) == 1:
             return (t - self.mean[0]) / self.std[0]
         shape = [1] * t.ndim

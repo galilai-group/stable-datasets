@@ -52,6 +52,15 @@ def require_jax():
     return jax, jnp
 
 
+def to_unit_float(x):
+    """``x`` as float for arithmetic: uint8 (8-bit image data) is scaled to ``[0, 1]``, other dtypes are cast as is."""
+    _, jnp = require_jax()
+    if jnp.issubdtype(x.dtype, jnp.floating):
+        return x
+    y = x.astype(jnp.float32)
+    return y / jnp.float32(255) if x.dtype == jnp.uint8 else y
+
+
 def resolve_backend_layout(
     backend: str = "torch",
     layout: str | None = None,

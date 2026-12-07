@@ -21,7 +21,7 @@ import numpy as np
 from ...audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
 from ...ops import Normalize, PatchMask, PercentileScaler, ZScoreScaler
 from ...timeseries import ChannelMask, GaussianNoise, InstanceNorm1D, NanFill, Pad1D, RandomCrop1D, RandomScale
-from ._core import require_jax, stateless_randn_jax, stateless_uniform_jax, to_jax_array
+from ._core import require_jax, stateless_randn_jax, stateless_uniform_jax, to_jax_array, to_unit_float
 
 
 _MEL_FB_CACHE: dict[tuple[Any, ...], np.ndarray] = {}
@@ -850,8 +850,7 @@ def _run_1d_op_jax(op: Any, val: Any, p: Mapping[str, Any], *, key: str | None =
         op._require_fitted()
         return jax_percentile_scaler(val, op.q_low_, op.scale_, out_range=op.out_range, clip=op.clip)
     if isinstance(op, Normalize):
-        x = to_jax_array(val)
-        y = x if jnp.issubdtype(x.dtype, jnp.floating) else x.astype(jnp.float32)
+        y = to_unit_float(to_jax_array(val))
         if len(op.mean) == 1:
             return (y - jnp.float32(op.mean[0])) / jnp.float32(op.std[0])
         sh = [1] * y.ndim

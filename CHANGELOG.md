@@ -16,6 +16,10 @@ Detailed per-change notes for this release live in the git history; this is the 
 - `Solarize(threshold)` is a fraction of the full range in `[0, 1]` on every dtype (uint8 level `t` is `t / 255`), and a
   threshold outside it raises. `torchvision.transforms.RandomSolarize(128)` lowers to `Solarize(128 / 255)`, so it still
   inverts pixels after a resample has turned uint8 into floats.
+- `Normalize` scales `uint8` input to `[0, 1]` before `(x - mean) / std` on every path (reference, batched, fused view
+  and volume kernels, Triton, JAX), as the fused image kernels always did; before, the reference and volume paths
+  normalized the raw 0..255 values, so `Normalize(0.5, 0.5)` gave values up to 509. Other integer dtypes (`int16` CT
+  volumes) are cast unscaled.
 - Caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are gone.
 - `stable_datasets.framestore`, its extra and `SharedClipLoader` are removed; video and frame caches are read through
   the storage layouts (`VideoStorage`, `ds.loader()`).
