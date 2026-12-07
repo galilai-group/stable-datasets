@@ -9,7 +9,8 @@ Built from small primitives:
 
 Image augmentations beyond the fused crop / flip / color / blur kernels (``RandomRotation``, ``RandomAffine``,
 ``RandomPerspective``, ``RandomErasing``, ``RandomInvert``, ``RandomPosterize``, ``RandomEqualize``,
-``RandomAutocontrast``, ``RandomAdjustSharpness`` and ``RandomChannelPermutation``) are single ops that run batched on CPU and CUDA tensors and natively on ``jax.numpy`` arrays, each
+``RandomAutocontrast``, ``RandomAdjustSharpness``, ``RandomChannelPermutation``, ``GaussianNoise(time_axis=None)`` and
+``RandAugment``) are single ops that run batched on CPU and CUDA tensors and natively on ``jax.numpy`` arrays, each
 matching its ``torchvision.transforms.v2`` counterpart.
 
 Modalities: 2D images, video, 3D volumes, audio (``audio``), 1D time series (``timeseries``) and text / pre-tokenized
@@ -67,6 +68,7 @@ from .ops import (
     PatchMask2D,
     PatchMask3D,
     PercentileScaler,
+    RandAugment,
     RandomAdjustSharpness,
     RandomAffine,
     RandomAutocontrast,
@@ -139,6 +141,7 @@ __all__ = [
     "PercentileScaler",
     "PolarityInvert",
     "RGB",
+    "RandAugment",
     "RandomAdjustSharpness",
     "RandomAffine",
     "RandomApply",

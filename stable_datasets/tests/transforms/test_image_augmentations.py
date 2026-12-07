@@ -1,4 +1,4 @@
-"""Image augmentations (geometric, erasing, pixel ops, image ``GaussianNoise``).
+"""Image augmentations (geometric, erasing, pixel ops, image ``GaussianNoise``, ``RandAugment``).
 
 Every op is one class that runs per sample, batched on torch tensors (CPU; the CUDA loader path is exercised in
 ``test_augmentation_loaders``) and natively on JAX arrays. Checked here: single-sample vs batched equivalence, uint8 vs
@@ -13,6 +13,7 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
+from stable_datasets.transforms.ops.randaugment import _OPS
 
 
 tvF = pytest.importorskip("torchvision.transforms.v2.functional")
@@ -58,8 +59,10 @@ GENERIC = {
     "autocontrast": lambda: T.RandomAutocontrast(0.6),
     "sharpness": lambda: T.RandomAdjustSharpness(2.5, 0.6),
     "permutation": lambda: T.RandomChannelPermutation(0.6),
+    "randaugment": lambda: T.RandAugment(3, 12),
+    "randaugment-nearest": lambda: T.RandAugment(2, 20, interpolation="nearest"),
 }
-NEAREST_TIES = {"rotation-nearest": 0.03, "affine": 0.0}
+NEAREST_TIES = {"rotation-nearest": 0.03, "randaugment-nearest": 0.03, "affine": 0.0}
 DTYPES = [torch.uint8, torch.float32]
 
 
@@ -365,6 +368,75 @@ def test_series_gaussian_noise_mean_and_clip():
     clipped = T.GaussianNoise(1.0, clip=True)
     out = clipped.apply_batch_tensor(series, clipped.draw(np.random.default_rng(0), np.full((4, 1), 2000)))
     assert out.min() >= 0 and out.max() <= 1 and out.max() == 1
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# RandAugment
+# ---------------------------------------------------------------------------------------------------------------
+class _Forced:
+    """A generator stand-in whose first two ``integers`` draws pick the op index and the sign."""
+
+    def __init__(self, op_index: int, sign: int):
+        self.op_index, self.sign, self.calls = op_index, sign, 0
+
+    def integers(self, low, high, size):
+        self.calls += 1
+        return np.full(size, self.op_index if self.calls == 1 else int(self.sign < 0))
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("mode", ["bilinear", "nearest"])
+@pytest.mark.parametrize("magnitude", [0, 9, 30])
+def test_every_randaugment_op_matches_torchvision(dtype, mode, magnitude):
+    o = T.RandAugment(1, magnitude, 31, interpolation=mode)
+    ref = v2.RandAugment(1, magnitude, 31, interpolation=MODES[mode], fill=0)
+    xs = images(dtype, n=2)
+    shapes = np.full((2, 2), (H, W))
+    for k, name in enumerate(_OPS):
+        space_fn, signed = ref._AUGMENTATION_SPACE[name]
+        mags = space_fn(31, H, W)
+        for sign in (1, -1) if signed else (1,):
+            out = o.apply_batch_tensor(xs, o.draw(_Forced(k, sign), shapes))
+            value = 0.0 if mags is None else float(mags[magnitude]) * (sign if signed else 1)
+            for i in range(2):
+                want = ref._apply_image_or_video_transform(xs[i], name, value, MODES[mode], fill=ref._fill)
+                close(out[i], want, dtype=dtype, frac=0.03 if mode == "nearest" else 0.0)
+
+
+def test_randaugment_space_and_signature():
+    assert _OPS == (
+        "Identity", "ShearX", "ShearY", "TranslateX", "TranslateY", "Rotate",
+        "Brightness", "Color", "Contrast", "Sharpness", "Posterize", "Solarize", "AutoContrast", "Equalize",
+    )  # fmt: skip
+    o = T.RandAugment()
+    assert (o.num_ops, o.magnitude, o.num_magnitude_bins) == (2, 9, 31)
+    params = drawn(o, n=400)
+    assert set(np.unique(params["op"])) == set(range(14))
+    assert 0.4 < (params["sign"] < 0).mean() < 0.6
+
+
+def test_randaugment_applies_each_round_to_only_the_images_that_drew_it():
+    xs = images(torch.uint8, n=400)
+    o = T.RandAugment(2, 9)
+    params = drawn(o, n=400)
+    identity = (params["op"] == 0).all(axis=1)
+    out = o.apply_batch_tensor(xs, params)
+    assert identity.any()
+    assert torch.equal(out[torch.as_tensor(identity)], xs[torch.as_tensor(identity)])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        lambda: T.RandAugment(0),
+        lambda: T.RandAugment(2, 31),
+        lambda: T.RandAugment(2, -1),
+        lambda: T.RandAugment(interpolation="bicubic"),
+    ],
+)
+def test_randaugment_validates_its_arguments(bad):
+    with pytest.raises(ValueError):
+        bad()
 
 
 # ---------------------------------------------------------------------------------------------------------------

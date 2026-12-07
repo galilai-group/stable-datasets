@@ -23,6 +23,7 @@ from .photometric import (
     Solarize,
     _adjust_hue_torch,
 )
+from .randaugment import RandAugment
 from .spatial import CenterCrop, Flip, RandomCrop, RandomResizedCrop, Resize
 from .temporal import UniformTemporalSubsample, uniform_temporal_indices
 
@@ -42,6 +43,7 @@ __all__ = [
     "PatchMask3D",
     "PercentileScaler",
     "RGB",
+    "RandAugment",
     "RandomAdjustSharpness",
     "RandomAffine",
     "RandomAutocontrast",
