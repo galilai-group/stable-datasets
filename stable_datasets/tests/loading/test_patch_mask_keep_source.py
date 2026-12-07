@@ -524,3 +524,34 @@ def test_a_pushed_down_temporal_subsample_keeps_both_mask_paths_exact(tmp_path, 
         assert "tokens" not in ow
         assert torch.equal(ow["mask_visible"], keep["mask_visible"])
         torch.testing.assert_close(ow["video"], keep["tokens"], atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("modality", ["img2d", "video"])
+@pytest.mark.parametrize("mask", [{}, {"target": "patches"}], ids=["overwrite", "keep"])
+def test_a_to_image_after_the_crop_keeps_both_mask_paths_fused(modality, mask):
+    video = modality == "video"
+    lead = [T.UniformTemporalSubsample(4, source="video")] if video else []
+    src = {"source": "video"} if video else {}
+    tf = T.Compose(
+        *lead,
+        T.RandomResizedCrop(16, scale=(0.5, 1.0), **src),
+        T.ToImage(**src),
+        T.Normalize(**src),
+        T.PatchMask(8, keep_ratio=0.5, **({"tubelet_size": 2} if video else {}), **src, **mask),
+    )
+    sel, _, plan = select_view_fast(tf, device="cpu", modality=modality, reference=False)
+    bp = plan.branches[0]
+    assert sel is not None and sel.matched and (bp.gather is not None) is bool(mask)
+    wanted = ".dense_clips" if mask and video else ".dense_ssl" if mask else ".sparse_patches"
+    assert bp.signature[0] == modality + wanted
+
+    key = "video" if video else "image"
+    shape = (3, 8, 3, 24, 24) if video else (3, 3, 24, 24)
+    batch = {key: torch.randint(0, 256, shape, dtype=torch.uint8)}
+    compiled = compile_pipeline(tf, input_keys=[key], warn_fusion_breaks=False)
+    params = compiled.draw(np.random.default_rng(1), {key: np.tile([24, 24], (3, 1))})
+    ref = compiled.apply_batch(batch, params, reference=True)
+    got = compiled.apply_batch(batch, params)
+    assert got.keys() == ref.keys() >= {key, "mask_visible"} | set(mask.values())
+    for k in got:
+        torch.testing.assert_close(got[k], ref[k], atol=1e-4, rtol=1e-4)
