@@ -74,6 +74,28 @@ def op(request):
 # ---------------------------------------------------------------------------------------------------------------
 # One class, three execution paths
 # ---------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("rows", [1, 2, 4])
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_cache_blocked_cpu_batch_equals_whole_batch(op, dtype, rows, monkeypatch):
+    """The CPU path runs ``rows`` images at a time (the last chunk may be short) and gives the very same batch."""
+    _, o = op
+    xs, params = images(dtype), drawn(o)
+    monkeypatch.setattr(type(o), "block_bytes", None, raising=False)
+    whole = o.apply_batch_tensor(xs, params)
+    monkeypatch.setattr(type(o), "block_bytes", rows * xs[0].numel() * 4, raising=False)
+    assert torch.equal(o.apply_batch_tensor(xs, params), whole)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_cache_blocked_noise_equals_whole_batch(dtype, monkeypatch):
+    o = T.GaussianNoise((0.05, 0.2), p=0.7, mean=0.1, clip=True, time_axis=None)
+    xs, params = images(dtype), drawn(o)
+    monkeypatch.setattr(T.GaussianNoise, "block_bytes", None)
+    whole = o.apply_batch_tensor(xs, params)
+    monkeypatch.setattr(T.GaussianNoise, "block_bytes", 4 * xs[0].numel() * 4)
+    assert torch.equal(o.apply_batch_tensor(xs, params), whole)
+
+
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_single_sample_equals_batched(op, dtype):
     _, o = op

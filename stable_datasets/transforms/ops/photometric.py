@@ -344,6 +344,10 @@ class Solarize(Op):
         sol = params["solarize"]
         if not np.any(sol):
             return xs
+        if self.threshold == 0.0 and (xs.is_floating_point() or xs.dtype == torch.uint8):
+            from . import _pixel
+
+            return _pixel.invert(xs, sol, "solarize")
         mask = _broadcast_batch_param(sol, xs.ndim, device=xs.device, dtype=torch.bool, name="solarize")
         if xs.is_floating_point():
             return torch.where(mask & (xs >= self.threshold), 1.0 - xs, xs)
@@ -518,12 +522,12 @@ class Normalize(Op):
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
         t = to_unit_float(x)
         if len(self.mean) == 1:
-            return (t - self.mean[0]) / self.std[0]
+            return (t - self.mean[0]).div_(self.std[0])
         shape = [1] * t.ndim
         ax = self.channel_axis % t.ndim
         shape[ax] = len(self.mean)
         m, s = _channel_constants(self.mean, self.std, t.dtype, t.device)
-        return (t - m.view(*shape)) / s.view(*shape)
+        return (t - m.view(*shape)).div_(s.view(*shape))
 
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if _is_torch_tensor(xs):

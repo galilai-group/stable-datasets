@@ -43,6 +43,7 @@ class _Warp(_ImageOp):
 
     interpolation: str = field(default="bilinear", kw_only=True)
     fill: float | tuple[float, ...] = field(default=0, kw_only=True)
+    projective = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -65,6 +66,7 @@ class _Warp(_ImageOp):
                 self.interpolation,
                 self.fill,
                 "matrix" if rows is None else None,
+                self.projective,
             ),
         )
 
@@ -154,6 +156,7 @@ class RandomPerspective(_Warp):
 
     distortion_scale: float = 0.5
     p: float = 0.5
+    projective = True
 
     def __post_init__(self) -> None:
         super().__post_init__()

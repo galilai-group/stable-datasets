@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from .base import Op
+from .base import CPU_BLOCK_BYTES, Op
 from .photometric import Solarize
 
 
@@ -62,6 +62,7 @@ class _ImageOp(Op):
     target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
     default_source = "image"
     modalities = ("image",)
+    block_bytes = CPU_BLOCK_BYTES
 
     def __post_init__(self) -> None:
         self._validate_keys()
@@ -98,7 +99,7 @@ class _ImageOp(Op):
 
         if not (xs.is_floating_point() or xs.dtype == torch.uint8):
             raise TypeError(f"{type(self).__name__} takes uint8 or floating-point pixels, got {xs.dtype}")
-        return self._run(_pixel, xs, params)
+        return _pixel.blocked(xs, params, lambda part, sub: self._run(_pixel, part, sub), self.block_bytes)
 
     def apply_batch_jax(self, xs, params):
         from ..kernels.jax import augment
@@ -216,8 +217,7 @@ class RandomPosterize(_ImageOp):
         return {"on": rng.random(len(shapes)) < self.p}
 
     def _run(self, ns, xs, params):
-        on = params["on"]
-        return xs if not on.any() else ns.select(on, ns.posterize(xs, self.bits), xs)
+        return apply_to(ns, xs, params["on"], lambda sub, rows: ns.posterize(sub, self.bits))
 
 
 class _Switch(_ImageOp):
@@ -281,6 +281,7 @@ class RandomChannelPermutation(_ImageOp):
     p: float = 0.5
     pointwise = True
     preserves_origin = True
+    block_bytes = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -292,4 +293,4 @@ class RandomChannelPermutation(_ImageOp):
 
     def _run(self, ns, xs, params):
         on = params["on"]
-        return xs if not on.any() else ns.select(on, ns.permute_channels(xs, params["seed"]), xs)
+        return ns.permute_channels(xs, params["seed"], on) if on.any() else xs

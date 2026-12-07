@@ -45,12 +45,41 @@ def take(x, idx):
     return x.index_select(0, device_param(None, idx, device=x.device, dtype=torch.long))
 
 
-def put(x, idx, values):
-    return x.index_copy(0, device_param(None, idx, device=x.device, dtype=torch.long), values.to(x.dtype))
+def put(x, idx, values, *, inplace: bool = False):
+    """``x`` with the samples ``idx`` replaced by ``values``; written into ``x`` itself when ``inplace``."""
+    idx = device_param(None, idx, device=x.device, dtype=torch.long)
+    return (x.index_copy_ if inplace else x.index_copy)(0, idx, values.to(x.dtype))
+
+
+def copy(x):
+    return x.clone()
+
+
+def blocked(xs, params, run, block_bytes: int | None):
+    """``run(images, params)`` on a CPU batch in chunks of about ``block_bytes`` of float32 pixels, joined into one batch.
+
+    A full batch is far larger than the CPU caches, so every pass of a multi-step op streams it from memory; a chunk
+    stays cache-resident across the passes. Devices keep the whole batch, which is what they want.
+    """
+    n = len(xs)
+    step = n if block_bytes is None else max(1, block_bytes // (xs[0].numel() * 4))
+    if xs.device.type != "cpu" or n <= step:
+        return run(xs, params)
+    chunks, outs = [], []
+    for a in range(0, n, step):
+        sub = {
+            k: v[a : a + step] if isinstance(v, np.ndarray) and v.ndim and len(v) == n else v
+            for k, v in params.items()
+        }
+        chunks.append(xs[a : a + step])
+        outs.append(run(chunks[-1], sub))
+    return xs if all(o is c for o, c in zip(outs, chunks)) else torch.cat(outs)
 
 
 def _factor(f, x):
-    return float(f) if np.ndim(f) == 0 else rows(f, x, dtype=torch.float32)
+    return (
+        float(f) if np.ndim(f) == 0 else rows(f, x, dtype=torch.float64 if x.dtype == torch.float64 else torch.float32)
+    )
 
 
 def _gray(x):
@@ -84,33 +113,40 @@ def saturation(x, f):
 
 def sharpness(x, f):
     """Blend with the 3x3 ``[[1, 1, 1], [1, 5, 1], [1, 1, 1]] / 13`` blur; the one-pixel border keeps its value."""
-    c, h, w = x.shape[1:]
+    h, w = x.shape[2:]
     if h <= 2 or w <= 2:
         return x
     xf = _levels(x)
-    tap, centre = 1.0 / 13.0, 5.0 / 13.0
-    kernel = torch.full((3, 3), tap, dtype=xf.dtype, device=x.device)
-    kernel[1, 1] = centre
-    blur = F.conv2d(xf, kernel.expand(c, 1, 3, 3), groups=c)
-    blur = blur if x.is_floating_point() else blur.round()
     inner = xf[..., 1:-1, 1:-1]
+    rowsum = xf[..., :-2] + xf[..., 1:-1] + xf[..., 2:]
+    blur = (rowsum[..., :-2, :] + rowsum[..., 1:-1, :] + rowsum[..., 2:, :]).add_(inner, alpha=4.0).mul_(1.0 / 13.0)
+    blur = blur if x.is_floating_point() else blur.round_()
     out = xf.clone()
-    out[..., 1:-1, 1:-1] = inner + (blur - inner) * (1.0 - _factor(f, x))
-    return _cast(out.clamp(0, _bound(x)), x)
+    out[..., 1:-1, 1:-1] = torch.lerp(blur, inner, _factor(f, x))
+    return _cast(out.clamp_(0, _bound(x)), x)
 
 
 def autocontrast(x):
     """Stretch each channel of each image to the full range; a constant channel is left as it is."""
-    xf = _levels(x)
-    lo, hi = xf.amin((2, 3), keepdim=True), xf.amax((2, 3), keepdim=True)
+    lo, hi = _levels(x.amin((2, 3), keepdim=True)), _levels(x.amax((2, 3), keepdim=True))
     flat = hi == lo
     scale = torch.where(flat, torch.ones_like(hi), (hi - lo) * (1.0 / _bound(x)))
-    return _cast(((xf - torch.where(flat, torch.zeros_like(lo), lo)) / scale).clamp(0, _bound(x)), x)
+    out = _levels(x) - torch.where(flat, torch.zeros_like(lo), lo)
+    return _cast(out.div_(scale).clamp_(0, _bound(x)), x)
 
 
 def solarize(x, threshold: float):
     """Invert the pixels at or above ``threshold``, a fraction of the full range."""
     return torch.where(x >= threshold * _bound(x), (1.0 - x) if x.is_floating_point() else (255 - x), x)
+
+
+def invert(x, on, name: str | None = None):
+    """The samples with ``on`` set inverted (``1 - x`` / ``255 - x``), in one pass over the batch."""
+    flip = rows(on, x, name, torch.bool)
+    if x.is_floating_point():
+        flip = flip.to(x.dtype)
+        return torch.addcmul(flip, x, 1 - 2 * flip)
+    return x ^ (flip.to(torch.uint8) * 255)
 
 
 def posterize(x, bits: int):
@@ -124,39 +160,56 @@ def posterize(x, bits: int):
 def equalize(x):
     """Histogram equalization of every channel of every image, with PIL's lookup table."""
     b, c, h, w = x.shape
-    flat = (x if not x.is_floating_point() else (x * 255.999).to(torch.uint8)).reshape(b * c, h * w).long()
-    hist = torch.zeros(b * c, 256, dtype=torch.long, device=x.device).scatter_add_(1, flat, torch.ones_like(flat))
+    planes = b * c
+    levels = x if not x.is_floating_point() else (x * 255.999).to(torch.uint8)
+    cpu = x.device.type == "cpu"
+    wide = torch.int32 if cpu else torch.long  # CPU bincount takes int32; CUDA scatter_add_ takes int64 only
+    offset = torch.arange(0, planes * 256, 256, dtype=wide, device=x.device)
+    index = levels.reshape(planes, h * w).to(wide).add_(offset[:, None]).view(-1)
+    if cpu:
+        hist = torch.bincount(index, minlength=planes * 256)
+    else:  # on CUDA bincount reads back the largest bin to size its output, a host sync
+        hist = torch.zeros(planes * 256, dtype=torch.long, device=x.device)
+        hist.scatter_add_(0, index, torch.ones(1, dtype=torch.long, device=x.device).expand(index.numel()))
+    hist = hist.view(planes, 256)
     cum = hist.cumsum(1)
     step = (h * w - hist.gather(1, cum.argmax(1, keepdim=True))) // 255
-    lut = ((cum[:, :-1] + step // 2) // step.clamp(min=1)).clamp(0, 255)
-    equalized = F.pad(lut, (1, 0)).gather(1, flat)
-    out = torch.where(step != 0, equalized, flat).reshape(b, c, h, w).to(torch.uint8)
+    lut = F.pad(((cum[:, :-1] + step // 2) // step.clamp(min=1)).clamp(0, 255), (1, 0))
+    identity = torch.arange(256, device=x.device).expand(planes, 256)
+    lut = torch.where(step != 0, lut, identity).to(torch.uint8)
+    out = lut.view(-1).index_select(0, index).view(b, c, h, w)
     return out if not x.is_floating_point() else out.to(x.dtype) / 255.0
 
 
-def warp(x, matrix, interpolation: str = "bilinear", fill=(0.0,), name: str | None = "matrix"):
+def warp(x, matrix, interpolation: str = "bilinear", fill=(0.0,), name: str | None = "matrix", projective=False):
     """Resample every image through its ``(3, 3)`` ``matrix``, which maps output pixel coordinates to input ones.
 
     Coordinates are pixel-centre units with the origin at the image centre. Pixels sampled from outside the image take
-    ``fill`` (a fraction of full range, one value or one per channel), blended in by coverage when bilinear.
+    ``fill`` (a fraction of full range, one value or one per channel), blended in by coverage when bilinear. The last
+    row of an affine ``matrix`` is ``(0, 0, 1)``; set ``projective`` when it is not.
     """
     b, c, h, w = x.shape
     dt = x.dtype if x.dtype in (torch.float32, torch.float64) else torch.float32
     dev = x.device
-    ys = torch.arange(h, device=dev, dtype=dt) - (h - 1) / 2
-    xs = torch.arange(w, device=dev, dtype=dt) - (w - 1) / 2
-    base = torch.stack((xs.expand(h, w), ys[:, None].expand(h, w), torch.ones(h, w, device=dev, dtype=dt)), -1)
-    pts = base.reshape(1, h * w, 3) @ device_param(name, matrix, device=dev, dtype=dt).transpose(1, 2)
-    scale = torch.tensor((w / 2, h / 2), device=dev, dtype=dt)
-    grid = (pts[..., :2] / pts[..., 2:] / scale).reshape(b, h, w, 2)
-    img = torch.cat((_levels(x).to(dt), torch.ones(b, 1, h, w, device=dev, dtype=dt)), 1)
-    out = F.grid_sample(img, grid, mode=interpolation, padding_mode="zeros", align_corners=False)
-    out, cover = out[:, :-1], out[:, -1:]
+    m = device_param(name, matrix, device=dev, dtype=dt)
+    if projective:
+        ys = torch.arange(h, device=dev, dtype=dt) - (h - 1) / 2
+        xs = torch.arange(w, device=dev, dtype=dt) - (w - 1) / 2
+        base = torch.stack((xs.expand(h, w), ys[:, None].expand(h, w), torch.ones(h, w, device=dev, dtype=dt)), -1)
+        pts = base.reshape(1, h * w, 3) @ m.transpose(1, 2)
+        scale = torch.tensor((w / 2, h / 2), device=dev, dtype=dt)
+        grid = (pts[..., :2] / pts[..., 2:] / scale).reshape(b, h, w, 2)
+    else:
+        to_unit = torch.tensor(((1, h / w, 2 / w), (w / h, 1, 2 / h)), device=dev, dtype=dt)
+        grid = F.affine_grid(m[:, :2] * to_unit, (b, c, h, w), align_corners=False)
+    out = F.grid_sample(_levels(x).to(dt), grid, mode=interpolation, padding_mode="zeros", align_corners=False)
+    cover = F.grid_sample(torch.ones(b, 1, h, w, device=dev, dtype=dt), grid, mode=interpolation, align_corners=False)
     fill_t = torch.tensor(fill, device=dev, dtype=dt).view(1, -1, 1, 1) * _bound(x)
-    out = torch.where(cover < 0.5, fill_t, out) if interpolation == "nearest" else (out - fill_t) * cover + fill_t
+    inside = (cover >= 0.5).to(dt) if interpolation == "nearest" else cover
+    out = torch.lerp(fill_t, out, inside) if any(fill) else out.mul_(inside)
     if x.is_floating_point():
         return out.to(x.dtype)
-    return out.round().clamp(0, 255).to(x.dtype)
+    return out.round_().clamp_(0, 255).to(x.dtype)
 
 
 def erase(x, box, value, seed=None):
@@ -165,6 +218,14 @@ def erase(x, box, value, seed=None):
     from ..timeseries import _stateless_randn
 
     b, c, h, w = x.shape
+    if b == 1 and value is not None:
+        top, left, height, width = (int(v) for v in box[0])
+        fill = torch.tensor(value, device=x.device, dtype=torch.float32).view(1, -1, 1, 1) * _bound(x)
+        out = x.clone()
+        out[..., top : top + height, left : left + width] = (fill if x.is_floating_point() else fill.round()).to(
+            x.dtype
+        )
+        return out
     bx = device_param("box", box, device=x.device, dtype=torch.long)
     row = torch.arange(h, device=x.device).view(1, h, 1)
     col = torch.arange(w, device=x.device).view(1, 1, w)
@@ -184,12 +245,13 @@ def erase(x, box, value, seed=None):
     return torch.where(mask.unsqueeze(1), new.to(x.dtype), x)
 
 
-def permute_channels(x, seed):
-    """Reorder the channels of every image by a random permutation derived from its ``seed``."""
+def permute_channels(x, seed, on):
+    """Reorder the channels of the images with ``on`` set by a random permutation derived from their ``seed``."""
     from ..timeseries import _stateless_uniform
 
-    b, c, h, w = x.shape
+    b, c = x.shape[:2]
     u = _stateless_uniform(
         (b, c), device_param("seed", seed, device=x.device, dtype=torch.long), device=x.device, dtype=torch.float32
     )
-    return x.gather(1, u.argsort(1).view(b, c, 1, 1).expand(b, c, h, w))
+    order = torch.where(rows(on, x, "on", torch.bool).view(b, 1), u.argsort(1), torch.arange(c, device=x.device))
+    return x[torch.arange(b, device=x.device)[:, None], order]

@@ -46,8 +46,13 @@ def take(x, idx):
     return x[jnp.asarray(idx)]
 
 
-def put(x, idx, values):
+def put(x, idx, values, *, inplace: bool = False):
+    del inplace
     return x.at[jnp.asarray(idx)].set(values.astype(x.dtype))
+
+
+def copy(x):
+    return x
 
 
 def _factor(f, x):
@@ -127,8 +132,8 @@ def equalize(x):
     return out if not _is_float(x) else out.astype(x.dtype) / 255.0
 
 
-def warp(x, matrix, interpolation="bilinear", fill=(0.0,), name=None):
-    del name
+def warp(x, matrix, interpolation="bilinear", fill=(0.0,), name=None, projective=False):
+    del name, projective
     b, c, h, w = x.shape
     dt = x.dtype if x.dtype in (jnp.float32, jnp.float64) else jnp.float32
     ys = jnp.arange(h, dtype=dt) - (h - 1) / 2
@@ -182,10 +187,11 @@ def erase(x, box, value, seed=None):
     return jnp.where(mask[:, None], new.astype(x.dtype), x)
 
 
-def permute_channels(x, seed):
-    b, c, h, w = x.shape
+def permute_channels(x, seed, on):
+    b, c = x.shape[:2]
     order = jnp.argsort(stateless_uniform_jax((b, c), jnp.asarray(seed)), axis=1)
-    return jnp.take_along_axis(x, jnp.broadcast_to(order[:, :, None, None], x.shape), 1)
+    order = jnp.where(jnp.asarray(on)[:, None], order, jnp.arange(c))
+    return x[jnp.arange(b)[:, None], order]
 
 
 def gaussian_noise(x, std, mean, seed, clip, scale_uint8):

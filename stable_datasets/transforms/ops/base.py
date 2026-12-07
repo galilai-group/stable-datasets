@@ -75,6 +75,10 @@ def staged_params(tensors: Mapping[str, Any] | None) -> Iterator[None]:
         _STAGED.reset(token)
 
 
+CPU_BLOCK_BYTES = 1 << 20
+"""Float32 bytes of the pixels an image op works on at a time on CPU: about one L2 cache (see ``_pixel.blocked``)."""
+
+
 def device_param(name: str | None, arr: Any, *, device: Any, dtype=None):
     """``arr`` as a tensor on ``device``: the pre-staged slice named ``name`` when a batch stager provided one, else a
     fresh ``torch.as_tensor`` upload.

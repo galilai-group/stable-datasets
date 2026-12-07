@@ -46,6 +46,7 @@ class RandAugment(_Warp):
     num_ops: int = 2
     magnitude: int = 9
     num_magnitude_bins: int = 31
+    block_bytes = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -111,10 +112,12 @@ class RandAugment(_Warp):
         return getattr(ns, name.lower())(sub)
 
     def _run(self, ns, xs, params):
-        cur = xs
+        cur = ns.copy(xs)
         for r in range(self.num_ops):
             for k, name in enumerate(_OPS[1:], 1):
                 rows = np.flatnonzero(params["op"][:, r] == k)
                 if rows.size:
-                    cur = ns.put(cur, rows, self._apply_one(ns, ns.take(cur, rows), name, params, rows, r))
+                    cur = ns.put(
+                        cur, rows, self._apply_one(ns, ns.take(cur, rows), name, params, rows, r), inplace=True
+                    )
         return cur

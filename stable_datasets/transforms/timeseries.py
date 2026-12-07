@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from .ops import Op, _broadcast_batch_param, _is_torch_tensor, device_param
-from .ops.base import to_unit_float
+from .ops.base import CPU_BLOCK_BYTES, to_unit_float
 from .regions import Regions
 
 
@@ -183,11 +183,11 @@ _INDEX_CACHE_MAX = 1 << 22
 
 def _fmix32_(z):
     """MurmurHash3's 32-bit finalizer, in place on an int32 tensor (the same bits as :func:`_mix32`)."""
-    z.bitwise_xor_((z >> 16) & 0xFFFF)
+    z.bitwise_xor_((z >> 16).bitwise_and_(0xFFFF))
     z.mul_(_I32_M1)
-    z.bitwise_xor_((z >> 13) & 0x7FFFF)
+    z.bitwise_xor_((z >> 13).bitwise_and_(0x7FFFF))
     z.mul_(_I32_M2)
-    z.bitwise_xor_((z >> 16) & 0xFFFF)
+    z.bitwise_xor_((z >> 16).bitwise_and_(0xFFFF))
     return z
 
 
@@ -195,7 +195,7 @@ def _hash_to_unit(h):
     """float32 ``(h + 0.5) / 2**32`` of the unsigned value whose bits are the int32 tensor ``h`` (consumes ``h``)."""
     import torch
 
-    return (h.to(torch.int64) & _MASK32).to(torch.float32).add_(0.5).mul_(1.0 / 4294967296.0)
+    return h.to(torch.int64).bitwise_and_(_MASK32).to(torch.float32).add_(0.5).mul_(1.0 / 4294967296.0)
 
 
 def _noise_index_products(half: int, device):
@@ -225,14 +225,15 @@ def _seed_words(seeds, device):
     return (s & _MASK32).to(torch.int32), ((s + _NOISE_SALT) & _MASK32).to(torch.int32)
 
 
-def _box_muller(k1, k2):
-    """``(r cos(theta), r sin(theta))`` for the two hash words ``k1``, ``k2`` (consumed)."""
+def _box_muller(k1, k2, out=(None, None)):
+    """``(r cos(theta), r sin(theta))`` for the two hash words ``k1``, ``k2`` (consumed), written into ``out``."""
     import torch
 
     u1 = _hash_to_unit(_fmix32_(k1))
     theta = _hash_to_unit(_fmix32_(k2)).mul_(2.0 * math.pi)
     r = torch.log(u1).mul_(-2.0).sqrt_()
-    return r * torch.cos(theta), r * torch.sin(theta)
+    cos, sin = torch.cos(theta, out=out[0]), torch.sin(theta, out=out[1])
+    return cos.mul_(r), sin.mul_(r)
 
 
 def _stateless_randn(shape: tuple[int, ...], seeds, *, device, dtype):
@@ -252,9 +253,9 @@ def _stateless_randn(shape: tuple[int, ...], seeds, *, device, dtype):
     half = (per_sample + 1) // 2
     c1, c2 = _noise_index_products(half, device)
     s1, s2 = _seed_words(seeds, device)
-    cos, sin = _box_muller(s1.unsqueeze(1) ^ c1, s2.unsqueeze(1) ^ c2)
-    z = torch.cat([cos, sin], dim=1)[:, :per_sample]
-    return z.reshape(shape[1:] if scalar else shape).to(dtype=dtype)
+    z = torch.empty(b, 2 * half, device=device, dtype=torch.float32)
+    _box_muller(s1.unsqueeze(1) ^ c1, s2.unsqueeze(1) ^ c2, (z[:, :half], z[:, half:]))
+    return z[:, :per_sample].reshape(shape[1:] if scalar else shape).to(dtype=dtype)
 
 
 def _stateless_randn_at(flat_index, per_sample: int, seeds, *, dtype):
@@ -844,6 +845,7 @@ class GaussianNoise(Op):
     ndim = 1
     pointwise = True
     preserves_origin = True
+    block_bytes = CPU_BLOCK_BYTES
 
     @property
     def default_source(self) -> str:
@@ -913,8 +915,10 @@ class GaussianNoise(Op):
         active = (stds != 0.0) | (False if means is None else means != 0.0)
         if not batched:
             return noisy.clamp(0, 1) if active else y
+        if active.all():
+            return noisy.clamp_(0, 1)
         mask = _broadcast_batch_param(active, y.ndim, device=y.device, dtype=torch.bool)
-        return torch.where(mask, noisy.clamp(0, 1), y)
+        return torch.where(mask, noisy.clamp_(0, 1), y)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
         import torch
@@ -934,6 +938,13 @@ class GaussianNoise(Op):
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if not _is_torch_tensor(xs) or xs.shape[0] == 0:
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        if self.time_axis is None:
+            from .ops import _pixel
+
+            return _pixel.blocked(xs, params, self._noisy_batch, self.block_bytes)
+        return self._noisy_batch(xs, params)
+
+    def _noisy_batch(self, xs, params):
         import torch
 
         y = self._float(xs)
@@ -941,11 +952,10 @@ class GaussianNoise(Op):
         if not np.any(stds != 0.0) and (means is None or not np.any(means != 0.0)):
             return y
         seed_t = device_param("seed", params["seed"], dtype=torch.int64, device=y.device)
-        noise = _stateless_randn(tuple(y.shape), seed_t, device=y.device, dtype=y.dtype)
-        sig_t = _broadcast_batch_param(stds, y.ndim, device=y.device, dtype=y.dtype, name="std")
-        noisy = y + noise * sig_t
+        noisy = _stateless_randn(tuple(y.shape), seed_t, device=y.device, dtype=y.dtype)
+        noisy.mul_(_broadcast_batch_param(stds, y.ndim, device=y.device, dtype=y.dtype, name="std")).add_(y)
         if means is not None:
-            noisy = noisy + _broadcast_batch_param(means, y.ndim, device=y.device, dtype=y.dtype, name="mean")
+            noisy.add_(_broadcast_batch_param(means, y.ndim, device=y.device, dtype=y.dtype, name="mean"))
         return self._finish(y, noisy, stds, means, batched=True)
 
     def apply_batch_jax(self, xs, params):
