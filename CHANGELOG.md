@@ -20,6 +20,10 @@ Detailed per-change notes for this release live in the git history; this is the 
   and volume kernels, Triton, JAX), as the fused image kernels always did; before, the reference and volume paths
   normalized the raw 0..255 values, so `Normalize(0.5, 0.5)` gave values up to 509. Other integer dtypes (`int16` CT
   volumes) are cast unscaled.
+- `Resize(int)` sets the shorter edge to the size and keeps the aspect ratio, as `torchvision`'s `Resize` does (it made a
+  square before); `Resize((h, w))` is still exact. A batch whose images resize to different shapes comes back as a list
+  of exact outputs instead of a stacked tensor. `torchvision.transforms.Resize(256)` now lowers to it instead of
+  falling back (a `max_size` still falls back). `derive` sizes a stored image's `max_side` from the longer edge.
 - Caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are gone.
 - `stable_datasets.framestore`, its extra and `SharedClipLoader` are removed; video and frame caches are read through
   the storage layouts (`VideoStorage`, `ds.loader()`).

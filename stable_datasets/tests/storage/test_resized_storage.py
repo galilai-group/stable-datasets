@@ -114,6 +114,26 @@ def test_loader_decodes_the_stored_pixels(tmp_path):
             assert batch["label"][row].item() == record % 3
 
 
+def test_loader_resizes_the_shorter_edge_and_returns_each_aspect_ratio_as_it_is(tmp_path):
+    sizes = [(48, 36), (36, 48), (40, 40), (60, 30)] * 3
+    rows = [{"image": png(i, sizes[i]), "label": i % 3, "id": i} for i in range(12)]
+    meta = ResizedImageStorage().write(enumerate(rows), FEATURES, str(tmp_path / "mixed"))
+    opened = open_cache(meta.cache_dir, FEATURES)
+    ds = StableDataset(
+        features=FEATURES,
+        info=DatasetInfo(features=FEATURES),
+        backend=opened.backend,
+        num_rows=opened.num_rows,
+        storage=opened.storage,
+    )
+    batches = list(_loader(ds, transforms=T.Compose(T.Resize(16), T.Normalize())))
+    assert [[tuple(t.shape) for t in b["image"]] for b in batches] == [
+        [(3, 16, 21), (3, 21, 16), (3, 16, 16), (3, 16, 32)]
+    ] * 3
+    square = list(_loader(ds, transforms=T.Compose(T.Resize((16, 16)))))
+    assert all(tuple(b["image"].shape) == (4, 3, 16, 16) for b in square)
+
+
 def test_loader_applies_a_fused_view_chain_and_is_seed_deterministic(tmp_path):
     ds = build(tmp_path, ResizedImageStorage(max_side=32), size=(48, 36))
     tf = T.Compose(T.RandomResizedCrop(16, scale=(0.3, 0.9)), T.Flip(p=0.5), T.Normalize())

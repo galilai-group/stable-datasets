@@ -106,8 +106,8 @@ def _min_scale_ratios_for_node(node: Any, params: Any, in_shapes: np.ndarray) ->
         crop_w = np.maximum(boxes[:, 3] - boxes[:, 1], 0.0)
         return np.minimum(crop_h / float(out_h), crop_w / float(out_w))
     if isinstance(node, Resize):
-        out_h, out_w = (node.size, node.size) if isinstance(node.size, int) else (node.size[0], node.size[1])
-        return np.minimum(in_shapes[:, 0] / float(out_h), in_shapes[:, 1] / float(out_w))
+        out = node.out_shape({}, np.rint(in_shapes).astype(np.int64))
+        return np.minimum(in_shapes[:, 0] / out[:, 0], in_shapes[:, 1] / out[:, 1])
     if isinstance(node, MultiView):
         branch_params = params["branches"]
         ratios = np.full(n, np.inf, dtype=np.float64)

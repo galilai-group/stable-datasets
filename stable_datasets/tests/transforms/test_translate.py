@@ -233,10 +233,6 @@ def test_real_torchaudio_vol_lowers_to_random_gain_and_matches_exactly(kwargs):
 # Never silently mis-translate: unsupported parameters fall back to a plain callable + FusionBreakWarning
 # ---------------------------------------------------------------------------------------------------------------
 UNSUPPORTED = [
-    (
-        ("Resize", {"size": 256, "interpolation": _Mode("bilinear"), "max_size": None, "antialias": True}),
-        "shorter edge",
-    ),
     (("Resize", {"size": [8, 8], "interpolation": _Mode("bilinear"), "max_size": 64, "antialias": True}), "max_size"),
     (
         ("Resize", {"size": [8, 8], "interpolation": _Mode("bilinear"), "max_size": None, "antialias": False}),
@@ -467,7 +463,7 @@ def test_real_torchvision_deterministic_ops_match_torchvision_numerically(tv):
 
 
 def test_real_torchvision_unsupported_ops_fall_back_and_still_run(tv):
-    for ext in (tv.Resize(24), tv.RandomCrop(8, padding=2), tv.Grayscale(1)):
+    for ext in (tv.Resize(24, max_size=30), tv.RandomCrop(8, padding=2), tv.Grayscale(1)):
         with pytest.warns(T.FusionBreakWarning, match="not lowered to a native op"):
             tf = T.Compose(ext)
             tf.explain()

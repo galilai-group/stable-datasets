@@ -17,7 +17,8 @@ Rules, per layout, with the number each setting comes from in ``Derived.reasons`
 * ``VideoStorage.keyint``: the clip stride (at least a quarter of the clip's frames) as a power of two, times
   ``unit_scale``, up to 64; ``codec="jpeg"`` when a ``PatchMask`` decodes sparse blocks.
 * ``ResizedImageStorage.max_side``: the largest resize target (a ``RandomResizedCrop`` gets headroom for its
-  zoom: ``1 / sqrt(mean scale)``) in multiples of 16; None when the first spatial op is a crop at native size.
+  zoom: ``1 / sqrt(mean scale)``; a shorter-edge ``Resize(int)`` the longer edge it gives the typical shapes) in
+  multiples of 16; None when the first spatial op is a crop at native size.
 """
 
 from __future__ import annotations
@@ -64,6 +65,7 @@ class PipelineFacts:
     crops: tuple[tuple[int, ...], ...] = ()
     resize_side: int | None = None
     zoom_headroom: float = 1.0
+    resize_aspect: float = 1.0
     arrays: int = 1
     sparse: bool = False
     shapes: tuple[tuple[int, ...], ...] = field(default=(), repr=False)
@@ -74,30 +76,36 @@ class PipelineFacts:
         return int(max(self.region)) if self.region else 0
 
 
-def _first_spatial_side(node: Any) -> tuple[int | None, float]:
-    """``(side, headroom)`` the stored image must keep for the first spatial op of ``node``: a resize or random resized
-    crop names it; a crop (or nothing spatial) means native resolution, ``(None, 1.0)``."""
+def _first_spatial_side(node: Any, shapes: np.ndarray) -> tuple[int | None, float, float]:
+    """``(side, headroom, aspect)`` the stored image must keep for the first spatial op of ``node``: a resize or random
+    resized crop names ``side``; a crop (or nothing spatial) means native resolution, ``(None, 1.0, 1.0)``.
+
+    ``aspect`` is the longer-to-shorter edge ratio of a shorter-edge ``Resize(int)`` over ``shapes`` (1 otherwise): a
+    video's ``short_edge`` is ``side``, an image's longest edge is ``side * aspect``."""
     from ...transforms import Compose, MultiView, RandomApply, RandomChoice, RandomResizedCrop, Resize
     from ...transforms.node import Node
 
     if isinstance(node, RandomResizedCrop):
         side = max(node._out_hw())
         lo, hi = node.scale
-        return side, float(min(max(1.0 / math.sqrt(max((lo + hi) / 2, 1e-6)), 1.0), 2.0))
+        return side, float(min(max(1.0 / math.sqrt(max((lo + hi) / 2, 1e-6)), 1.0), 2.0)), 1.0
     if isinstance(node, Resize):
-        size = (node.size, node.size) if isinstance(node.size, int) else node.size
-        return int(max(size)), 1.0
+        if isinstance(node.size, int):
+            out = node.out_shape({}, shapes[:, -2:])
+            return node.size, 1.0, float(out.max(axis=1).max()) / node.size
+        return int(max(node.size)), 1.0, 1.0
     if isinstance(node, Compose):
         for op in node.ops:
             if isinstance(op, Node) and not (getattr(op, "pointwise", False) or type(op).__name__ == "Flip"):
-                return _first_spatial_side(op)
-        return None, 1.0
+                return _first_spatial_side(op, shapes)
+        return None, 1.0, 1.0
     if isinstance(node, (MultiView, RandomApply, RandomChoice)):
-        found = [_first_spatial_side(child) for child in node.children()]
-        if not found or any(side is None for side, _ in found):
-            return None, 1.0
-        return max(found, key=lambda sh: sh[0] * sh[1])
-    return None, 1.0
+        found = [_first_spatial_side(child, shapes) for child in node.children()]
+        if not found or any(side is None for side, _, _ in found):
+            return None, 1.0, 1.0
+        side, headroom, _ = max(found, key=lambda sh: sh[0] * sh[1])
+        return side, headroom, max(aspect for _, _, aspect in found)
+    return None, 1.0, 1.0
 
 
 def inspect_pipeline(
@@ -131,7 +139,7 @@ def inspect_pipeline(
     params = _chain_draw(node, rng, drawn)
     boxes = _chain_regions(node, params, drawn).bounding_boxes(drawn)
     extent = boxes[:, ndim:] - boxes[:, :ndim]
-    side, headroom = _first_spatial_side(node)
+    side, headroom, aspect = _first_spatial_side(node, base)
     sources = {s for n in nodes if isinstance(n, (RandomCrop, CenterCrop)) for s in getattr(n, "sources", ())}
     return PipelineFacts(
         modality=modality,
@@ -140,6 +148,7 @@ def inspect_pipeline(
         crops=crops,
         resize_side=side,
         zoom_headroom=headroom,
+        resize_aspect=aspect,
         arrays=max(len(sources), 1),
         sparse=sparse,
         shapes=tuple(tuple(int(v) for v in row) for row in base),
@@ -257,18 +266,23 @@ def _video(facts: PipelineFacts, profile: StorageProfile, *, frames=16, stride=1
     return VideoStorage(codec="h264", keyint=int(keyint), short_edge=short), reasons
 
 
-def _short_edge(facts: PipelineFacts) -> int | None:
-    return None if facts.resize_side is None else int(math.ceil(facts.resize_side * facts.zoom_headroom / 16) * 16)
+def _short_edge(facts: PipelineFacts, *, longest: bool = False) -> int | None:
+    if facts.resize_side is None:
+        return None
+    side = facts.resize_side * facts.zoom_headroom * (facts.resize_aspect if longest else 1.0)
+    return int(math.ceil(side / 16 - 1e-9) * 16)
 
 
 def _image(facts: PipelineFacts, profile: StorageProfile, **_) -> tuple[Storage, dict]:
     from ...storage import ResizedImageStorage
 
-    side = _short_edge(facts)
+    side = _short_edge(facts, longest=True)
     why = (
         "the first spatial op is a crop at native size: images keep their pixels"
         if side is None
-        else f"resize target {facts.resize_side} x zoom headroom {facts.zoom_headroom:.2f}, multiples of 16"
+        else f"resize target {facts.resize_side} x zoom headroom {facts.zoom_headroom:.2f}"
+        + (f" x aspect {facts.resize_aspect:.2f}" if facts.resize_aspect != 1.0 else "")
+        + ", multiples of 16"
     )
     return ResizedImageStorage(max_side=side, restart_interval=1), {
         "max_side": why,

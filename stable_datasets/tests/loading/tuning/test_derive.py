@@ -91,7 +91,7 @@ def test_short_edge_follows_the_resize_target_and_a_patch_mask_makes_frames_jpeg
     assert got.storage.short_edge == 112
     none = derive(T.Compose(T.RandomCrop(112)), storage="nvme", shapes=(240, 320), frames=16)
     assert none.storage.short_edge is None
-    pipe = T.Compose(T.Resize(112), T.PatchMask(patch_size=16, keep_ratio=0.25))
+    pipe = T.Compose(T.Resize((112, 112)), T.PatchMask(patch_size=16, keep_ratio=0.25))
     got = derive(pipe, storage="nvme", shapes=(240, 320), frames=16)
     assert isinstance(got.storage, VideoStorage) and got.storage.codec == "jpeg"
 
@@ -100,8 +100,11 @@ def test_image_side_follows_the_pipeline_target():
     got = derive(T.Compose(T.RandomResizedCrop(224)), storage="nvme", shapes=(375, 500))
     assert isinstance(got.storage, ResizedImageStorage)
     assert got.storage.max_side == 320 and got.storage.restart_interval == 1
-    assert derive(T.Compose(T.Resize(100)), storage="nvme", shapes=(375, 500)).storage.max_side == 112
-    assert derive(T.Compose(T.Resize(256)), storage="s3", shapes=(375, 500)).storage.max_side == 256
+    assert derive(T.Compose(T.Resize((100, 100))), storage="nvme", shapes=(375, 500)).storage.max_side == 112
+    assert derive(T.Compose(T.Resize((256, 256))), storage="s3", shapes=(375, 500)).storage.max_side == 256
+    # a shorter-edge Resize keeps the aspect ratio: 375x500 at a 100px short edge is 100x133
+    assert derive(T.Compose(T.Resize(100)), storage="nvme", shapes=(375, 500)).storage.max_side == 144
+    assert derive(T.Compose(T.Resize(256)), storage="s3", shapes=(375, 500)).storage.max_side == 352
     assert derive(T.Compose(T.RandomCrop(64)), storage="nvme", shapes=(375, 500)).storage.max_side is None
 
 

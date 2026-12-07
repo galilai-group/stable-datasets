@@ -289,10 +289,13 @@ def _tv_resize(fn: Any) -> Any:
 
     raw = getattr(fn, "size", None)
     seq = _seq(raw)
-    if isinstance(raw, int) or (seq is not None and len(seq) == 1):
-        return decline("a single size resizes the shorter edge and keeps the aspect ratio; native Resize needs (h, w)")
-    size = _hw(raw)
-    if size is None:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        size: Any = raw
+    elif seq is not None and len(seq) == 1 and isinstance(seq[0], int) and not isinstance(seq[0], bool):
+        size = seq[0]
+    else:
+        size = _hw(raw)
+    if size is None or (isinstance(size, int) and size < 1):
         return decline(f"unsupported size={raw!r}")
     if getattr(fn, "max_size", None) is not None:
         return decline("max_size is not supported")

@@ -336,10 +336,26 @@ class RandomResizedCrop(Op):
         return base if interp_sig == "bilinear" else (*base, interp_sig)
 
 
+def _resized_shapes(size: int | tuple[int, int], shapes: np.ndarray) -> np.ndarray:
+    """Output ``(height, width)`` per ``(N, 2)`` input shapes: ``size`` exactly, or the shorter edge set to ``size``.
+
+    An integer ``size`` keeps the aspect ratio and truncates the longer edge, as ``torchvision`` does.
+    """
+    shapes = np.asarray(shapes, dtype=np.int64)
+    if not isinstance(size, int):
+        return np.broadcast_to(np.array(size, dtype=np.int64), shapes.shape).copy()
+    height, width = shapes[:, 0], shapes[:, 1]
+    longer = (size * np.maximum(height, width) / np.minimum(height, width)).astype(np.int64)
+    return np.stack([np.where(width <= height, longer, size), np.where(width <= height, size, longer)], axis=1)
+
+
 @dataclass(frozen=True)
 class Resize(Op):
     """Resize to ``size`` with per-field interpolation (``"bilinear"``, ``"nearest"``, or ``"bicubic"``).
 
+    ``size=(h, w)`` gives exactly that shape. An integer ``size`` sets the *shorter* edge to ``size`` and scales the
+    longer one to keep the aspect ratio (``Resize(256)`` turns 480x640 into 256x341, and a batch of images with
+    different aspect ratios into outputs of different shapes, returned as a list), as ``torchvision``'s ``Resize`` does.
     Bilinear/bicubic converts uint8 input to float in [0, 1]; nearest preserves original dtype (for masks).
     """
 
@@ -352,8 +368,14 @@ class Resize(Op):
 
     def __post_init__(self) -> None:
         self._validate_keys()
-        if not isinstance(self.size, int):
-            object.__setattr__(self, "size", tuple(int(s) for s in self.size))
+        size = int(self.size) if isinstance(self.size, int) else tuple(int(s) for s in self.size)
+        if isinstance(size, tuple) and len(size) == 1:
+            size = size[0]
+        if not isinstance(size, int) and len(size) != 2:
+            raise ValueError(f"Resize size must be an int or (h, w), got {self.size!r}")
+        if min(size if isinstance(size, tuple) else (size,)) < 1:
+            raise ValueError(f"Resize size must be positive, got {self.size!r}")
+        object.__setattr__(self, "size", size)
         modes = _normalize_interpolation(self.interpolation, self.sources, allowed=_VALID_INTERP)
         object.__setattr__(self, "_interp_modes", modes)
 
@@ -366,14 +388,18 @@ class Resize(Op):
         return modes[idx] if idx < len(modes) else modes[0]
 
     def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
-        return np.broadcast_to(np.array(_sizes(self.size, shapes.shape[1]), dtype=np.int64), shapes.shape).copy()
+        return _resized_shapes(self.size, shapes)
+
+    def _target(self, h: int, w: int) -> tuple[int, int]:
+        out_h, out_w = _resized_shapes(self.size, np.array([[h, w]]))[0]
+        return int(out_h), int(out_w)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
         import torch
         import torch.nn.functional as F
 
         mode = interpolation if interpolation is not None else self.interpolation_for(key)
-        out_h, out_w = _sizes(self.size, 2)
+        out_h, out_w = self._target(x.shape[-2], x.shape[-1])
 
         if mode == "nearest":
             h_in, w_in = x.shape[-2], x.shape[-1]
@@ -405,7 +431,7 @@ class Resize(Op):
         import torch.nn.functional as F
 
         mode = interpolation if interpolation is not None else self.interpolation_for(key)
-        out_h, out_w = _sizes(self.size, 2)
+        out_h, out_w = self._target(xs.shape[-2], xs.shape[-1])
         if mode == "nearest":
             h_in, w_in = xs.shape[-2], xs.shape[-1]
             ys = (
@@ -431,7 +457,7 @@ class Resize(Op):
 
     def signature(self) -> tuple:
         interp_sig = self._interp_modes[0] if len(set(self._interp_modes)) == 1 else self._interp_modes
-        base = ("Resize", _sizes(self.size, 2))
+        base = ("Resize", self.size)
         return base if interp_sig == "bilinear" else (*base, interp_sig)
 
 
