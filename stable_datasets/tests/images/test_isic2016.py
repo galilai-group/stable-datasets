@@ -1,6 +1,7 @@
 """Real-download integration and offline parser error tests for ISIC2016."""
 
 import csv
+import io
 import zipfile
 from collections import Counter
 from pathlib import Path
@@ -108,7 +109,11 @@ def test_isic2016_real_dataset(real_isic2016, split, size, counts, prefix):
             assert isinstance(sample["image"], Image.Image) and sample["image"].mode == "RGB"
             assert np.asarray(sample["image"]).dtype == np.uint8
             assert min(sample["image"].size) > 0
-            assert ds.with_format("raw")[index]["image"] == archive.read(members[sample["image_id"]])
+            # The default build re-codes baseline JPEGs with restart markers: other bytes, the same pixels.
+            original = np.asarray(Image.open(io.BytesIO(archive.read(members[sample["image_id"]]))).convert("RGB"))
+            np.testing.assert_array_equal(np.asarray(sample["image"]), original)
+            stored = np.asarray(Image.open(io.BytesIO(ds.with_format("raw")[index]["image"])).convert("RGB"))
+            np.testing.assert_array_equal(stored, original)
     assert not set(datasets["train"].column("image_id")) & set(datasets["test"].column("image_id"))
     reopened = ISIC2016(split=split, download_dir=root / "downloads", processed_cache_dir=root / "processed")
     assert reopened.with_format("raw")[0] == ds.with_format("raw")[0]
