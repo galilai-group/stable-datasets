@@ -12,6 +12,7 @@ float images are binned to 8 bits for equalization.
 from __future__ import annotations
 
 import functools
+import math
 
 import numpy as np
 import torch
@@ -85,7 +86,12 @@ def block_images(x, block_bytes: int | None) -> int:
     allocator page-faults each big buffer); a chunk stays cache-resident across the passes."""
     if block_bytes is None or x.device.type != "cpu":
         return len(x)
-    return max(1, block_bytes // (x[0].numel() * 4))
+    return max(1, block_bytes // (math.prod(x.shape[1:]) * 4))
+
+
+def chunk_params(params, a: int, b: int, n: int):
+    """``params`` of a batch of ``n`` images cut to the images ``a:b``: every per-sample array is sliced."""
+    return {k: v[a:b] if isinstance(v, np.ndarray) and v.ndim and len(v) == n else v for k, v in params.items()}
 
 
 def blocked(xs, params, run, block_bytes: int | None):
@@ -98,12 +104,8 @@ def blocked(xs, params, run, block_bytes: int | None):
         return run(xs, params)
     chunks, outs = [], []
     for a in range(0, n, step):
-        sub = {
-            k: v[a : a + step] if isinstance(v, np.ndarray) and v.ndim and len(v) == n else v
-            for k, v in params.items()
-        }
         chunks.append(xs[a : a + step])
-        outs.append(run(chunks[-1], sub))
+        outs.append(run(chunks[-1], chunk_params(params, a, a + step, n)))
     return xs if all(o is c for o, c in zip(outs, chunks)) else torch.cat(outs)
 
 

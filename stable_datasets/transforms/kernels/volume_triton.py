@@ -28,13 +28,21 @@ _ITEMS = {"float32": 4, "float16": 2, "int16": 2, "uint8": 1, "int8": 1, "int32"
 _BLOCK = 1024
 
 
-def triton_usable(device) -> bool:
-    """True when the gather can run on ``device``: Triton plus CUDA, or Triton's CPU interpreter on a CPU device."""
+@functools.cache
+def _has_triton() -> bool:
     try:
-        import torch
         import triton  # noqa: F401
     except ImportError:
         return False
+    return True
+
+
+def triton_usable(device) -> bool:
+    """True when the gather can run on ``device``: Triton plus CUDA, or Triton's CPU interpreter on a CPU device."""
+    if not _has_triton():
+        return False
+    import torch
+
     dev = torch.device(device)
     if dev.type == "cuda":
         return bool(torch.cuda.is_available())

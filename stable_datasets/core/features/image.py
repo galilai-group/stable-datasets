@@ -9,7 +9,12 @@ from .base import FeatureType
 
 
 class Image(FeatureType):
-    """Image feature stored as raw bytes in Arrow."""
+    """Image feature stored as raw bytes in Arrow.
+
+    ``format_type="uint8"`` (asked of a loader's fused views) gives the ``(C, H, W)`` ``uint8`` pixels as decoded, a view
+    of the ``(H, W, C)`` array, where ``"torch"`` gives them as float32 in ``[0, 1]``; pixels that are not ``uint8`` take
+    the ``"torch"`` form.
+    """
 
     def __init__(self, encode_format: str = "PNG"):
         self.encode_format = encode_format
@@ -45,11 +50,13 @@ class Image(FeatureType):
         arr = np.array(PILImage.open(io.BytesIO(value)))
         if format_type == "numpy":
             return arr
-        if format_type == "torch":
+        if format_type in ("torch", "uint8"):
             import torch
 
             if arr.ndim == 2:
                 arr = arr[:, :, np.newaxis]
+            if format_type == "uint8" and arr.dtype == np.uint8:
+                return torch.from_numpy(arr).permute(2, 0, 1)
             arr = np.ascontiguousarray(arr.transpose(2, 0, 1))
             return torch.from_numpy(arr.astype(np.float32) / 255.0)
         return value

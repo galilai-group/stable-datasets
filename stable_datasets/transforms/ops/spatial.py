@@ -307,8 +307,30 @@ class RandomResizedCrop(Op):
             ]
             return out.reshape(b, *lead_mid, out_h, out_w)
 
-        in_shapes = params["_in"]
-        ratios = np.unique(self.sampling_ratios(in_shapes))
+        sampling = self.sampling_ratios(params["_in"])
+        if xs.device.type == "cpu" and xs.dtype == torch.uint8 and xs.ndim == 4:
+            from ..kernels.views.cpu import dense_views
+
+            zeros = np.zeros(b, np.int64)
+            geometry = (zeros, zeros, np.full(b, xs.shape[2]), np.full(b, xs.shape[3]))
+            info = {
+                "out_h": out_h,
+                "out_w": out_w,
+                "boxes": boxes,
+                "flip": np.zeros(b, np.bool_),
+                "sr": sampling,
+                "jitter": None,
+                "hue": None,
+                "solarize": None,
+                "sol_thresh": None,
+                "apply_norm": False,
+                "mean": None,
+                "std": None,
+            }
+            out = dense_views(xs, geometry, False, info)
+            if out is not None:
+                return out
+        ratios = np.unique(sampling)
         if len(ratios) != 1:
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
         sampling_ratio = int(ratios[0])

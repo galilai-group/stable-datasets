@@ -211,6 +211,20 @@ def apply_staged(op: Any, xs: Any, params: Any, **kw: Any) -> Any:
         return op.apply_batch_tensor(xs, params, **kw)
 
 
+def _chain(ops: Sequence[Any], params: Sequence[Any], x: Any, staged: dict[int, dict[str, Any]]) -> Any:
+    """Every op of ``ops`` in turn on ``x``."""
+    from ..ops import Op, staged_params
+
+    cur = x
+    for j, (op, p) in enumerate(zip(ops, params)):
+        if isinstance(op, Op):
+            with staged_params(staged.get(j)):
+                cur = op.apply_batch_tensor(cur, p)
+        else:
+            cur = op.apply_batch(cur, p)
+    return cur
+
+
 def run_trailing_ops(
     ops: Sequence[Any],
     params: Sequence[Any],
@@ -225,26 +239,35 @@ def run_trailing_ops(
     Plain custom callables run per sample, compiled when their ``Compose`` set ``compile_custom_ops=True`` unless
     ``reference=True``.
 
+    On the CPU a batch is far larger than the caches, so the whole chain runs on one cache-resident chunk of images at a
+    time (:func:`~stable_datasets.transforms.ops._pixel.block_images`) and each result is written into one preallocated
+    output: no op streams the batch from memory or joins chunks again. Every op is per sample, so a chunk is exact.
+
     ``staged`` holds the ops' device parameters when a worker already packed and the main stage already copied them
     (``ViewLaunch.trailing``). Without it a CUDA ``x`` stages them here in one copy; either way no op uploads a
     parameter of its own.
     """
-    from ..ops import Op, staged_params
+    import torch
+
+    from ..ops._pixel import block_images, chunk_params
+    from ..ops.base import CPU_BLOCK_BYTES
 
     if staged is None:
         device = getattr(x, "device", None)
         staged = (
             stage_trailing(trailing_arrays(ops, params), device) if getattr(device, "type", "cpu") != "cpu" else {}
         )
-    cur = x
+    n, step = len(x), block_images(x, CPU_BLOCK_BYTES)
     with custom_ops_reference(reference):
-        for j, (op, p) in enumerate(zip(ops, params)):
-            if isinstance(op, Op):
-                with staged_params(staged.get(j)):
-                    cur = op.apply_batch_tensor(cur, p)
-            else:
-                cur = op.apply_batch(cur, p)
-    return cur
+        if n <= step:
+            return _chain(ops, params, x, staged)
+        out = None
+        for a in range(0, n, step):
+            y = _chain(ops, [chunk_params(p, a, a + step, n) for p in params], x[a : a + step], staged)
+            if out is None:
+                out = torch.empty((n, *y.shape[1:]), dtype=y.dtype)
+            out[a : a + step] = y
+    return out
 
 
 def run_trailing_whole_batch(

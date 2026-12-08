@@ -98,6 +98,24 @@ def test_compiled_pipeline_apply_batch_vision_ops_parity_and_passthrough():
     _assert_matches_per_sample(out_compose, ref_items, atol=1e-5)
 
 
+def test_uint8_random_resized_crop_on_cpu_resamples_in_one_pass_and_matches_the_float_path(monkeypatch):
+    pytest.importorskip("numba")
+    from stable_datasets.transforms.kernels.views import cpu
+
+    calls = []
+    dense_views = cpu.dense_views
+    monkeypatch.setattr(cpu, "dense_views", lambda *a, **k: calls.append(1) or dense_views(*a, **k))
+    x = torch.randint(0, 256, (6, 3, 96, 80), dtype=torch.uint8, generator=torch.Generator().manual_seed(0))
+    for size, scale in [(32, (0.3, 1.0)), (160, (0.5, 1.0))]:  # shrinks the crops, then enlarges them
+        op = RandomResizedCrop(size, scale=scale)
+        params = {**op.draw(np.random.default_rng(3), np.tile([96, 80], (6, 1))), "_in": np.tile([96, 80], (6, 1))}
+        got = op.apply_batch_tensor(x, params)
+        want = op.apply_batch_tensor(x.float() / 255.0, params)
+        assert got.dtype == torch.float32 and tuple(got.shape) == (6, 3, size, size)
+        torch.testing.assert_close(got, want, atol=1e-4, rtol=0)
+    assert len(calls) == 2
+
+
 def test_apply_batch_patch_mask_and_multiview_and_combinators():
     torch.manual_seed(2)
     batch = {"image": torch.rand(6, 3, 64, 64), "label": torch.arange(6)}

@@ -17,6 +17,8 @@ from stable_datasets.tests.loading.test_site2_host import (  # noqa: F401
 from stable_datasets.transforms.kernels import run_trailing_ops
 from stable_datasets.transforms.kernels.trailing import stage_trailing, trailing_arrays
 from stable_datasets.transforms.kernels.views import runners
+from stable_datasets.transforms.ops._pixel import block_images
+from stable_datasets.transforms.ops.base import CPU_BLOCK_BYTES
 
 
 B = 6
@@ -55,6 +57,24 @@ def test_staged_trailing_ops_equal_per_op_uploads(dtype, seed):
     assert staged
     got = run_trailing_ops(ops, params, x, staged=staged)
     assert got.dtype == plain.dtype and torch.equal(got, plain)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.uint8])
+def test_a_cpu_chain_runs_chunk_by_chunk_into_one_output_and_matches_per_sample(dtype):
+    ops = [T.RandAugment(2, 9), T.GaussianNoise(0.1, clip=True, time_axis=None), T.Normalize(), T.RandomErasing(0.5)]
+    b, side = 7, 160  # 3 * 160 * 160 float32 pixels is 307 KB: three images to a 1 MiB chunk, so chunks of 3, 3 and 1
+    rng = np.random.default_rng(1)
+    params = [op.draw(rng, np.full((b, 2), side)) for op in ops]
+    x = (torch.rand(b, 3, side, side, generator=torch.Generator().manual_seed(2)) * 255).to(torch.uint8)
+    x = x if dtype == torch.uint8 else x.float().div(255)
+    assert 1 < block_images(x, CPU_BLOCK_BYTES) < b
+    got = run_trailing_ops(ops, params, x, staged={})
+    assert got.shape == (b, 3, side, side) and got.dtype == torch.float32 and got.data_ptr() != x.data_ptr()
+    for i in range(b):
+        want = x[i]
+        for op, p in zip(ops, params):
+            want = op.apply(want, p, i)
+        assert torch.equal(got[i], want), i
 
 
 def test_blur_stages_its_active_index_only_when_some_but_not_all_samples_blur():

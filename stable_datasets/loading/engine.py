@@ -943,6 +943,7 @@ class _DatasetBatchSpec:
     cuda: _CudaStage | None = None
     cursor: int = 0
     series: Any = None
+    uint8_columns: tuple[str, ...] = ()
 
 
 def _as_tensor(value: Any) -> Any:
@@ -961,16 +962,54 @@ def _as_tensor(value: Any) -> Any:
     return None
 
 
+def _reads_canvas(view_plan: Any) -> bool:
+    """Whether every branch of ``view_plan`` is an image view that can read a padded canvas, and (for a single stream)
+    leaves its source in the batch under no other name."""
+    branches = [bp for bp in view_plan.branches if bp is not None]
+    if not branches or any(bp.whole_batch or bp.codec != "img2d" for bp in branches):
+        return False
+    return not (view_plan.kind == "single" and any(bp.targets[0] != bp.sources[0] for bp in branches))
+
+
+def _uint8_columns(dataset: Any, transform: Any, view_plan: Any, *, reference: bool) -> tuple[str, ...]:
+    """The ``Image`` columns the fused views of ``transform`` read, which the loader decodes to ``uint8``: a view crops and
+    resamples straight from the decoded pixels, so a float32 copy of every whole image is wasted work."""
+    from ..core.features.image import Image
+
+    if (
+        reference
+        or not dataset._decode_images
+        or transform is None
+        or view_plan is None
+        or not view_plan.matched_all
+        or not _reads_canvas(view_plan)
+    ):
+        return ()
+    raw = transform.transform if isinstance(transform, CompiledPipeline) else transform
+    if getattr(raw, "record_params", False):
+        return ()
+    return tuple(s for s in raw.sources if isinstance(dataset.features.get(s), Image))
+
+
+def _float_images(samples: list[dict[str, Any]], columns: tuple[str, ...]) -> list[dict[str, Any]]:
+    """``samples`` with their ``uint8`` images of ``columns`` as the float32 ``[0, 1]`` tensors of ``format_type="torch"``,
+    for a batch whose fused view did not run."""
+    import torch
+
+    for sample in samples:
+        for col in columns:
+            if sample[col].dtype == torch.uint8:
+                sample[col] = sample[col].float().div_(255).contiguous()
+    return samples
+
+
 def _ragged_canvas(xs: list[Any], view_plan: Any) -> Any:
     """``(C, h_i, w_i)`` images of different sizes padded into one ``DecodedCanvas``, or ``None`` when a fused view cannot
     read them: not 3-D tensors of one dtype and channel count, a video or whole-batch branch, or a branch that leaves
     its source in the batch under another name (the canvas is not a batch column)."""
     import torch
 
-    branches = [bp for bp in view_plan.branches if bp is not None]
-    if not branches or any(bp.whole_batch or bp.codec != "img2d" for bp in branches):
-        return None
-    if view_plan.kind == "single" and any(bp.targets[0] != bp.sources[0] for bp in branches):
+    if not _reads_canvas(view_plan):
         return None
     n = len(xs)
     pin = torch.utils.data.get_worker_info() is None and torch.cuda.is_available()
@@ -1095,7 +1134,15 @@ def _try_dataset_site2_batch(
 
     Returns ``(batch_or_none, drawn_params_or_none)`` so a fallback never double-consumes ``rng``.
     """
-    prepared = _prepare_site2(samples, spec.transform, spec.compiled, spec.view_plan, rng, reference=spec.reference)
+    prepared = _prepare_site2(
+        samples,
+        spec.transform,
+        spec.compiled,
+        spec.view_plan,
+        rng,
+        reference=spec.reference,
+        ragged=spec.backend == "torch",
+    )
     if prepared is None:
         return None, None
     src_batch, params, raw = prepared
@@ -1185,7 +1232,14 @@ def _read_dataset_samples(
         raw_cols = ds.storage.read_rows(ds, physical, spec.columns)
     probe.observe_columns(raw_cols)
     with probe.span("decode"):
+        images = {
+            col: [ds.features[col].format(v, format_type="uint8") for v in raw_cols.pop(col)]
+            for col in spec.uint8_columns
+        }
         samples = ds.storage.format_columns(ds, raw_cols, logical_indices, columns=spec.columns)
+        for col, decoded in images.items():
+            for sample, image in zip(samples, decoded):
+                sample[col] = image
     return samples, rng
 
 
@@ -1211,6 +1265,7 @@ def build_samples_batch(
         fast_batch, pre_params = _try_dataset_site2_batch(samples, spec, rng)
         probe.block(fast_batch)
         if fast_batch is None:
+            samples = _float_images(samples, spec.uint8_columns)
             if pre_params is not None:
                 samples = _apply_dataset_transform_with_params(
                     samples, spec.transform, spec.compiled, pre_params, reference=spec.reference
@@ -1248,6 +1303,7 @@ def _stage_dataset_samples(samples: list[dict[str, Any]], spec: _DatasetBatchSpe
             "or padded into one fused view (different channel counts or dtypes, or a view the batch does not allow)",
             fix="store the images with one channel count (e.g. convert grayscale to RGB) so the views run on the GPU",
         )
+        samples = _float_images(samples, spec.uint8_columns)
         samples = _apply_dataset_transform(samples, cs.suffix, cs.suffix_compiled, rng, reference=False)
         collated = collate_samples(samples, ragged_keys=spec.ragged_keys, pad_value=spec.pad_value)
         batch = _finalize_batch_backend(
@@ -1991,6 +2047,11 @@ class PlanLoader:
             modality=pipe.modality,
         )
         cuda_stage = pipe.cuda if series is None else (series.stage if normalize_device(dev) == "cuda" else None)
+        uint8_columns: tuple[str, ...] = ()
+        if eff_backend == "torch" and cuda_stage is None:
+            uint8_columns = _uint8_columns(base_ds, active_transform, pipe.view_plan, reference=bool(reference))
+        elif eff_backend == "torch" and cuda_stage.prefix is None:
+            uint8_columns = _uint8_columns(base_ds, cuda_stage.suffix, cuda_stage.view_plan, reference=False)
         spec = _DatasetBatchSpec(
             dataset=base_ds,
             index=sampling_index,
@@ -2012,6 +2073,7 @@ class PlanLoader:
             modality=pipe.modality,
             cuda=cuda_stage,
             series=series,
+            uint8_columns=uint8_columns,
         )
         return cls(
             None,
