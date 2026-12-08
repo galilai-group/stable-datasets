@@ -29,7 +29,7 @@ def images(dtype, shape, device):
 
 def torch_only():
     """The multi-pass torch implementations the kernels replace."""
-    return mock.patch.object(image_triton, "usable", lambda x: False)
+    return mock.patch.object(image_triton, "usable", lambda *args: False)
 
 
 def check_noise(device):
@@ -115,7 +115,71 @@ def check_permutation(device):
             assert torch.equal(o.apply_batch_tensor(xs, params), xs[torch.arange(7, device=device)[:, None], order])
 
 
+WARP_ATOL = {torch.uint8: 1.0, torch.float16: 1e-3, torch.bfloat16: 1e-2, torch.float32: 1e-5}
+
+
+def warp_input(dtype, shape, device, layout="contiguous"):
+    """Random pixels of ``shape = (B, C, H, W)``; ``layout`` makes them channels-last or a crop of a larger image."""
+    b, c, h, w = shape
+    full = {"contiguous": shape, "channels_last": (b, h, w, c), "crop": (b, c, h + 5, w + 3)}[layout]
+    xs = images(torch.float32, full, device)
+    xs = xs.mul(255).to(dtype) if dtype == torch.uint8 else xs.to(dtype)
+    xs = (
+        xs.permute(0, 3, 1, 2)
+        if layout == "channels_last"
+        else xs[..., 2 : h + 2, 1 : w + 1]
+        if layout == "crop"
+        else xs
+    )
+    assert xs.shape == shape and xs.is_contiguous() == (layout == "contiguous")
+    return xs
+
+
+def check_warp_case(x, op, frac=0.0):
+    """The Triton warp of ``x`` through the matrices ``op`` draws against the ``grid_sample`` one it replaces: the same
+    dtype and shape, and within ``WARP_ATOL`` apart from a fraction ``frac`` of the pixels (nearest-neighbour ties)."""
+    params = op.draw(np.random.default_rng(5), np.full((len(x), 2), x.shape[2:]))
+    assert image_triton.usable(x, _pixel._WARP_DTYPES)
+    got = op.apply_batch_tensor(x, params)
+    with torch_only():
+        want = op.apply_batch_tensor(x, params)
+    _compare(got, want, frac, WARP_ATOL[x.dtype])
+
+
+def check_warp(device):
+    """``RandomRotation`` / ``RandomAffine`` / ``RandomPerspective`` on every dtype, interpolation, fill (none, scalar,
+    per channel), batch size, non-square and strided input, and the exact cases (identity, fully outside)."""
+    for dtype in WARP_ATOL:
+        for mode in ("bilinear", "nearest"):
+            frac = 0.08 if mode == "nearest" else 0.0
+            for shape, layout, fill in [
+                ((5, 3, 24, 20), "contiguous", (0.3, 0.6, 0.9)),
+                ((1, 3, 17, 31), "contiguous", 0.0),
+                ((2, 1, 13, 29), "contiguous", 0.5),
+                ((3, 2, 19, 33), "channels_last", 0.5),
+                ((4, 4, 16, 22), "crop", (0.1, 0.4, 0.7, 1.0)),
+            ]:
+                x = warp_input(dtype, shape, device, layout)
+                for op in (
+                    T.RandomRotation(40, interpolation=mode, fill=fill),
+                    T.RandomAffine(25, (0.2, 0.2), (0.7, 1.4), (-15, 10, -8, 8), interpolation=mode, fill=fill),
+                    T.RandomPerspective(0.6, 1.0, interpolation=mode, fill=fill),
+                ):
+                    check_warp_case(x, op, frac)
+            x = warp_input(dtype, (3, 3, 12, 20), device)
+            eye = torch.eye(3).repeat(3, 1, 1)
+            assert torch.equal(_pixel.warp(x, eye, mode), x)
+            away = eye.clone()
+            away[:, :, 2] = torch.tensor([100.0, -100.0, 1.0])
+            fill = (0.25, 0.5, 1.0)
+            want = torch.tensor(fill, device=device).view(1, 3, 1, 1) * (255.0 if dtype == torch.uint8 else 1.0)
+            want = want.round() if dtype == torch.uint8 else want
+            got = _pixel.warp(x, away, mode, fill)
+            assert got.dtype == dtype and (got.float() - want.expand(3, 3, 12, 20)).abs().max() <= WARP_ATOL[dtype]
+
+
 def run_all(device):
     check_noise(device)
     check_randaugment(device)
     check_permutation(device)
+    check_warp(device)

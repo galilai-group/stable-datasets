@@ -1,9 +1,9 @@
 """Geometric augmentations: rotation, affine and perspective warps of the image plane.
 
 All three draw a ``(3, 3)`` matrix per sample that maps output pixel coordinates to input ones (pixel-centre units,
-origin at the image centre) and share one batched resampler: ``torch.nn.functional.grid_sample`` on CPU / CUDA and an
-explicit gather on JAX. Pixels that land outside the image take ``fill``, a fraction of the full pixel range (see
-:mod:`.augment`). ``interpolation`` is ``"bilinear"`` or ``"nearest"``.
+origin at the image centre) and share one batched resampler: one Triton kernel on CUDA,
+``torch.nn.functional.grid_sample`` elsewhere and an explicit gather on JAX. Pixels that land outside the image take
+``fill``, a fraction of the full pixel range (see :mod:`.augment`). ``interpolation`` is ``"bilinear"`` or ``"nearest"``.
 """
 
 from __future__ import annotations

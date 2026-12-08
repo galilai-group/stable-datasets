@@ -85,7 +85,10 @@ Detailed per-change notes for this release live in the git history; this is the 
   statistics kernel for contrast, autocontrast and equalize, then one kernel that resamples, recolours, sharpens or
   copies each image as its op says), fed by one `(B, rounds, 8)` parameter tensor that a batch stager copies once; its
   draw is vectorized, with the geometric matrices looked up per image size. CPU, JAX and no-Triton keep the torch paths
-  (`RandAugment` sorts by op there). `benchmarks/augmentation_ab.py` measures old against new, stateless against
+  (`RandAugment` sorts by op there). `RandomRotation`, `RandomAffine` and `RandomPerspective` are one Triton kernel on
+  CUDA for `uint8`, `float16`, `bfloat16` and `float32` (source coordinates, bilinear or nearest taps, coverage fill
+  blend and the dtype cast in one read and one write, strided inputs read in place) where the torch warp runs two
+  `grid_sample`s and a blend. `benchmarks/augmentation_ab.py` measures old against new, stateless against
   stateful, and Kornia and `torchvision` v2, on CUDA and CPU.
 - `DatasetMixer` for weighted mixing, `auto_tune(...)` and the planner cost model, and a `PerformanceWarning` once per
   reason whenever a slower fallback path is taken.

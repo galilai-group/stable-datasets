@@ -232,13 +232,27 @@ def _constant(values: tuple, device, dtype):
     return torch.tensor(values, device=device, dtype=dtype)
 
 
+_WARP_DTYPES = ("uint8", "float16", "bfloat16", "float32")
+
+
 def warp(x, matrix, interpolation: str = "bilinear", fill=(0.0,), name: str | None = "matrix", projective=False):
     """Resample every image through its ``(3, 3)`` ``matrix``, which maps output pixel coordinates to input ones.
 
     Coordinates are pixel-centre units with the origin at the image centre. Pixels sampled from outside the image take
     ``fill`` (a fraction of full range, one value or one per channel), blended in by coverage when bilinear. The last
-    row of an affine ``matrix`` is ``(0, 0, 1)``; set ``projective`` when it is not.
+    row of an affine ``matrix`` is ``(0, 0, 1)``; set ``projective`` when it is not. With Triton the whole warp is one
+    kernel (see ``kernels.image_triton.warp``); otherwise it is ``grid_sample`` and a coverage blend.
     """
+    from ..kernels import image_triton
+
+    if image_triton.usable(x, _WARP_DTYPES):
+        return image_triton.warp(
+            x,
+            device_param(name, matrix, device=x.device, dtype=torch.float32).contiguous(),
+            _constant(tuple(fill), x.device, torch.float32),
+            interpolation == "nearest",
+            projective,
+        )
     b, c, h, w = x.shape
     dt = x.dtype if x.dtype in (torch.float32, torch.float64) else torch.float32
     dev = x.device

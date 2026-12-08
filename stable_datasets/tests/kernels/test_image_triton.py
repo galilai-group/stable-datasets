@@ -46,3 +46,4 @@ def test_the_kernels_take_only_what_triton_runs(monkeypatch):
     monkeypatch.setenv("TRITON_INTERPRET", "1")
     assert image_triton.usable(torch.zeros(2, 3)) and image_triton.usable(torch.zeros(2, 3, dtype=torch.uint8))
     assert not image_triton.usable(torch.zeros(2, 3, dtype=torch.float16))
+    assert image_triton.usable(torch.zeros(2, 3, dtype=torch.bfloat16), ("bfloat16",))

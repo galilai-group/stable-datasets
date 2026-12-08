@@ -13,7 +13,9 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.tests.loading.test_cuda_stages import tensor_device  # noqa: F401
+from stable_datasets.tests.kernels import _image_triton_checks as triton_checks
+from stable_datasets.tests.loading.test_cuda_stages import REAL_CUDA, tensor_device  # noqa: F401
+from stable_datasets.transforms.kernels import image_triton
 from stable_datasets.transforms.ops import _pixel
 from stable_datasets.transforms.ops.randaugment import _OPS
 
@@ -255,6 +257,47 @@ def test_affine_matches_torchvision(dtype, mode):
             fill=[0.0] * 3,
         )
         close(out[i], ref, dtype=dtype, frac=0.03 if mode == "nearest" else 0.0)
+
+
+@pytest.mark.parametrize("device", REAL_CUDA)
+@pytest.mark.parametrize("batch", [1, 7])
+@pytest.mark.parametrize("fill", [0.0, 0.4, (0.1, 0.5, 0.9)])
+@pytest.mark.parametrize("mode", ["bilinear", "nearest"])
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.float16, torch.bfloat16, torch.float32])
+def test_triton_warp_matches_the_grid_sample_warp(dtype, mode, fill, batch, device):
+    """On a real GPU the one-kernel warp is the eager ``affine_grid`` + two ``grid_sample`` + blend, pixel for pixel
+    (the interpreter run of the same checks is in ``tests/kernels/test_image_triton.py``)."""
+    x = triton_checks.warp_input(dtype, (batch, 3, 37, 53), device)
+    for o in (
+        T.RandomRotation(40, interpolation=mode, fill=fill),
+        T.RandomAffine(25, (0.2, 0.2), (0.7, 1.4), (-15, 10, -8, 8), interpolation=mode, fill=fill),
+        T.RandomPerspective(0.6, 1.0, interpolation=mode, fill=fill),
+    ):
+        triton_checks.check_warp_case(x, o, frac=0.02 if mode == "nearest" else 0.0)
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize("projective", [False, True])
+def test_warp_is_one_triton_launch_for_the_pixel_dtypes_and_grid_sample_otherwise(dtype, projective, monkeypatch):
+    pytest.importorskip("triton")
+    calls = []
+    monkeypatch.setattr(image_triton, "warp", lambda x, *args: calls.append((x, *args)) or x)
+    xs, matrix = images(torch.uint8).to(dtype), np.tile(np.eye(3, dtype=np.float32), (N, 1, 1))
+    monkeypatch.delenv("TRITON_INTERPRET", raising=False)
+    _pixel.warp(xs, matrix, "nearest", (0.2, 0.4, 0.6), projective=projective)
+    assert not calls, "the CPU takes grid_sample unless Triton's interpreter is on"
+    monkeypatch.setenv("TRITON_INTERPRET", "1")
+    _pixel.warp(xs, matrix, "nearest", (0.2, 0.4, 0.6), projective=projective)
+    assert len(calls) == (dtype != torch.float64)
+    if calls:
+        x, m, fill, nearest, proj = calls[0]
+        assert x is xs and m.dtype == torch.float32 and tuple(m.shape) == (N, 3, 3)
+        assert (
+            fill.dtype == torch.float32
+            and fill.tolist() == pytest.approx([0.2, 0.4, 0.6])
+            and nearest
+            and proj == projective
+        )
 
 
 @pytest.mark.parametrize("dtype", DTYPES)

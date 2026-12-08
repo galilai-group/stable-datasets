@@ -1,4 +1,5 @@
-"""Fused Triton kernels of the image augmentations: Gaussian noise, ``RandAugment`` and ``RandomChannelPermutation``.
+"""Fused Triton kernels of the image augmentations: Gaussian noise, ``RandAugment``, ``RandomChannelPermutation`` and the
+affine / projective warps.
 
 ``TRITON_INTERPRET=1`` runs the kernels on CPU tensors, which is how the CPU-only test suite checks them.
 
@@ -22,6 +23,14 @@ floating-point contraction off; the resample computes its source coordinates dir
 ``grid_sample`` by a float32 rounding. The statistics loops have a trip count fixed at compile time, so a new image size
 compiles once (Triton's interpreter cannot take a loop bound from a runtime kernel argument on every version).
 
+**Warp**: ``RandomRotation`` / ``RandomAffine`` / ``RandomPerspective`` in one kernel that reads the source taps once and
+writes each output pixel once. It computes the source coordinate of every output pixel from its ``(3, 3)`` matrix, samples
+(bilinear taps or the nearest pixel, zeros outside), blends the fill in by coverage and casts to the image dtype, where the
+torch version spends an ``affine_grid``, two ``grid_sample`` (pixels, then a ``ones`` image for coverage), a lerp and a cast.
+Strided inputs are read in place, ``uint8`` / ``float16`` / ``bfloat16`` / ``float32`` keep their dtype, and the fill is
+one value or one per channel. Like the ``RandAugment`` resample, it computes the coordinates directly, so it can differ from
+``grid_sample`` by a float32 rounding (a nearest-neighbour tie rounding the other way).
+
 **Channel permutation**: the permutation of an image is the stable argsort of ``(B, C)`` hashes of its seed; the kernel
 hashes the channels in registers, ranks them with a small compare matrix and copies each output channel plane from the
 channel of that rank, so a batch is one launch that reads and writes each pixel once.
@@ -42,13 +51,12 @@ _BLOCK = 1024
 _STATS_BLOCK = 2048
 _APPLY_BLOCK = 512
 _PERMUTE_BLOCK = 2048
+_WARP_BLOCK = 512
 
 
-def usable(x) -> bool:
-    """Whether the kernels take ``x``: ``uint8`` or ``float32`` pixels on a Triton-capable device."""
-    import torch
-
-    return x.dtype in (torch.uint8, torch.float32) and triton_usable(x.device)
+def usable(x, dtypes=("uint8", "float32")) -> bool:
+    """Whether the kernels take ``x``: pixels of one of the named ``dtypes`` on a Triton-capable device."""
+    return str(x.dtype).removeprefix("torch.") in dtypes and triton_usable(x.device)
 
 
 @functools.cache
@@ -417,5 +425,104 @@ def permute_channels(x, seed, on):
     permute[(-(-h * w // _PERMUTE_BLOCK), b)](
         x, out, seed, x if on is None else on, h * w,
         C=c, CP=max(2, 1 << (c - 1).bit_length()), HAS_ON=on is not None, BLOCK=_PERMUTE_BLOCK,
+    )  # fmt: skip
+    return out
+
+
+@functools.cache
+def _warp_kernel(interpret: bool):
+    """The warp kernel; cached on ``interpret`` for the reason given at :func:`_kernel`."""
+    import triton
+    import triton.language as tl
+
+    @triton.jit
+    def warp_kernel(
+        x, out, matrix, fill, bound, H, W, sb, sc, sh, sw,
+        C: tl.constexpr, FS: tl.constexpr, NEAREST: tl.constexpr, PROJECTIVE: tl.constexpr,
+        ROUND: tl.constexpr, BLOCK: tl.constexpr,
+    ):  # fmt: skip
+        hw = H * W
+        p = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+        b = tl.program_id(1)
+        ok = p < hw
+        row = p // W
+        col = p - row * W
+        half_w = (W - 1) * 0.5
+        half_h = (H - 1) * 0.5
+        xo = col.to(tl.float32) - half_w
+        yo = row.to(tl.float32) - half_h
+        mb = matrix + b * 9
+        u = tl.load(mb) * xo + tl.load(mb + 1) * yo + tl.load(mb + 2)
+        v = tl.load(mb + 3) * xo + tl.load(mb + 4) * yo + tl.load(mb + 5)
+        if PROJECTIVE:
+            z = tl.load(mb + 6) * xo + tl.load(mb + 7) * yo + tl.load(mb + 8)
+            u = tl.math.div_rn(u, z)
+            v = tl.math.div_rn(v, z)
+        ix = u + half_w
+        iy = v + half_h
+        if NEAREST:
+            rx = (ix + 12582912.0) - 12582912.0
+            ry = (iy + 12582912.0) - 12582912.0
+            inside = ok & (rx >= 0) & (rx <= W - 1) & (ry >= 0) & (ry <= H - 1)
+            off = ry.to(tl.int32) * sh + rx.to(tl.int32) * sw
+        else:
+            fx = tl.floor(ix)
+            fy = tl.floor(iy)
+            dx = ix - fx
+            dy = iy - fy
+            x0 = fx.to(tl.int32)
+            y0 = fy.to(tl.int32)
+            has_x0 = (fx >= 0) & (fx <= W - 1)
+            has_x1 = (fx >= -1) & (fx <= W - 2)
+            has_y0 = (fy >= 0) & (fy <= H - 1)
+            has_y1 = (fy >= -1) & (fy <= H - 2)
+            in00 = ok & has_x0 & has_y0
+            in01 = ok & has_x1 & has_y0
+            in10 = ok & has_x0 & has_y1
+            in11 = ok & has_x1 & has_y1
+            w00 = (1.0 - dx) * (1.0 - dy)
+            w01 = dx * (1.0 - dy)
+            w10 = (1.0 - dx) * dy
+            w11 = dx * dy
+            cover = tl.where(in00, w00, 0.0) + tl.where(in01, w01, 0.0) + tl.where(in10, w10, 0.0)
+            cover = cover + tl.where(in11, w11, 0.0)
+            off = y0 * sh + x0 * sw
+        src = x + b.to(tl.int64) * sb
+        dst = out + b.to(tl.int64) * C * hw
+        for c in tl.static_range(C):
+            pad = tl.load(fill + c * FS) * bound
+            tap = src + c * sc
+            if NEAREST:
+                val = tl.where(inside, tl.load(tap + off, mask=inside, other=0).to(tl.float32), pad)
+            else:
+                v00 = tl.load(tap + off, mask=in00, other=0).to(tl.float32)
+                v01 = tl.load(tap + off + sw, mask=in01, other=0).to(tl.float32)
+                v10 = tl.load(tap + off + sh, mask=in10, other=0).to(tl.float32)
+                v11 = tl.load(tap + off + sh + sw, mask=in11, other=0).to(tl.float32)
+                mix = v00 * w00 + v01 * w01 + v10 * w10 + v11 * w11
+                away = mix - pad
+                val = tl.where(cover < 0.5, pad + cover * away, mix - away * (1.0 - cover))
+            if ROUND:
+                val = tl.minimum(tl.maximum((val + 12582912.0) - 12582912.0, 0.0), 255.0)
+            tl.store(dst + c * hw + p, val.to(out.dtype.element_ty), mask=ok)
+
+    return warp_kernel
+
+
+def warp(x, matrix, fill, nearest: bool, projective: bool):
+    """Resample ``x`` (``(B, C, H, W)``, any strides) through ``matrix``, a ``(B, 3, 3)`` float32 device tensor from
+    output to input pixel coordinates (centre origin, pixel-centre units), in the dtype of ``x``.
+
+    Pixels sampled from outside the image take ``fill``, a float32 device tensor of one value or one per channel in
+    fractions of the full range, blended in by coverage when bilinear. The last row of ``matrix`` is only read when
+    ``projective``."""
+    import torch
+
+    b, c, h, w = x.shape
+    out = torch.empty(x.shape, dtype=x.dtype, device=x.device)
+    _warp_kernel(_interpreting())[(-(-h * w // _WARP_BLOCK), b)](
+        x, out, matrix, fill, 255.0 if x.dtype == torch.uint8 else 1.0, h, w, *x.stride(),
+        C=c, FS=int(fill.numel() > 1), NEAREST=nearest, PROJECTIVE=projective, ROUND=x.dtype == torch.uint8,
+        BLOCK=_WARP_BLOCK, enable_fp_fusion=False,
     )  # fmt: skip
     return out
