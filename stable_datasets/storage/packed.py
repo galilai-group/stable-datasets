@@ -1,13 +1,16 @@
-"""The planner's view of a store's restart-coded JPEG column: its images back to back in one file, and a per-node
-:class:`~stable_datasets.storage.record_index.RecordIndex` of where each image is and where its MCU units are.
+"""The planner's view of a store's restart-coded JPEG column: where each image's bytes are, and a per-node
+:class:`~stable_datasets.storage.record_index.RecordIndex` of the images' header facts and MCU units.
 
     records = packed_records(dataset, "image")      # loading.Records for Planner(RestartJpeg(), records, ...)
     loader = pack_loader(dataset, "image", 64, transforms=chain)       # a PlanLoader over them
 
-The planner addresses an image by byte offset, so the first call packs the column once into ``_pack.<column>.<id>.bin``
-next to the Lance dataset (the same bytes, in one file; ``<id>`` names the Lance data files, so a rewritten store
-gets a new pack). The index (header facts, MCU segment lengths) is built once per node and memory-mapped by every
-loader process (``$SDS_INDEX_DIR``, else ``/dev/shm`` when it fits).
+The planner addresses an image by byte offset. A blob-encoded column (what ``ResizedImageStorage`` and ``TileStorage``
+write) keeps every image whole at a known position of the Lance data files, so the records point into those files and
+nothing is copied: the first call only reads the images once, to build the index (header facts, MCU segment lengths).
+A plain binary column has no such addresses, so its first call also packs the images, back to back, into
+``_pack.<column>.<id>.bin`` next to the Lance dataset (a second copy of the column; ``<id>`` names the Lance data
+files, so a rewritten store gets a new pack); write the store with ``ResizedImageStorage`` to avoid it. The index is
+built once per node and memory-mapped by every loader process (``$SDS_INDEX_DIR``, else ``/dev/shm`` when it fits).
 """
 
 from __future__ import annotations
@@ -22,6 +25,8 @@ from .record_index import RecordIndex
 
 
 _META = ("h", "w", "mcu_h", "mcu_w", "sos_end")
+_SCAN_ROWS = 512  # images read at a time to build an index over blobs
+INDEX_OWNER = "_records."  # a node index over blobs is owned by "<store>/_records.<column>"
 
 
 def pack_loader(
@@ -136,18 +141,23 @@ def pack_loader(
 
 
 def stage_pack(dataset, column: str, dest: str, *, store=None, storage_options: dict | None = None, **options):
-    """Upload the restart-coded JPEG pack of ``column`` and its index to ``dest`` (``"s3://bucket/ds"``, ``"gs://..."``,
+    """Upload the restart-coded JPEG ``column`` and its index to ``dest`` (``"s3://bucket/ds"``, ``"gs://..."``,
     ``"az://..."``, or a key prefix inside an ``obstore`` ``store``), the index's ``meta.json`` last, and return what
-    was written (:class:`~stable_datasets.storage.sources.Staged`). The pack is built first if the node has none. Read it back
+    was written (:class:`~stable_datasets.storage.sources.Staged`). The bytes are the Lance data files the index points
+    into (``dest/data/...``), or the pack of a plain column; the index is built first if the node has none. Read it back
     with ``pack_loader(dataset, column, ..., remote=dest)``. ``options``: :func:`~stable_datasets.storage.sources.stage_files`'
     ``chunk_size``, ``max_concurrency``, ``retries`` ... ."""
-    records = packed_records(dataset, column)
-    return records.source[0].upload(dest, store=store, storage_options=storage_options, **options)
+    index = packed_records(dataset, column).source[0]
+    root = index.meta.get("lance")
+    if root is not None:
+        options.setdefault("names", [os.path.relpath(f, root) for f in index.files])
+    return index.upload(dest, store=store, storage_options=storage_options, **options)
 
 
 def packed_records(dataset, column: str):
     """The planner's :class:`~stable_datasets.loading.Records` of the restart-coded JPEG ``column`` of every physical
-    row of the Lance store ``dataset`` reads."""
+    row of the Lance store ``dataset`` reads: pointing into its Lance data files when the column is blob-encoded,
+    else into a pack of it."""
     from ..loading import Records
 
     cache = dataset._cache_dir
@@ -156,14 +166,33 @@ def packed_records(dataset, column: str):
         raise ValueError("the planner loader needs a dataset read from a store on local disk")
     files = ",".join(d.path for f in dataset_of.get_fragments() for d in f.data_files())
     stamp = hashlib.sha1(f"{dataset_of.version}:{files}".encode()).hexdigest()[:12]
-    blob = Path(cache) / f"_pack.{column}.{stamp}.bin"
-    index = RecordIndex.shared(
-        f"pack:{os.path.abspath(blob)}",
-        lambda root: _build(dataset, column, blob, root),
-        nbytes=dataset._backend.num_rows * (80 + 2 * _units_per_row(dataset, column)),
-        owner=os.path.abspath(blob),
-    )
+    nbytes = dataset._backend.num_rows * (80 + 2 * _units_per_row(dataset, column))
+    root = os.path.abspath(cache)
+    if column in getattr(dataset._backend, "blob_columns", ()):
+        index = RecordIndex.shared(
+            f"blobs:{root}:{column}:{stamp}",
+            lambda out: _build_blobs(dataset_of, root, column, out),
+            nbytes=nbytes,
+            owner=f"{root}/{INDEX_OWNER}{column}",
+        )
+    else:
+        blob = Path(cache) / f"_pack.{column}.{stamp}.bin"
+        index = RecordIndex.shared(
+            f"pack:{os.path.abspath(blob)}",
+            lambda out: _build_pack(dataset, column, blob, out),
+            nbytes=nbytes,
+            owner=os.path.abspath(blob),
+        )
     return Records.from_index(index, _META)
+
+
+def drop_indexes(cache_dir) -> None:
+    """Remove the node's indexes over the image columns of the store at ``cache_dir`` (rebuilt by the next loader)."""
+    from .record_index import remove_owned
+
+    root = os.path.abspath(cache_dir)
+    remove_owned(f"{root}/{INDEX_OWNER}")
+    remove_owned(f"{root}/_pack.")
 
 
 def _units_per_row(dataset, column: str) -> int:
@@ -178,12 +207,65 @@ def _units_per_row(dataset, column: str) -> int:
     return int(info["rows"][0] * info["cols"][0])
 
 
-def _build(dataset, column: str, blob: Path, root: str) -> None:
+class _Scan:
+    """The index columns of restart-coded images, from the chunks of images (a buffer of images back to back and their
+    offsets) it is fed."""
+
+    def __init__(self, column: str):
+        self.column = column
+        self.parts: dict[str, list] = {k: [] for k in (*_META, "size", "seg", "nseg")}
+
+    def add(self, buf: np.ndarray, off: np.ndarray) -> None:
+        from ..codecs import jpeg_restart as jr
+
+        info = jr.probe(buf, off)
+        seg, seg_off, ok = jr.segment_lengths(buf, off, info)
+        if not ok.all():
+            raise ValueError(f"column {self.column!r} holds images that are not restart-coded (one marker per MCU)")
+        for k in ("h", "w", "mcu_h", "mcu_w"):
+            self.parts[k].append(info[k])
+        self.parts["sos_end"].append(info["sos_end"] - off[:-1])
+        self.parts["size"].append(np.diff(off))
+        self.parts["seg"].append(seg)
+        self.parts["nseg"].append(np.diff(seg_off))
+
+    def write(self, root: str, files: list[str], fid: np.ndarray | None, pos: np.ndarray | None, **fields) -> None:
+        """The index at ``root``; ``fid`` and ``pos`` where each image is (default: one file, images back to back)."""
+        n = sum(len(s) for s in self.parts["size"])
+        size = np.concatenate(self.parts["size"]) if n else np.zeros(0, np.int64)
+        nseg = np.concatenate(self.parts["nseg"]) if n else np.zeros(0, np.int64)
+        columns = {k: np.concatenate(self.parts[k]) if n else np.zeros(0, np.int64) for k in _META}
+        columns["fid"] = np.zeros(n, np.int64) if fid is None else fid
+        if pos is None:
+            pos = np.concatenate(([0], np.cumsum(size)[:-1])).astype(np.int64) if n else np.zeros(0, np.int64)
+        columns["pos"] = pos
+        seg = np.concatenate(self.parts["seg"]) if n else np.zeros(0, np.uint16)
+        RecordIndex.write(root, files, columns, ragged=("seg", np.concatenate(([0], np.cumsum(nseg))), seg), **fields)
+
+
+def _build_blobs(dataset_of, cache: str, column: str, root: str) -> None:
+    """Index the blob-encoded ``column`` where Lance keeps it: reads every image once, writes none."""
+    from .lance_files import blob_rows
+    from .sources import LocalSource
+
+    files, fid, pos, size = blob_rows(dataset_of, cache, column)
+    source, scan = LocalSource(files), _Scan(column)
+    try:
+        for a in range(0, len(fid), _SCAN_ROWS):
+            b = min(a + _SCAN_ROWS, len(fid))
+            off = np.concatenate(([0], np.cumsum(size[a:b])))
+            buf = np.empty(int(off[-1]), np.uint8)
+            source.read_into(fid[a:b], pos[a:b], size[a:b], buf, off[:-1])
+            scan.add(buf, off)
+    finally:
+        source.close()
+    scan.write(root, files, fid, pos, lance=cache)
+
+
+def _build_pack(dataset, column: str, blob: Path, root: str) -> None:
     from filelock import FileLock
 
-    from ..codecs import jpeg_restart as jr
-
-    parts: dict[str, list] = {k: [] for k in (*_META, "size", "seg", "nseg")}
+    scan = _Scan(column)
     tmp = blob.with_name(blob.name + ".tmp")
     with FileLock(f"{blob}.lock"):
         write = not blob.exists()
@@ -194,18 +276,9 @@ def _build(dataset, column: str, blob: Path, root: str) -> None:
                 sizes = np.array([len(b) for b in images], np.int64)
                 off = np.concatenate(([0], np.cumsum(sizes)))
                 buf = np.frombuffer(b"".join(images), np.uint8)
-                info = jr.probe(buf, off)
-                seg, seg_off, ok = jr.segment_lengths(buf, off, info)
-                if not ok.all():
-                    raise ValueError(f"column {column!r} holds images that are not restart-coded (one marker per MCU)")
+                scan.add(buf, off)
                 if out is not None:
                     out.write(buf)
-                for k in ("h", "w", "mcu_h", "mcu_w"):
-                    parts[k].append(info[k])
-                parts["sos_end"].append(info["sos_end"] - off[:-1])
-                parts["size"].append(sizes)
-                parts["seg"].append(seg)
-                parts["nseg"].append(np.diff(seg_off))
             if out is not None:
                 out.close()
                 tmp.replace(blob)
@@ -216,11 +289,4 @@ def _build(dataset, column: str, blob: Path, root: str) -> None:
             if out is not None:
                 out.close()
             tmp.unlink(missing_ok=True)
-    n = sum(len(s) for s in parts["size"])
-    size = np.concatenate(parts["size"]) if n else np.zeros(0, np.int64)
-    nseg = np.concatenate(parts["nseg"]) if n else np.zeros(0, np.int64)
-    columns = {k: np.concatenate(parts[k]) if n else np.zeros(0, np.int64) for k in _META}
-    columns["fid"] = np.zeros(n, np.int64)
-    columns["pos"] = np.concatenate(([0], np.cumsum(size)[:-1])).astype(np.int64) if n else np.zeros(0, np.int64)
-    seg = np.concatenate(parts["seg"]) if n else np.zeros(0, np.uint16)
-    RecordIndex.write(root, [str(blob)], columns, ragged=("seg", np.concatenate(([0], np.cumsum(nseg))), seg))
+    scan.write(root, [str(blob)], None, None)

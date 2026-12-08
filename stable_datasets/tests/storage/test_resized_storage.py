@@ -22,6 +22,7 @@ from stable_datasets.core.cache import open_cache
 from stable_datasets.core.dataset import StableDataset
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value
 from stable_datasets.storage import ResizedImageStorage
+from stable_datasets.storage.packed import pack_loader, packed_records
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401  (a pytest fixture)
 
 
@@ -155,17 +156,61 @@ def test_loader_over_selected_rows_addresses_the_physical_records(tmp_path):
     assert batch["label"].tolist() == [10 % 3, 3 % 3, 7 % 3, 0]
 
 
-def test_the_planner_pack_is_written_once_and_reused(tmp_path):
+def test_the_planner_reads_the_lance_files_and_copies_nothing(tmp_path):
     ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
     store = tmp_path / "store"
-    assert not list(store.glob("_pack.*"))
+    before = sorted(p.name for p in store.rglob("*"))
     list(_loader(ds))
-    (blob,) = store.glob("_pack.image.*.bin")
-    assert not list(store.glob("*.tmp*"))
-    assert blob.stat().st_size == sum(len(b) for b in ds.column("image"))
-    stamp = blob.stat().st_mtime_ns
-    list(_loader(ds))
-    assert blob.stat().st_mtime_ns == stamp
+    assert not list(store.glob("_pack.*")) and sorted(p.name for p in store.rglob("*")) == before
+    records = packed_records(ds, "image")
+    assert all(str(store) in f for f in records.files)
+    sizes = [len(b) for b in ds.column("image")]
+    assert int(records.ragged_off[-1]) > 0 and len(records) == len(sizes)
+
+
+def test_the_image_column_is_a_blob_column_and_reads_back_as_bytes(tmp_path):
+    ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
+    assert ds._backend.blob_columns == ["image"]
+    images = ds.column("image")
+    assert len(images) == 12 and all(bytes(b)[:2] == b"\xff\xd8" for b in images)
+    assert ds[5]["image"].size == (32, 32)
+    assert [bytes(b) for b in ds.select([4, 1]).column("image")] == [bytes(images[4]), bytes(images[1])]
+
+
+def test_a_plain_binary_column_is_packed_and_loads_the_same_pixels(tmp_path):
+    from stable_datasets.storage.rows import write_lance_cache
+
+    rows = [{"image": png(i, (32, 32)), "label": i % 3, "id": i} for i in range(12)]
+    blob = build(tmp_path, ResizedImageStorage(), size=(32, 32))
+    jpegs = [bytes(b) for b in blob.column("image")]
+    write_lance_cache(enumerate({**r, "image": j} for r, j in zip(rows, jpegs)), FEATURES, tmp_path / "plain")
+    plain = open_cache(tmp_path / "plain", FEATURES)
+    ds = StableDataset(
+        features=FEATURES,
+        info=DatasetInfo(features=FEATURES),
+        backend=plain.backend,
+        num_rows=plain.num_rows,
+        storage=plain.storage,
+    )
+    assert ds._backend.blob_columns == []
+    a = list(_loader(blob))
+    b = list(pack_loader(ds, "image", 4, transforms=T.Compose(T.Normalize(mean=0.0, std=1 / 255))))
+    assert list((tmp_path / "plain").glob("_pack.image.*.bin")) and not list((tmp_path / "store").glob("_pack.*"))
+    for x, y in zip(a, b):
+        assert torch.equal(x["image"], y["image"])
+
+
+def test_reencode_of_a_blob_store_keeps_it_blob_and_copy_free(tmp_path):
+    ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
+    before = list(_loader(ds))
+    new = ds.reencode(restart_interval=1, quality=90)
+    assert new._backend.blob_columns == ["image"] and len(new) == 12
+    after = list(_loader(new))
+    assert [b["sample_idx"].tolist() for b in after] == [b["sample_idx"].tolist() for b in before]
+    assert not list((tmp_path / "store").glob("_pack.*"))
+    into = new.reencode(into=tmp_path / "small", max_side=16)
+    assert into._backend.blob_columns == ["image"] and not list((tmp_path / "small").glob("_pack.*"))
+    assert list(_loader(into))[0]["image"].shape[-2:] == (16, 16)
 
 
 def test_cuda_decode_and_views_match_cpu_under_fake_cuda(tmp_path, fake_cuda):  # noqa: F811

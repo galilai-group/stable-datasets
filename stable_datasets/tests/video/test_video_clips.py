@@ -6,6 +6,7 @@ pytest stable_datasets/tests/video/test_video_clips.py      (needs ffmpeg, torch
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -154,7 +155,7 @@ def test_h264_cover_is_gop_closure():
     )
 
 
-def test_jpeg_records_pack_one_header_and_frames_back_to_back(jpeg):
+def test_jpeg_records_read_the_frames_where_lance_keeps_them(jpeg):
     loader = jpeg.loader(2, frames=4)
     rec = loader.planner.records
     assert sorted(rec.meta["T"].tolist()) == [23, 30]
@@ -162,9 +163,8 @@ def test_jpeg_records_pack_one_header_and_frames_back_to_back(jpeg):
     for r in range(2):
         a, b = rec.ragged_off[r], rec.ragged_off[r + 1]
         assert b - a == per[r] * rec.meta["T"][r]
-        want = rec.meta["sos_end"][r] + int(rec.ragged[a:b].astype(np.int64).sum()) + 2 * (b - a)
-        end = rec.pos[r + 1] if r + 1 < len(rec) else (rec.pos[r] + want)
-        assert end - rec.pos[r] == want
+    assert all(not f.endswith("_clips.jpeg.bin") for f in rec.files)
+    assert not list(Path(rec.files[0]).parents[1].glob("_clips.jpeg.bin"))
 
 
 def test_jpeg_cover_reads_only_touched_frames_and_blocks(jpeg):

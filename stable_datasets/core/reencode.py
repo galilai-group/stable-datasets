@@ -160,6 +160,7 @@ def reencode_dataset(
                 layout_meta=storage.layout_meta(out_features),
                 lineage={"materialize": spec_json},
                 free_source=free_source,
+                blobs=storage.blob_columns(out_features),
             )
         except BaseException as error:
             if policy.tripped is not None and error is not policy.tripped:

@@ -35,7 +35,8 @@ class VideoStorage(Storage):
     frames ``stride`` apart placed by a :class:`~stable_datasets.loading.ClipWindows` (random by default), planned
     as byte ranges (an MP4 clip reads the GOPs it touches; a JPEG clip the MCUs), then decoded by the fused
     decode and view paths or the reference decoders. The first ``loader`` call indexes the store once into
-    ``_clips.*`` files next to it (a JPEG store's frames are also packed into one file: the same bytes again).
+    ``_clips.*`` files next to it: small indexes only, the planner reads the videos' bytes where Lance keeps them (a
+    JPEG store's frames are not copied).
 
     Which to choose, measured on an H100 with Kinetics-400 at 7.5 fps, 384 px short edge (the whole-frame loader
     alone, 224 x 224 clips of 16 frames): MP4 stores are ~half the size of JPEG ones at

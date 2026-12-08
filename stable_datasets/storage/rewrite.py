@@ -37,6 +37,7 @@ from ..core import _uri
 from ..core.cache import _METADATA_FILE, _features_fingerprint, _read_metadata, _writer_lock
 from ..core.schema import Features
 from .backends._arrow import columns_of
+from .lance_files import blob_columns, mark_blobs
 from .rows import cache_metadata, encoded_batches, lance_counts
 
 
@@ -62,6 +63,8 @@ def rewrite_in_place(
     """Replace every fragment of the store at ``cache_dir`` by ``convert``'d rows (same Arrow schema, ``features``
     may describe it differently: an ``Image`` stored as JPEG), one commit each.
 
+    The store keeps its encodings: blob-encoded columns stay blob-encoded, plain ones plain.
+
     ``token`` names the conversion: a run that was interrupted continues only with the same token. ``publish(meta)``
     writes the store's provenance, given its ``_metadata.json``, once every fragment is done (before the run is marked
     finished, so an interruption in between only repeats the tail). Returns the store's ``_metadata.json``."""
@@ -85,11 +88,20 @@ def rewrite_in_place(
             )
         todo = [f for f in dataset.get_fragments() if f.fragment_id < pending["first_new"]]
         first_rows = list(itertools.accumulate((f.count_rows() for f in todo), initial=0))
-        schema = features.to_arrow_schema()
+        blobs = tuple(blob_columns(dataset.schema))
+        schema = mark_blobs(features.to_arrow_schema(), blobs)
         try:
             for i, old in enumerate(todo):
                 dataset = _rewrite_fragment(
-                    cache_dir, dataset, old.fragment_id, features, schema, convert, first_rows[i], i == len(todo) - 1
+                    cache_dir,
+                    dataset,
+                    old.fragment_id,
+                    features,
+                    schema,
+                    convert,
+                    first_rows[i],
+                    i == len(todo) - 1,
+                    blobs,
                 )
         finally:
             _settle(cache_dir)
@@ -110,21 +122,29 @@ def is_pending(cache_dir: str | os.PathLike) -> bool:
     return PENDING in lance.dataset(os.fspath(cache_dir)).metadata
 
 
-def _rewrite_fragment(cache_dir, dataset, fragment_id, features, schema, convert, first_row: int, last: bool):
+def _rewrite_fragment(
+    cache_dir, dataset, fragment_id, features, schema, convert, first_row: int, last: bool, blobs: tuple[str, ...]
+):
     import lance
     from lance import LanceOperation as Op
     from lance.fragment import LanceFragment
 
     old = next(f for f in dataset.get_fragments() if f.fragment_id == fragment_id)
     batches = encoded_batches(
-        convert(first_row, _examples(old, first_row), last), features, num_encode_workers=4, cache_dir=cache_dir
+        convert(first_row, _examples(old, first_row), last),
+        features,
+        num_encode_workers=4,
+        cache_dir=cache_dir,
+        blob_columns=blobs,
     )
     first = next(batches, None)
     new = []
     if first is not None:
         reader = pa.RecordBatchReader.from_batches(schema, itertools.chain([first], batches))
         new = [
-            LanceFragment.create(cache_dir, reader, schema=schema, data_storage_version=dataset.data_storage_version)
+            LanceFragment.create(
+                cache_dir, reader, schema=schema, mode="create", data_storage_version=dataset.data_storage_version
+            )
         ]
     operation = Op.Rewrite(groups=[Op.RewriteGroup([old.metadata], new)], rewritten_indices=[])
     dataset = lance.LanceDataset.commit(cache_dir, operation, read_version=dataset.version)
@@ -144,9 +164,10 @@ def convert_into(
     layout_meta: dict | None,
     lineage: dict | None,
     free_source: bool = False,
+    blobs: tuple[str, ...] = (),
 ) -> dict:
     """Convert the store at ``source_dir`` into a new Lance store at ``target_dir`` (``features`` are the new
-    schema), one source fragment per commit. ``target_dir`` holds a finished store when this returns; if the run is
+    schema, ``blobs`` its blob-encoded columns), one source fragment per commit. ``target_dir`` holds a finished store when this returns; if the run is
     interrupted, calling it again with the same ``token`` and ``target_dir`` continues where it stopped (a
     ``target_dir`` of another token is started over). ``free_source`` deletes each source fragment once converted."""
     import lance
@@ -156,7 +177,7 @@ def convert_into(
     if free_source:
         _check_untagged(source)
     done = _converted(target_dir, token)
-    schema = features.to_arrow_schema()
+    schema = mark_blobs(features.to_arrow_schema(), blobs)
     todo = list(source.get_fragments())
     first_rows = list(itertools.accumulate((f.count_rows() for f in todo), initial=0))
     for i, fragment in enumerate(todo):
@@ -167,6 +188,7 @@ def convert_into(
                 features,
                 num_encode_workers=4,
                 cache_dir=target_dir,
+                blob_columns=blobs,
             )
             first = next(batches, None)
             if first is not None:
@@ -209,7 +231,8 @@ def _converted(target_dir: str, token: str) -> set[int]:
 def _examples(fragment, first_row: int) -> Iterator:
     """``(row, stored example)`` of every row of a fragment, a record batch at a time."""
     row = first_row
-    for batch in fragment.to_batches():
+    scan = {"blob_handling": "all_binary"} if blob_columns(fragment.schema) else {}
+    for batch in fragment.to_batches(**scan):
         for example in columns_of(batch).rows():
             yield row, example
             row += 1
@@ -269,11 +292,12 @@ def _with_layout(meta: dict, features: Features, layout: str, layout_meta: dict 
 
 
 def drop_packs(cache_dir: str | os.PathLike) -> None:
-    """Remove the packed copies of image columns (``_pack.<column>.<id>.bin``) and the node indexes built over them:
-    they are derived from the store and rebuilt by the next ``loader`` call."""
-    from .record_index import remove_stale
+    """Remove what the planner derived from the store's image columns: the node indexes built over them and, for a
+    column that is not blob-encoded, its packed copy (``_pack.<column>.<id>.bin``). They are rebuilt by the next
+    ``loader`` call."""
+    from .packed import drop_indexes
 
+    drop_indexes(cache_dir)
     for blob in Path(cache_dir).glob("_pack.*.bin"):
-        remove_stale(os.path.abspath(blob), keep="")
         blob.unlink(missing_ok=True)
         Path(f"{blob}.lock").unlink(missing_ok=True)

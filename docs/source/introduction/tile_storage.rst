@@ -79,8 +79,8 @@ Two read paths, chosen from the transforms:
 
       RandomResizedCrop(224, source=["image", "mask"], interpolation={"mask": "nearest"})
 
-The first ``loader`` call packs the tile column into ``_pack.image.<id>.bin`` next to the Lance dataset (the bytes a second
-time, which the planner addresses by offset), as ``ResizedImageStorage`` does.
+The tile column is a Lance blob column, so the first ``loader`` call only indexes it: the planner addresses each tile by its
+byte offset in the Lance data files, as with ``ResizedImageStorage``, and nothing is copied.
 
 Notes
 -----

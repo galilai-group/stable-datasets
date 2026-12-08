@@ -196,14 +196,15 @@ def test_a_staged_pack_is_read_back_with_the_same_pixels(tmp_path, monkeypatch):
     bucket.mkdir()
     store = LocalStore(str(bucket))
     staged = stage_pack(ds, "image", "packs/train", store=store)
-    assert "_index/meta.json" in staged.files and any(n.startswith("_pack.image.") for n in staged.files)
+    assert "_index/meta.json" in staged.files and any(n.startswith("data/") for n in staged.files)
+    assert not any("_pack." in n for n in staged.files), "a blob column is staged as the Lance files it already is"
     tf = T.Compose(T.RandomResizedCrop(16, scale=(0.3, 0.9)), T.Flip(p=0.5), T.Normalize())
     local = list(ds.loader(4, transforms=tf, shuffle=True, seed=5))
     remote = pack_loader(
         ds, "image", 4, transforms=tf, shuffle=True, seed=5, remote="packs/train", store=store,
         source_options={"coalesce_gap": 4096},
     )  # fmt: skip
-    assert isinstance(remote.source, ObjectSource) and remote.source.files[0].startswith("packs/train/_pack.image.")
+    assert isinstance(remote.source, ObjectSource) and remote.source.files[0].startswith("packs/train/data/")
     assert_same(list(remote), local)
     assert remote.source.stats().requests > 0
     assert isinstance(ds.loader(4, transforms=tf).source, LocalSource), "local datasets still read through LocalSource"

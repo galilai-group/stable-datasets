@@ -338,13 +338,26 @@ class H264:
         return out
 
 
+_FRAME_TABLES: dict[str, np.ndarray] = {}
+
+
+def _frame_table(path: str) -> np.ndarray:
+    """The memory map of a frame table (``(frames, 2)``: file id, shift), opened once per process."""
+    table = _FRAME_TABLES.get(path)
+    if table is None:
+        table = _FRAME_TABLES[path] = np.load(path, mmap_mode="r")
+    return table
+
+
 class JpegFrames:
     """The restart-JPEG frames of a video store (``VideoStorage(codec="jpeg")``): a record is a video, its units are
     the MCUs of its frames, so a region decodes only the frames and blocks it touches.
 
-    A record's bytes are the JPEG header every frame shares (``sos_end`` bytes), then each frame's scan data back to
-    back; ``ragged`` holds the length of every MCU segment of every frame (frame-major, raster MCU order). Per-record
-    meta: T, h, w, mcu_h, mcu_w, sos_end.
+    A record's bytes are described as the JPEG header every frame shares (``sos_end`` bytes), then each frame's scan data
+    back to back; ``ragged`` holds the length of every MCU segment of every frame (frame-major, raster MCU order).
+    ``unit_ranges`` places units in that run; a store that keeps each frame whole (one blob each, headers and all)
+    names where in :meth:`relocate`. Per-record meta: T, h, w, mcu_h, mcu_w, sos_end (and frame0, the video's first
+    frame in the store's frame table).
     """
 
     name = "video-jpeg"
@@ -382,6 +395,26 @@ class JpegFrames:
         record = np.asarray(record, np.int64)
         rel, size = ragged_unit_ranges(ragged, ragged_off, record, units, stride_pad=2)
         return np.asarray(meta["sos_end"], np.int64)[record[units.sample()]] + rel, size
+
+    @staticmethod
+    def relocate(records, record, piece_sample, piece_unit, start, fid, offset):
+        """Where the pieces are, when the store keeps each frame whole in a place of its own (``records.static["frames"]``:
+        a file of the file id and the shift into the file of every frame, built by the store's index): a unit is read
+        from its frame, not from a run of every frame's scan data. Without that table (``fid`` and ``offset`` locate
+        each record's packed bytes) they are returned as they are."""
+        path = records.static.get("frames")
+        unit = np.asarray(piece_unit) >= 0
+        if path is None or not unit.any():
+            return fid, offset
+        sample, record = np.asarray(piece_sample)[unit], np.asarray(record, np.int64)
+        meta = records.meta
+        r = record[sample]
+        per = -(-meta["h"][r] // meta["mcu_h"][r]) * -(-meta["w"][r] // meta["mcu_w"][r])
+        frame = meta["frame0"][r] + np.asarray(piece_unit)[unit] // per
+        table = _frame_table(path)[frame]
+        fid, offset = np.array(fid), np.array(offset)
+        fid[unit], offset[unit] = table[:, 0], np.asarray(start)[unit] + table[:, 1]
+        return fid, offset
 
     @staticmethod
     def blocks(meta_row) -> int:

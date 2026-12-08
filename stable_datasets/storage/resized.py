@@ -8,8 +8,9 @@ It is the row layout (one Lance row per example, so ``ds[i]`` and every other re
 through :class:`~stable_datasets.codecs.ImagePrep`, the one transcode ``materialize`` uses: images are only made
 smaller, and with a restart marker after every MCU each MCU decodes alone. ``loader`` reads that store through the
 planner (``Planner`` + ``RestartJpeg``), so the fused decode and view fast paths apply, partial-MCU decoding included.
-The planner addresses images by byte offset, so the first ``loader`` call packs each image column once next to the
-Lance dataset and indexes it (see :mod:`stable_datasets.storage.packed`).
+The planner addresses images by byte offset, so the image columns are written blob-encoded: Lance keeps each image's
+bytes whole at a position of its data files, and the first ``loader`` call indexes them (header facts and MCU segment
+lengths, see :mod:`stable_datasets.storage.packed`) and reads them in place, with no second copy of the images on disk.
 """
 
 from __future__ import annotations
@@ -80,6 +81,9 @@ class ResizedImageStorage(RowStorage):
         settings = {k: v for k, v in self.__dict__.items() if v is not None}
         return {**settings, "columns": list(self._columns(features))}
 
+    def blob_columns(self, features) -> tuple[str, ...]:
+        return self._columns(features)
+
     def write(self, generator, features, cache_dir, *, lineage=None, storage_options=None, errors=None, append=False):
         """``errors``: an :class:`~stable_datasets.core.quarantine.ErrorPolicy` for the images that cannot be converted.
         ``append``: add the rows to the store at ``cache_dir`` instead of replacing it."""
@@ -98,6 +102,7 @@ class ResizedImageStorage(RowStorage):
             layout=self.layout,
             layout_meta=self.layout_meta(features),
             append=append,
+            blob_columns=self.blob_columns(features),
         )
 
     @classmethod

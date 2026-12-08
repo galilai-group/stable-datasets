@@ -484,13 +484,17 @@ def test_planner_pack_index_is_shared_and_rebuilt_for_a_rewritten_store(tmp_path
     ds = build(tmp_path, TileStorage(tile=64, levels=(0,)))
     list(ds.loader(4, transforms=T.Compose(T.CenterCrop(16)), level=0))
     store = tmp_path / "store"
-    (blob,) = store.glob("_pack.image.*.bin")
-    assert blob.stat().st_size == sum(len(b) for b in ds.column("image"))
+    assert not list(store.glob("_pack.*"))
     indexes = list((tmp_path / "index").glob("*/meta.json"))
-    assert len(indexes) == 1 and json.loads(indexes[0].read_text())["files"] == [str(blob)]
-    stamp = blob.stat().st_mtime_ns
+    files = json.loads(indexes[0].read_text())["files"]
+    assert (
+        len(indexes) == 1
+        and files
+        and all(f.startswith(str(store)) and f.endswith((".lance", ".blob")) for f in files)
+    )
+    stamp = indexes[0].stat().st_mtime_ns
     list(ds.loader(4, transforms=T.Compose(T.CenterCrop(16)), level=0))
-    assert blob.stat().st_mtime_ns == stamp and len(list(store.glob("_pack.image.*.bin"))) == 1
+    assert indexes[0].stat().st_mtime_ns == stamp and len(list((tmp_path / "index").glob("*/meta.json"))) == 1
 
 
 # -- paired image + mask views -----------------------------------------------------------------------------------------

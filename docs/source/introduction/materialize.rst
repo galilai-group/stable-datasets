@@ -131,7 +131,7 @@ the decode stage (partial-MCU, CPU or CUDA) and the fused view stage apply:
     loader = fast.loader(256, transforms=Compose(RandomResizedCrop(112), Flip(), Normalize()),
                          shuffle=True, workers=4, device="cuda")
 
-The first ``loader`` call packs each image column once into ``_pack.<column>.<id>.bin`` next to the store (the same
-bytes in one file, which the planner addresses by offset, with a per-node memory-mapped index), so the store takes
-about twice the image bytes on disk.
+The image column is a Lance blob column, so the planner addresses each image by its byte offset in the store's own data
+files, with a per-node memory-mapped index (built by the first ``loader`` call): the store takes the image bytes once on
+disk.
 Changing a store that is already on disk, without room for a second copy of it, is :doc:`reencode`.

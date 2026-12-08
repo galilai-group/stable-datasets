@@ -87,8 +87,8 @@ next to the tokens: the clip is decoded in full once and the tubelets are gather
   frames) give ``clips`` fixed windows per video, one sampling row each, so an ``EpochSampler`` covers every window
   once per epoch.
 - ``codec="h264"`` reads GOP-aligned byte ranges: a window seeks to the nearest keyframe and fetches only the GOPs it
-  needs (``_clips.h264.npz`` indexes the stored blobs, no copy). ``codec="jpeg"`` packs every frame's restart-coded
-  scan data in ``_clips.jpeg.bin``, so a window reads its frames, and a ``PatchMask(tubelet_size=t)`` loader fetches
+  needs (``_clips.h264.npz`` indexes the stored blobs, no copy). ``codec="jpeg"`` stores every frame as a blob and
+  ``_clips.jpeg.npz`` / ``_clips.jpeg.frames.npy`` index their restart-coded scan data in place, so a window reads its frames, and a ``PatchMask(tubelet_size=t)`` loader fetches
   and decodes only the frames and MCU blocks the kept tubelets touch.
 - ``UniformTemporalSubsample(num_frames)`` picks the frames a model sees from the window, and a video loader pushes
   that choice into decode: the planner draws the same ``torch.linspace(0, frames - 1, num_frames).long()`` positions

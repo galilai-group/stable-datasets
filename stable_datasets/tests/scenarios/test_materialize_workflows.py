@@ -176,10 +176,10 @@ def test_second_materialize_is_a_cache_hit_and_leaves_the_store_untouched(kw, tm
     doc = target / "materialize.json"
     stamp = doc.stat().st_mtime_ns
 
-    first_images = _full_images(first, make_loader)  # the first loader writes the planner pack next to the store
-    pack = sorted(target.glob("_pack.image.*.bin"))
-    assert len(pack) == 1, "the pack is one blob keyed on the store version; its RecordIndex is kept node-wide"
-    pack_stamp = [p.stat().st_mtime_ns for p in pack]
+    first_images = _full_images(first, make_loader)
+    assert not list(target.glob("_pack.*")), "the planner reads the store's own blobs, it copies nothing"
+    data = sorted(p for p in target.rglob("*") if p.is_file())
+    data_stamp = [p.stat().st_mtime_ns for p in data]
 
     Pictures.calls.clear()
     again = load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)
@@ -192,7 +192,9 @@ def test_second_materialize_is_a_cache_hit_and_leaves_the_store_untouched(kw, tm
     assert Pictures.calls == [] and via_method._cache_dir == target and doc.stat().st_mtime_ns == stamp
 
     assert torch.equal(_full_images(again, make_loader), first_images)
-    assert [p.stat().st_mtime_ns for p in pack] == pack_stamp, "the pack is written once and reused"
+    assert [p.stat().st_mtime_ns for p in data] == data_stamp and sorted(
+        p for p in target.rglob("*") if p.is_file()
+    ) == data
 
 
 @needs_c_recoder

@@ -28,6 +28,8 @@ from ..core.cache import (
 )
 from ..core.schema import Features
 from .base import Storage, register_layout
+from .lance_files import blob_columns as stored_blob_columns
+from .lance_files import mark_blobs
 
 
 @register_layout
@@ -46,6 +48,11 @@ class RowStorage(Storage):
     def layout_meta(self, features: Features) -> dict | None:
         """The settings ``_metadata.json`` keeps for this layout (none for plain rows)."""
         return None
+
+    def blob_columns(self, features: Features) -> tuple[str, ...]:
+        """The binary columns this layout writes blob-encoded (Lance keeps each value's bytes at a known position of
+        its data files, which the planner reads in place); none for plain rows."""
+        return ()
 
     def write(
         self, generator, features, cache_dir, *, lineage=None, storage_options=None, append=False
@@ -101,6 +108,7 @@ def write_lance_cache(
     layout: str = "lance-rows",
     layout_meta: dict | None = None,
     append: bool = False,
+    blob_columns: tuple[str, ...] = (),
 ) -> LanceCacheMeta:
     """Consume a generator and write directly to a Lance dataset.
 
@@ -140,11 +148,22 @@ def write_lance_cache(
         settings it keeps there.
     append : bool
         Add the rows to the Lance dataset at ``cache_dir`` (a new version; its ``_metadata.json`` keeps its layout
-        and lineage and gets the new counts) instead of replacing it.
+        and lineage and gets the new counts) instead of replacing it. The new rows are encoded as the store's are.
+    blob_columns : tuple of str
+        Binary columns written blob-encoded (``lance-encoding:blob``), so that Lance keeps each value's bytes whole at
+        a position of its data files that :mod:`~stable_datasets.storage.lance_files` finds again. Readers
+        (:class:`~stable_datasets.storage.backends.LanceBackend`) still return the bytes.
     """
     cache_dir = os.fspath(cache_dir)
+    if append:
+        blob_columns = _stored_blobs(cache_dir, storage_options)
     batches = encoded_batches(
-        generator, features, batch_size=batch_size, num_encode_workers=num_encode_workers, cache_dir=cache_dir
+        generator,
+        features,
+        batch_size=batch_size,
+        num_encode_workers=num_encode_workers,
+        cache_dir=cache_dir,
+        blob_columns=blob_columns,
     )
 
     return _write_lance_batches(
@@ -158,7 +177,18 @@ def write_lance_cache(
         layout=layout,
         layout_meta=layout_meta,
         append=append,
+        blob_columns=blob_columns,
     )
+
+
+def _stored_blobs(cache_dir: str, storage_options: dict | None) -> tuple[str, ...]:
+    """The blob columns of the Lance dataset at ``cache_dir`` (none if there is no dataset yet)."""
+    import lance
+
+    try:
+        return tuple(stored_blob_columns(lance.dataset(cache_dir, storage_options=storage_options).schema))
+    except (ValueError, OSError):
+        return ()
 
 
 def encoded_batches(
@@ -168,9 +198,11 @@ def encoded_batches(
     batch_size: int = 1000,
     num_encode_workers: int = 0,
     cache_dir: str | Path | None = None,
+    blob_columns: tuple[str, ...] = (),
 ):
-    """Record batches of the ``(key, example)`` pairs of ``generator``, encoded by the features."""
-    schema = features.to_arrow_schema()
+    """Record batches of the ``(key, example)`` pairs of ``generator``, encoded by the features (``blob_columns`` of
+    them declared blob-encoded)."""
+    schema = mark_blobs(features.to_arrow_schema(), blob_columns)
     # Video(storage="path") stages assets in a local cache directory only.
     local = None if cache_dir is None else _uri.local_path(os.fspath(cache_dir))
     encoded_gen = _encode_gen(generator, features, batch_size, num_encode_workers, cache_dir=local)
@@ -237,11 +269,12 @@ def _write_lance_batches(
     layout: str = "lance-rows",
     layout_meta: dict | None = None,
     append: bool = False,
+    blob_columns: tuple[str, ...] = (),
 ) -> LanceCacheMeta:
     """Write record batches as the Lance dataset at ``cache_dir``, then its ``_metadata.json``."""
     import lance
 
-    schema = features.to_arrow_schema()
+    schema = mark_blobs(features.to_arrow_schema(), blob_columns)
     with _writer_lock(cache_dir):
         first = next(batches, None)
         rows_per_file = max_rows_per_file

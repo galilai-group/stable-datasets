@@ -31,8 +31,8 @@ Stage a packed dataset once, then train from the bucket:
     )
     print(loader.explain(analyze=True))
 
-``stage_pack`` writes the restart-coded JPEG pack and the ``RecordIndex`` that addresses it; ``pack_loader(remote=...)``
-downloads the (small) index once per node and reads the pack's bytes with ranges. Credentials come from the usual
+``stage_pack`` uploads the store's Lance data files (the restart-coded JPEG bytes) and the ``RecordIndex`` that addresses them; ``pack_loader(remote=...)``
+downloads the (small) index once per node and reads the images' bytes with ranges. Credentials come from the usual
 environment variables or ``storage_options={"aws_region": ..., ...}`` (obstore's config keys); ``client_options``,
 ``retry_config`` and ``credential_provider`` are passed through. Any obstore store works too, in place of a URL:
 

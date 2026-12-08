@@ -463,6 +463,9 @@ class Planner:
         size = np.concatenate([hsize, usize]).astype(np.int64)
         fid = rec.fid[record][piece_sample]
         offset = rec.pos[record][piece_sample] + start
+        relocate = getattr(codec, "relocate", None)
+        if relocate is not None:
+            fid, offset = relocate(rec, record, piece_sample, piece_unit, start, fid, offset)
         label = None if self.index.label is None else np.asarray(self.index.label)[rows]
         return Plan(
             rows,

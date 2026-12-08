@@ -73,9 +73,10 @@ metadata entry in the Lance manifest: the fragments that existed when the run st
   ``"skip"`` and ``"quarantine"`` drop the rows that cannot be re-encoded (a fragment may become smaller, or vanish);
   ``"quarantine"`` appends them to the store's ``quarantine.jsonl`` with the row numbers the store had when the run
   began; ``max_corrupt_ratio`` stops a run that drops too many (see :doc:`materialize`).
-* **Loaders and caches.** The planner's packed copy of an image column (``_pack.<column>.<id>.bin``) is a full second
-  copy of it, derived from the store: ``reencode`` deletes it (and the node's ``RecordIndex`` over it) before it starts and
-  when it ends, and the next ``ds.loader(...)`` rebuilds both for the new bytes. Datasets and loaders opened on the old
+* **Loaders and caches.** The planner's ``RecordIndex`` over an image column, derived from the store, is deleted by
+  ``reencode`` before it starts and when it ends, and the next ``ds.loader(...)`` rebuilds it for the new bytes (a store
+  whose column is plain binary rather than a blob column also has a full packed copy, ``_pack.<column>.<id>.bin``, deleted
+  and rebuilt the same way). Datasets and loaders opened on the old
   version must be opened again (the returned dataset is the new one); old versions are deleted as the run goes, so a
   store with tagged Lance versions raises ``ValueError`` before anything changes (they would keep the files).
 

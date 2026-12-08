@@ -6,7 +6,10 @@ operations (``rename_column``, ``add_column``, ``map``, derived subsets) always 
 
 * **Shards are fragments.** ``num_shards`` is the fragment count and ``iter_batches(shard_indices=...)`` iterates only
   those fragments.
-* **Plain reads.** Rows are read with ``take`` / ``to_batches``, which work whether or not a column is blob-encoded.
+* **Blob columns read as bytes.** A blob-encoded column (``lance-encoding:blob``: the planner's image stores keep
+  their JPEGs so) comes back from Lance as descriptors; this backend returns its bytes like any binary column. A
+  local dataset's ``take`` reads them straight from the data files by descriptor (``storage.lance_files``), scans use
+  Lance's own ``blob_handling``.
 * **Pickling is URI-based.** Only the dataset URI, storage options, Lance version and cached row/shard counts are
   pickled; unpickling reopens by URI (a local path or e.g. ``s3://bucket/prefix``; ``storage_options`` go to
   ``lance.dataset``).
@@ -24,6 +27,7 @@ import numpy as np
 import pyarrow as pa
 
 from ...core import _uri
+from .. import lance_files
 from ._arrow import ArrowReads
 
 
@@ -62,6 +66,7 @@ class LanceBackend(ArrowReads):
         self._storage_options = storage_options
         self._version = version
         self._ds = None  # opened lazily so DataLoader workers re-open after fork
+        self._blobs = None  # (blob columns, their file layout and reader), made on first use in each process
         self._shard_row_counts = list(shard_row_counts) if shard_row_counts is not None else None
         self._cached_num_rows: int | None = None
         self._cached_num_shards: int | None = None
@@ -84,6 +89,26 @@ class LanceBackend(ArrowReads):
             self._ds = lance.dataset(self._uri, version=self._version, storage_options=self._storage_options)
             self._version = self._ds.version
         return self._ds
+
+    @property
+    def blob_columns(self) -> list[str]:
+        """The blob-encoded columns of the dataset (empty for most stores)."""
+        return self._blob_state()[0]
+
+    def _blob_state(self):
+        if self._blobs is None:
+            names = lance_files.blob_columns(self._dataset.schema)
+            reader = None
+            local = _uri.local_path(self._uri)
+            if names and local is not None:
+                from ..sources import LocalSource
+
+                frags = self._dataset.get_fragments()
+                files, data_fid, side_fid = lance_files.blob_files(str(local), frags)
+                frag_start = np.cumsum([0] + [f.count_rows() for f in frags])
+                reader = (LocalSource(files), data_fid, side_fid, frag_start)
+            self._blobs = (names, reader)
+        return self._blobs
 
     @property
     def version(self) -> int:
@@ -122,7 +147,12 @@ class LanceBackend(ArrowReads):
 
     @property
     def schema(self) -> pa.Schema:
-        return self._dataset.schema
+        """The dataset's schema, a blob column as the ``large_binary`` its reads give."""
+        schema = self._dataset.schema
+        for name in self.blob_columns:
+            i = schema.get_field_index(name)
+            schema = schema.set(i, pa.field(name, pa.large_binary(), metadata=schema.field(i).metadata))
+        return schema
 
     # -- Materialization ------------------------------------------------------
 
@@ -133,32 +163,57 @@ class LanceBackend(ArrowReads):
         Expensive for large datasets. Use ``get_row``, ``take``,
         ``slice``, or ``iter_batches`` on hot paths.
         """
-        return self._dataset.to_table()
+        return self._dataset.to_table(**self._scan_options())
+
+    def _scan_options(self) -> dict:
+        return {"blob_handling": "all_binary"} if self.blob_columns else {}
 
     # -- Random access --------------------------------------------------------
 
     def get_row(self, idx: int) -> dict:
-        sub = self._dataset.take([int(idx)])
-        row = sub.to_pydict()
+        row = self._arrow_take([int(idx)]).to_pydict()
         return {k: v[0] for k, v in row.items()}
 
     def _arrow_take(self, indices: np.ndarray | list[int]) -> pa.Table:
-        if isinstance(indices, np.ndarray):
-            if indices.size == 0:
-                return self.schema.empty_table()
-            indices = indices.tolist()
-        elif len(indices) == 0:
-            return self.schema.empty_table()
-        return self._dataset.take(indices)
+        return self._arrow_take_columns(indices, None)
 
-    def _arrow_take_columns(self, indices: np.ndarray | list[int], columns: list[str]) -> pa.Table:
+    def _arrow_take_columns(self, indices: np.ndarray | list[int], columns: list[str] | None) -> pa.Table:
         rows = np.asarray(indices, dtype=np.int64)
         if rows.size == 0:
-            return self.schema.empty_table().select(columns)
-        return self._dataset.take(rows.tolist(), columns=columns)
+            empty = self.schema.empty_table()
+            return empty if columns is None else empty.select(columns)
+        table = self._dataset.take(rows.tolist(), columns=columns)
+        for name in self.blob_columns:
+            if name in table.column_names:
+                table = table.set_column(
+                    table.schema.get_field_index(name), name, self._blob_bytes(name, rows, table.column(name))
+                )
+        return table
+
+    def _blob_bytes(self, name: str, rows: np.ndarray, descriptors) -> pa.Array:
+        """The bytes of ``rows`` of blob column ``name``, given as ``descriptors`` by ``take``."""
+        reader = self._blob_state()[1]
+        if reader is None:  # a remote dataset: Lance's own reader
+            blobs = self._dataset.read_blobs(name, indices=rows.tolist(), preserve_order=True)
+            return pa.array([b for _, b in blobs], pa.large_binary())
+        source, data_fid, side_fid, frag_start = reader
+        descriptors = descriptors.combine_chunks()
+        frag = np.searchsorted(frag_start, rows, side="right") - 1
+        fid, pos, size = lance_files.blob_locations(descriptors, frag, data_fid, side_fid)
+        offsets = np.concatenate(([0], np.cumsum(size)))
+        data = np.empty(int(offsets[-1]), np.uint8)
+        source.read_into(fid, pos, size, data, offsets[:-1])
+        valid = (
+            None
+            if descriptors.null_count == 0
+            else pa.py_buffer(np.packbits(descriptors.is_valid().to_numpy(False), bitorder="little"))
+        )
+        return pa.Array.from_buffers(
+            pa.large_binary(), len(rows), [valid, pa.py_buffer(offsets), pa.py_buffer(data)], descriptors.null_count
+        )
 
     def _arrow_slice(self, start: int, length: int) -> pa.Table:
-        return self._dataset.to_table(offset=start, limit=length)
+        return self._dataset.to_table(offset=start, limit=length, **self._scan_options())
 
     # -- Sequential iteration -------------------------------------------------
 
@@ -187,7 +242,7 @@ class LanceBackend(ArrowReads):
             fragments = [fragments[i] for i in order]
 
         for frag in fragments:
-            yield from frag.to_batches(batch_readahead=self._batch_readahead)
+            yield from frag.to_batches(batch_readahead=self._batch_readahead, **self._scan_options())
 
     # -- Pickle / DataLoader compatibility ------------------------------------
     # Lance datasets reopen in constant time from a URI, so worker state
@@ -209,6 +264,7 @@ class LanceBackend(ArrowReads):
         self._storage_options = state["storage_options"]
         self._version = state["version"]
         self._ds = None
+        self._blobs = None
         self._cached_num_rows = state.get("num_rows")
         self._cached_num_shards = state.get("num_shards")
         self._shard_row_counts = state.get("shard_row_counts")

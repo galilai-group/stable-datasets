@@ -121,6 +121,9 @@ class TileStorage(RowStorage):
         }
         return Features({**tile, **{name: f for name, f in features.items() if name not in tile}})
 
+    def blob_columns(self, features):
+        return ("image",)
+
     def write(self, generator, features, cache_dir, *, lineage=None, storage_options=None):
         features = self.apply(features)
         return write_lance_cache(
@@ -132,6 +135,7 @@ class TileStorage(RowStorage):
             storage_options=storage_options,
             layout=self.layout,
             layout_meta={f.name: getattr(self, f.name) for f in fields(self)} | {"levels": self.levels},
+            blob_columns=self.blob_columns(features),
         )
 
     @classmethod
