@@ -244,7 +244,7 @@ def test_cuda_device_rejects_the_jax_backend(tmp_path):
         _image_ds(tmp_path, n=8).loader(4, device="cuda", backend="jax")
 
 
-def test_loader_defaults_and_cuda_device_spellings(tmp_path, fake_cuda):
+def test_loader_defaults_and_cuda_device_spellings(tmp_path, fake_cuda, monkeypatch):
     ds = _image_ds(tmp_path, n=8)
     one, two = ds.loader(4, workers=0), ds.loader(4, workers=2)
     assert (one.device, one.pin_memory, one.persistent_workers) == ("cpu", False, False)
@@ -254,6 +254,8 @@ def test_loader_defaults_and_cuda_device_spellings(tmp_path, fake_cuda):
         assert loader.cuda and loader.pin_memory and loader.persistent_workers and loader.device == spelling.lower()
     assert ds.loader(4, device=torch.device("cuda", 0)).device == "cuda:0"
     assert ds.loader(4, device="cuda", pin_memory=False).pin_memory is False
+    # fake_cuda leaves torch.cuda alone, and the DataLoader pins only when the real device exists (a GPU host has one)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     dl = loader._build_data_loader()
     assert dl.num_workers == 2 and dl.persistent_workers and dl.prefetch_factor == 3 and not dl.pin_memory
     assert dl.multiprocessing_context.get_start_method() == "spawn"
