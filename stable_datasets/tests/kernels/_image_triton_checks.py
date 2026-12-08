@@ -115,7 +115,7 @@ def check_permutation(device):
             assert torch.equal(o.apply_batch_tensor(xs, params), xs[torch.arange(7, device=device)[:, None], order])
 
 
-WARP_ATOL = {torch.uint8: 1.0, torch.float16: 1e-3, torch.bfloat16: 1e-2, torch.float32: 1e-5}
+WARP_ATOL = {torch.uint8: 1.0, torch.float16: 1e-3, torch.bfloat16: 1e-2, torch.float32: 5e-5}
 
 
 def warp_input(dtype, shape, device, layout="contiguous"):

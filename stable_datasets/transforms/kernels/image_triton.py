@@ -442,8 +442,9 @@ def _warp_kernel(interpret: bool):
         ROUND: tl.constexpr, BLOCK: tl.constexpr,
     ):  # fmt: skip
         hw = H * W
-        p = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-        b = tl.program_id(1)
+        blocks = (hw + BLOCK - 1) // BLOCK
+        b = tl.program_id(0) // blocks
+        p = (tl.program_id(0) - b * blocks) * BLOCK + tl.arange(0, BLOCK)
         ok = p < hw
         row = p // W
         col = p - row * W
@@ -515,12 +516,13 @@ def warp(x, matrix, fill, nearest: bool, projective: bool):
 
     Pixels sampled from outside the image take ``fill``, a float32 device tensor of one value or one per channel in
     fractions of the full range, blended in by coverage when bilinear. The last row of ``matrix`` is only read when
-    ``projective``."""
+    ``projective``. The grid is one flat axis of ``(image, pixel block)`` pairs, whose limit is far above the 65535 of the
+    second axis."""
     import torch
 
     b, c, h, w = x.shape
     out = torch.empty(x.shape, dtype=x.dtype, device=x.device)
-    _warp_kernel(_interpreting())[(-(-h * w // _WARP_BLOCK), b)](
+    _warp_kernel(_interpreting())[(-(-h * w // _WARP_BLOCK) * b,)](
         x, out, matrix, fill, 255.0 if x.dtype == torch.uint8 else 1.0, h, w, *x.stride(),
         C=c, FS=int(fill.numel() > 1), NEAREST=nearest, PROJECTIVE=projective, ROUND=x.dtype == torch.uint8,
         BLOCK=_WARP_BLOCK, enable_fp_fusion=False,

@@ -241,11 +241,13 @@ def warp(x, matrix, interpolation: str = "bilinear", fill=(0.0,), name: str | No
     Coordinates are pixel-centre units with the origin at the image centre. Pixels sampled from outside the image take
     ``fill`` (a fraction of full range, one value or one per channel), blended in by coverage when bilinear. The last
     row of an affine ``matrix`` is ``(0, 0, 1)``; set ``projective`` when it is not. With Triton the whole warp is one
-    kernel (see ``kernels.image_triton.warp``); otherwise it is ``grid_sample`` and a coverage blend.
+    kernel (see ``kernels.image_triton.warp``); otherwise, and whenever the warp must be differentiable or traced by
+    ``torch.compile``, it is ``grid_sample`` and a coverage blend.
     """
     from ..kernels import image_triton
 
-    if image_triton.usable(x, _WARP_DTYPES):
+    differentiable = x.requires_grad and torch.is_grad_enabled()
+    if not (differentiable or torch.compiler.is_compiling()) and image_triton.usable(x, _WARP_DTYPES):
         return image_triton.warp(
             x,
             device_param(name, matrix, device=x.device, dtype=torch.float32).contiguous(),

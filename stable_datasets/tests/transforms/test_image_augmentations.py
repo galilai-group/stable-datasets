@@ -300,6 +300,50 @@ def test_warp_is_one_triton_launch_for_the_pixel_dtypes_and_grid_sample_otherwis
         )
 
 
+@pytest.fixture
+def spy_warp(monkeypatch):
+    """Triton's interpreter on, and the kernel wrapper replaced by one that records its calls."""
+    pytest.importorskip("triton")
+    monkeypatch.setenv("TRITON_INTERPRET", "1")
+    calls = []
+    monkeypatch.setattr(image_triton, "warp", lambda x, *args: calls.append(x) or x)
+    return calls
+
+
+def test_warp_stays_on_grid_sample_where_it_must_be_differentiable(spy_warp):
+    matrix = torch.eye(3).repeat(N, 1, 1)
+    xs = images(torch.float32).requires_grad_()
+    out = _pixel.warp(xs, matrix, "bilinear")
+    out.sum().backward()
+    assert not spy_warp and out.requires_grad and xs.grad is not None
+    with torch.no_grad():
+        _pixel.warp(xs, matrix, "bilinear")
+    assert spy_warp == [xs]
+
+
+@pytest.mark.parametrize("mode", ["bilinear", "nearest"])
+def test_warp_compiles_with_fullgraph_through_grid_sample(spy_warp, mode, monkeypatch):
+    xs, matrix = images(torch.float32), drawn(T.RandomAffine(30, (0.2, 0.2)))["matrix"]
+    matrix = torch.as_tensor(matrix)
+    compiled = torch.compile(lambda x, m: _pixel.warp(x, m, mode, (0.5,), None), backend="eager", fullgraph=True)
+    got = compiled(xs, matrix)
+    assert not spy_warp
+    monkeypatch.delenv("TRITON_INTERPRET")
+    torch.testing.assert_close(got, _pixel.warp(xs, matrix, mode, (0.5,), None))
+
+
+@pytest.mark.parametrize("device", REAL_CUDA)
+def test_triton_warp_takes_more_images_than_the_cuda_grid_has_rows(device):
+    """``gridDim.y`` stops at 65535: the batch must not sit on it."""
+    x = torch.randint(0, 256, (70000, 1, 8, 8), dtype=torch.uint8, device=device)
+    o = T.RandomRotation(30)
+    params = o.draw(np.random.default_rng(0), np.full((len(x), 2), (8, 8)))
+    got = o.apply_batch_tensor(x, params)
+    with triton_checks.torch_only():
+        want = o.apply_batch_tensor(x, params)
+    assert ((got.int() - want.int()).abs() > 1).float().mean() < 1e-3
+
+
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_perspective_matches_torchvision(dtype):
     o = T.RandomPerspective(0.6, 1.0)
