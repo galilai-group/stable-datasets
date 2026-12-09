@@ -675,6 +675,13 @@ class StableDataset:
         training step. ``pin_memory``, ``persistent_workers`` and ``prefetch`` (the DataLoader's ``prefetch_factor``)
         are forwarded; ``loader.explain()`` shows which stage runs where.
 
+        ``cpu_decode_offload`` (JPEG and H.264 stores, CUDA loaders) lets the CPU workers decode some batches while the CUDA
+        stream decodes the rest, without NVIDIA MPS: ``0.0`` (default) decodes on the GPU wherever a GPU decoder matches,
+        a share such as ``0.25`` sends that fixed, deterministic fraction of the batches to the workers (exact resume
+        across worker counts), ``"auto"`` sends batches to the workers while they are ahead of the training step (adaptive,
+        not reproducible run to run), ``1.0`` decodes everything on the CPU. ``loader.decode_stats()`` counts the
+        batches each device decoded; see ``docs/source/introduction/scaling.rst``.
+
         Plain callables in ``transforms`` that no translator lowers into a native fused op emit a
         ``FusionBreakWarning`` once; pass ``warn_fusion_breaks=False`` to silence it.
         """

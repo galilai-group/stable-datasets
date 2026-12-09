@@ -32,6 +32,52 @@ without iterating:
 
 Silence it by filtering ``stable_datasets.loading.ShmHeadroomWarning``, or by sizing ``/dev/shm`` for the estimate.
 
+Decoding on CPU workers and the GPU at once
+-------------------------------------------
+
+A CUDA loader over a JPEG or H.264 store normally ships each batch's *compressed* bytes to the training process, where
+the GPU decoder (``gpu_jpeg``, ``gpu_h264``) decodes them on the loader's CUDA stream, so the CPU workers only read
+bytes while the decoder takes SMs from the training step. ``cpu_decode_offload`` lets the idle CPU cores decode some batches
+too. Workers decode with the native CPU decoders (libjpeg-turbo MCU decode, PyAV), ship the decoded canvas, and the
+main-process stream runs only the fused views on it (the same ``hybrid`` stage a loader without a GPU decoder uses).
+Workers never touch CUDA, so the loader needs no NVIDIA MPS and runs under Slurm as any CPU-worker loader does.
+
+.. code-block:: python
+
+    ds.loader(64, device="cuda", workers=8)                      # default: every batch decodes on the GPU
+    ds.loader(64, device="cuda", workers=8, cpu_decode_offload=0.25)     # a fixed quarter of the batches decode on CPU workers
+    ds.loader(64, device="cuda", workers=8, cpu_decode_offload="auto")   # CPU while the workers are ahead, GPU when they are not
+    ds.loader(64, device="cuda", workers=8, cpu_decode_offload=1.0)      # all decoding on the CPU workers
+
+It works for ``ResizedImageStorage``, ``TileStorage`` (planner path) and ``VideoStorage`` (H.264 and JPEG frames) loaders.
+A loader that cannot split raises with the reason: a row-storage dataset, ``device="cpu"``, ``optimize="off"``, or a
+pipeline with a CPU-only op, where the workers already decode every batch (``cpu_decode_offload=1.0`` is then the same as the
+default).
+
+``cpu_decode_offload=share`` is **deterministic**. Whether step ``k`` of an epoch decodes on the CPU depends on ``(seed, epoch,
+k)`` only (an even spread, ``share`` of any run of batches, with a per-epoch phase), never on ``workers``, timing or the
+resume point, so batches, ``state_dict`` resume and ``samples_consumed`` stay exact across worker counts. Pixels of
+JPEG batches are identical on either device; an H.264 batch can differ by one level between PyAV and ``gpu_h264``, so
+H.264 pixels are reproducible for the same ``cpu_decode_offload``.
+
+``cpu_decode_offload="auto"`` is **adaptive**: a worker decodes on the CPU when at least ``max(2, workers * prefetch // 2 + 1)``
+finished batches already wait for the consumer (a training step slower than the loader, so the workers have spare
+time), and otherwise ships compressed bytes to the GPU decoder (a consumer that drains the queue needs the cheap path).
+Which batch takes which route depends on timing, so ``"auto"`` is not reproducible run to run (the samples and their
+transform parameters still are; H.264 pixels can differ in the last level). Use a share when you need identical epochs.
+
+``/dev/shm`` is budgeted for the mix: ``shm_estimate()`` measures a compressed and a decoded batch and counts the decoded
+size for ``share`` of the batches in flight (all of them for ``"auto"``). ``explain()`` shows both decode backends and,
+after iterating, what each device decoded; ``decode_stats()`` returns the same counts:
+
+.. code-block:: python
+
+    loader = ds.loader(64, device="cuda", workers=8, cpu_decode_offload=0.25)
+    print(loader.explain())     # decode split: cpu_decode_offload=0.25 (deterministic: ...)
+                                #   cpu workers: FAST[jpeg_restart.cpu_canvas] ... via libjpeg-turbo MCU decode
+                                #   cuda stream: FAST[jpeg_restart.gpu_canvas] ... via gpu_jpeg (Triton)
+    print(loader.decode_stats())  # cpu 25 batch(es) (25.0%), gpu 75 batch(es) (75.0%)
+
 Open file descriptors
 ---------------------
 

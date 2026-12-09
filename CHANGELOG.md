@@ -70,6 +70,11 @@ Detailed per-change notes for this release live in the git history; this is the 
   in full once, through the same fast decode and fused views, and the mask gathers into `target` in memory: the batch
   holds the dense source, `target` and `mask_visible`. Codec-planned image and video loaders now write `mask_visible`
   too, and a fused dataset view no longer drops the dense source when the mask has its own `target`.
+- `cpu_decode_offload=` on `ds.loader(..., device="cuda")` decodes some batches on the CPU workers while the CUDA stream decodes
+  the rest, without NVIDIA MPS, for JPEG and H.264 stores: a share in `(0, 1]` is deterministic (the route of batch `k`
+  depends on `(seed, epoch, k)` only, so resume stays exact across worker counts), `"auto"` is adaptive and not
+  reproducible run to run. `explain()` shows both decoders and `decode_stats()` the per-device batch counts;
+  `shm_estimate()` budgets compressed and decoded batches.
 - Transforms draw their random parameters per batch; fused CPU (numba), CUDA (Triton) and JAX view kernels cover images,
   video clips, EEG / 1D series (`PatchMask(dims=1)`) and 3D volumes (`PatchMask3D`).
 - `ToImage` (PIL image, HWC array or uint8 / float tensor to a float32 CHW tensor in `[0, 1]`) and `RGB` (grayscale

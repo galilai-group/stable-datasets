@@ -26,22 +26,49 @@ from .plan import prepare_decode
 from .stages import StagedBatch, check_worker_stage_cpu, empty_bytes, pack_staged
 
 
-def make_control(epoch: int, start: int, stop: int | None, *, shared: bool, cursor: int = 0) -> torch.Tensor:
-    """The ``[epoch, start, stop, cursor]`` control tensor (``stop = -1`` for an endless loader).
+_WINDOW = 4  # [epoch, start, stop, cursor]; then the pace counters below
+_CONSUMED = _WINDOW  # batches the consumer has taken from the loader since the window opened
+_PRODUCED = _WINDOW + 1  # then one counter per worker: batches it has finished
+
+
+def make_control(
+    epoch: int, start: int, stop: int | None, *, shared: bool, cursor: int = 0, workers: int = 0
+) -> torch.Tensor:
+    """The ``[epoch, start, stop, cursor, consumed, produced per worker...]`` control tensor (``stop = -1`` for an endless
+    loader).
 
     ``cursor`` is the global count of epoch-permutation samples already consumed (``EpochSampler`` resume); ``start`` and
-    ``stop`` are batch indices counted from it."""
-    ctrl = torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64)
+    ``stop`` are batch indices counted from it. ``consumed`` and the per-worker ``produced`` counters are the loader's
+    pace (see :func:`queued_batches`): each is written by one process only, so no lock is needed."""
+    ctrl = torch.zeros(_PRODUCED + max(int(workers), 1), dtype=torch.int64)
+    ctrl[:_WINDOW] = torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64)
     return ctrl.share_memory_() if shared else ctrl
 
 
 def write_control(ctrl: torch.Tensor, epoch: int, start: int, stop: int | None, cursor: int = 0) -> None:
-    ctrl.copy_(torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64))
+    ctrl.zero_()
+    ctrl[:_WINDOW] = torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64)
 
 
 def _read_control(ctrl: torch.Tensor) -> tuple[int, int, int | None, int]:
-    epoch, start, stop, cursor = (int(v) for v in ctrl.tolist())
+    epoch, start, stop, cursor = (int(v) for v in ctrl[:_WINDOW].tolist())
     return epoch, start, None if stop < 0 else stop, cursor
+
+
+def note_consumed(ctrl: torch.Tensor) -> None:
+    """The main process: the consumer took one more batch."""
+    ctrl[_CONSUMED] += 1
+
+
+def note_produced(ctrl: torch.Tensor, worker: int) -> None:
+    """Worker ``worker``: one more batch is finished and about to be handed over."""
+    ctrl[_PRODUCED + worker] += 1
+
+
+def queued_batches(ctrl: torch.Tensor) -> int:
+    """Finished batches no consumer has taken yet: near 0 while the consumer waits for the workers, up to
+    ``workers * prefetch`` while the workers wait for a slower consumer."""
+    return int(ctrl[_PRODUCED:].sum().item() - ctrl[_CONSUMED].item())
 
 
 def _exit_without_native_teardown() -> None:
@@ -126,7 +153,8 @@ class PlanBatches(torch.utils.data.IterableDataset):
     ``stage`` selects what a worker does for a CUDA loader: ``"all"`` yields finished batches (CPU / JAX loaders),
     ``"ready"`` yields finished CPU batches for the CUDA stage to copy, ``"bytes"`` yields only the fetched compressed
     bytes (decode and views then run on the main-process CUDA stream), ``"hybrid"`` yields CPU-decoded canvases
-    (after the CPU-only prefix) whose fused view runs on the main-process CUDA stream.
+    (after the CPU-only prefix) whose fused view runs on the main-process CUDA stream, and ``"dual"`` yields either of
+    the last two for each batch, as ``split`` (a :class:`~stable_datasets.loading.decode_split.DecodeSplit`) says.
     """
 
     def __init__(
@@ -145,19 +173,27 @@ class PlanBatches(torch.utils.data.IterableDataset):
         stage="all",
         hybrid=None,
         fused_views=True,
+        split=None,
     ):
         self.planner, self.source, self.batch_size = planner, source, batch_size
         self.seed, self.ctrl, self.key = seed, ctrl, key
         self.reference, self.drop_last, self.pad_value = reference, drop_last, pad_value
         self.backend, self.layout, self.stage = backend, layout, stage
-        self.hybrid, self.fused_views = hybrid, fused_views
+        self.hybrid, self.fused_views, self.split = hybrid, fused_views, split
+
+    def _route(self, b, epoch, cursor):
+        """What a worker makes of batch ``b``: the stage, or for ``"dual"`` the one the split picks."""
+        if self.stage != "dual":
+            return self.stage
+        queued = queued_batches(self.ctrl) if self.split.adaptive else 0
+        return "hybrid" if self.split.cpu(b, epoch=epoch, cursor=cursor, queued=queued) else "bytes"
 
     def __iter__(self):
         from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
 
         epoch, start, stop, cursor = _read_control(self.ctrl)
         decode_fast = view_plan = None
-        if self.stage not in ("bytes", "hybrid"):
+        if self.stage not in ("bytes", "hybrid", "dual"):
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
             view_dev = "jax" if self.backend == "jax" else "cpu"
             decode_fast = _select_site1_decode(self.planner, "cpu", self.reference)
@@ -166,17 +202,21 @@ class PlanBatches(torch.utils.data.IterableDataset):
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
         b = start + wid
-        hybrid_decode = _select_site1_decode(self.planner, "cpu", False) if self.stage == "hybrid" else None
-        bytes_decode = _select_site1_decode(self.planner, "cpu", self.reference) if self.stage == "bytes" else None
+        paced = self.stage == "dual" and self.split.adaptive
+        hybrid_decode = _select_site1_decode(self.planner, "cpu", False) if self.stage in ("hybrid", "dual") else None
+        bytes_decode = (
+            _select_site1_decode(self.planner, "cpu", self.reference) if self.stage in ("bytes", "dual") else None
+        )
         bytes_views = None
-        if self.stage == "bytes" and self.fused_views and not self.reference:
+        if self.stage in ("bytes", "dual") and self.fused_views and not self.reference:
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
             bytes_views = _select_site2_view(self.planner.chain, "cpu", False, modality=mod)[2]
         lookahead = _Lookahead(self, epoch, cursor, nw, stop)
         while stop is None or b < stop:
             plan = lookahead.plan(b)
-            if self.stage == "hybrid":
-                yield _handoff(
+            kind = self._route(b, epoch, cursor)
+            if kind == "hybrid":
+                staged = _handoff(
                     stage_codec_hybrid(
                         self.planner,
                         self.source,
@@ -193,7 +233,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         plan=plan,
                     )
                 )
-            elif self.stage == "bytes":
+            elif kind == "bytes":
                 volume = getattr(self.planner.codec, "name", None) == "volume-chunks"
                 held = None
                 if volume:
@@ -233,7 +273,7 @@ class PlanBatches(torch.utils.data.IterableDataset):
                         views=prepare_site2(plan, self.planner, prepared, bytes_views),
                     )
                 check_worker_stage_cpu(staged, stage="fetch")
-                yield _handoff(staged)
+                staged = _handoff(staged)
             else:
                 batch = build_batch(
                     self.planner,
@@ -255,12 +295,15 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     fused_views=self.fused_views,
                     plan=plan,
                 )
-                if self.stage == "ready":
+                if kind == "ready":
                     staged = StagedBatch("ready", index=b, batch=torch_default_convert(batch))
                     check_worker_stage_cpu(staged, stage="codec batch")
-                    yield _handoff(staged)
+                    staged = _handoff(staged)
                 else:
-                    yield _for_worker_ipc(batch, self.backend)
+                    staged = _for_worker_ipc(batch, self.backend)
+            if paced:
+                note_produced(self.ctrl, wid)
+            yield staged
             b += nw
 
 
