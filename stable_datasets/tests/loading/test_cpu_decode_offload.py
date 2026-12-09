@@ -16,10 +16,14 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.loading import EpochSampler, PlanLoader, Uniform
-from stable_datasets.loading import _batches as batches_mod
-from stable_datasets.loading._batches import PlanBatches, make_control, note_consumed, queued_batches, write_control
-from stable_datasets.loading.decode_split import DecodeCounts, DecodeSplit, check_cpu_decode_offload
+from stable_datasets.loading import EpochSampler, PlanLoader, Uniform, engine
+from stable_datasets.loading._batches import PlanBatches, make_control, read_share, set_share, write_control
+from stable_datasets.loading.decode_split import (
+    DecodeCounts,
+    DecodeSplit,
+    OffloadPacer,
+    check_cpu_decode_offload,
+)
 from stable_datasets.loading.scaling import estimate_shm
 from stable_datasets.loading.stages import check_worker_stage_cpu, unpack_staged
 from stable_datasets.tests.loading.test_cuda_stages import (  # noqa: F401
@@ -94,8 +98,8 @@ def test_fixed_share_spreads_evenly_and_ignores_workers_and_resume_point(share):
     split = DecodeSplit(share, batch_size=4, seed=7)
     for epoch in (0, 1, 5):
         pattern = [split.fixed(b, epoch, 0) for b in range(60)]
-        for start in range(0, 40):  # every window of 20 batches holds share * 20, rounded
-            assert abs(sum(pattern[start : start + 20]) - 20 * share) <= 1
+        for start in range(0, 40):  # every window of 20 batches holds share * 20, to within a batch or two
+            assert abs(sum(pattern[start : start + 20]) - 20 * share) <= 2
         # a resumed window (cursor in samples) sees the same step, so the same route
         assert [split.fixed(b, epoch, 4 * 13) for b in range(10)] == pattern[13:23]
     assert [split.fixed(b, 0, 0) for b in range(60)] != [split.fixed(b, 1, 0) for b in range(60)]
@@ -108,25 +112,149 @@ def test_fixed_share_steps_are_the_same_on_every_rank():
     assert not DecodeSplit(0.0, 4).fixed(3, 0, 0) and DecodeSplit(1.0, 4).fixed(3, 0, 0)
 
 
-def test_adaptive_split_decodes_on_the_cpu_only_once_enough_batches_wait():
-    split = DecodeSplit(None, 4, headroom=3)
+@pytest.mark.parametrize("workers", [2, 3, 4, 8])
+@pytest.mark.parametrize("share", [0.25, 0.5, 0.75])
+def test_cpu_batches_spread_over_every_worker_instead_of_landing_on_one(workers, share):
+    """Batches are dealt to workers round-robin. A periodic pattern ("every fourth batch" for 0.25 with 4 workers) puts
+    every CPU batch on one worker, whose slow decodes then stall the ordered stream; the split must spread them."""
+    split = DecodeSplit(share, batch_size=4, seed=3)
+    steps = 64 * workers
+    cpu = [split.cpu(b, epoch=0, cursor=0) for b in range(steps)]
+    per_worker = [sum(cpu[w::workers]) for w in range(workers)]
+    assert abs(sum(cpu) - share * steps) <= 3
+    assert all(abs(n - share * 64) <= 4 for n in per_worker)
+
+
+def test_adaptive_split_follows_the_share_it_is_given_and_describes_itself():
+    split = DecodeSplit(None, 4)
     assert split.adaptive
-    assert [split.cpu(0, epoch=0, cursor=0, queued=q) for q in range(6)] == [False, False, False, True, True, True]
-    assert DecodeSplit.auto_headroom(workers=2, prefetch=2) == 3
-    assert DecodeSplit.auto_headroom(workers=1, prefetch=1) == 2
+    assert not any(split.cpu(b, epoch=0, cursor=0) for b in range(20))  # no share yet: GPU decode
+    assert all(split.cpu(b, epoch=0, cursor=0, share=1.0) for b in range(20))
+    half = sum(split.cpu(b, epoch=0, cursor=0, share=0.5) for b in range(200))
+    assert abs(half - 100) <= 3
     assert "not reproducible" in split.describe() and "cpu_decode_offload=0.25" in DecodeSplit(0.25, 4).describe()
 
 
-def test_control_counts_what_the_consumer_has_not_taken_yet():
-    ctrl = make_control(0, 0, None, shared=False, workers=2)
-    assert queued_batches(ctrl) == 0
-    for worker in (0, 1, 1):
-        batches_mod.note_produced(ctrl, worker)
-    assert queued_batches(ctrl) == 3
-    note_consumed(ctrl)
-    assert queued_batches(ctrl) == 2
-    write_control(ctrl, 1, 0, 8)
-    assert queued_batches(ctrl) == 0 and ctrl[:3].tolist() == [1, 0, 8]
+def test_control_carries_the_window_and_the_share_to_the_workers():
+    ctrl = make_control(0, 0, None, shared=False)
+    assert read_share(ctrl) == 0.0
+    set_share(ctrl, 0.35)
+    assert read_share(ctrl) == 0.35
+    write_control(ctrl, 1, 2, 8, 12, 0.5)
+    assert ctrl[:4].tolist() == [1, 2, 8, 12] and read_share(ctrl) == 0.5
+    write_control(ctrl, 1, 0, None)
+    assert read_share(ctrl) == 0.0
+
+
+def test_pacer_stays_on_the_gpu_for_a_consumer_with_no_step():
+    pacer = OffloadPacer()
+    for _ in range(50):  # a loader benchmark: no step between batches, never starved
+        pacer.update(wait=0.01, user=0.0, interval=1.0)
+    assert pacer.share == 0.0
+
+
+def test_pacer_climbs_while_the_step_dominates_and_the_workers_keep_up():
+    pacer = OffloadPacer()
+    shares = [pacer.update(wait=0.0, user=0.8, interval=1.0) for _ in range(12)]
+    assert shares[0] == pytest.approx(0.1) and shares[-1] == 1.0
+    assert shares == sorted(shares)
+
+
+def test_pacer_halves_the_share_when_the_consumer_waits_on_the_workers():
+    pacer = OffloadPacer()
+    for _ in range(6):
+        pacer.update(wait=0.0, user=0.8, interval=1.0)
+    top = pacer.share
+    assert pacer.update(wait=0.3, user=0.5, interval=1.0) == pytest.approx(top / 2)
+    for _ in range(10):
+        pacer.update(wait=0.5, user=0.1, interval=1.0)
+    assert pacer.share == 0.0  # storage-bound or CPU-bound: back on the GPU decoder
+    assert pacer.update(wait=0.05, user=0.3, interval=1.0) == 0.0  # neither starved nor step-bound: hold
+
+
+def test_pacer_measures_wait_and_step_time_from_the_iteration():
+    pacer = OffloadPacer(window=2, up=0.5)
+
+    def source():
+        for i in range(8):
+            time.sleep(0.002)
+            yield i
+
+    pacer.begin()
+    for _ in pacer.timed(source()):
+        pacer.handed()
+        time.sleep(0.03)  # the consumer's step
+        pacer.returned()
+    assert pacer.share > 0.0  # the step dominated every window and the 2 ms waits never starved it
+
+
+@pytest.mark.parametrize("U", [0.0, 5.0])
+def test_a_pacer_beats_the_queue_depth_rule_on_an_ordered_worker_pipeline(U):
+    """The diagnosed failure of the first "auto": it sent a batch to the CPU whenever finished batches waited for the
+    consumer. With a fast consumer the main thread's own GPU-decode time is the bottleneck, so the queue is always
+    full, 70+% of batches went to the CPU decoders (several times slower per batch), and batches finished behind a
+    slow CPU batch also count as waiting, which kept the queue full: slower than both fixed extremes."""
+    gpu_only = _simulate(U, lambda b, st: False)
+    cpu_only = _simulate(U, lambda b, st: True)
+    old = _simulate(U, lambda b, st: st.queued >= 5)
+    pacer = OffloadPacer()
+    new = _simulate(U, lambda b, st: pacer.share > 0 and DecodeSplit(None, 1).point(b, 0, 0) < pacer.share, pacer)
+    best = min(gpu_only[0], cpu_only[0])
+    if U == 0.0:
+        assert old[1] > 0.5 and old[0] > 2 * gpu_only[0]  # the old rule: mostly CPU, and much slower than GPU-only
+        assert new[1] == 0.0 and new[0] <= 1.05 * gpu_only[0]
+    else:
+        assert new[0] <= 1.1 * best  # a slow step: the pacer finds the CPU route and keeps the workers fed
+        assert new[1] > 0.5
+
+
+def test_a_periodic_split_lands_on_one_worker_and_stalls_the_stream():
+    every_fourth = _simulate(0.0, lambda b, st: b % 4 == 0, cpu_cost=6.0)
+    spread = _simulate(0.0, lambda b, st: DecodeSplit(0.25, 1).cpu(b, epoch=0, cursor=0), cpu_cost=6.0)
+    assert spread[0] < 0.8 * every_fourth[0]
+
+
+class _State:
+    queued = 0
+
+
+def _simulate(U, route, pacer=None, *, n=400, workers=4, prefetch=2, cpu_cost=15.0, cpu_finish=0.1):
+    """Discrete-time model of the ordered DataLoader: worker ``b % workers`` makes batch ``b`` (a CPU decode costs
+    ``cpu_cost``, a byte batch 0.1), may only start it once batch ``b - workers * prefetch`` was consumed, and the main
+    process takes batches in order: 1 time unit to finish a GPU-decoded one (``cpu_finish`` for a CPU-decoded one), then
+    ``U`` for the training step. Returns ``(time per batch, share routed to the CPU)``."""
+    finish: list[float | None] = [None] * n
+    taken: list[float | None] = [None] * n
+    free = [0.0] * workers
+    cpu = [False] * n
+    state = _State()
+
+    def start(b, now):
+        w = b % workers
+        begin = max(free[w], now)
+        state.queued = sum(1 for f in finish[:b] if f is not None and f <= begin) - sum(
+            1 for t in taken[:b] if t is not None and t <= begin
+        )
+        cpu[b] = bool(route(b, state))
+        finish[b] = begin + (cpu_cost if cpu[b] else 0.1)
+        free[w] = finish[b]
+
+    for b in range(min(n, workers * prefetch)):
+        start(b, 0.0)
+    now = last = wait_sum = user_sum = 0.0
+    for b in range(n):
+        wait = max(0.0, finish[b] - now)
+        now += wait + (cpu_finish if cpu[b] else 1.0)
+        taken[b] = now
+        wait_sum, user_sum = wait_sum + wait, user_sum + U
+        now += U
+        if b + workers * prefetch < n:
+            start(b + workers * prefetch, taken[b])
+        if pacer is not None and (b + 1) % pacer.window == 0:
+            pacer.update(wait_sum, user_sum, now - last)
+            wait_sum = user_sum = 0.0
+            last = now
+    return now / n, sum(cpu) / n
 
 
 def test_decode_counts_report_both_shares():
@@ -150,7 +278,7 @@ def test_a_fixed_share_routes_those_batches_to_the_cpu_and_matches_pure_gpu_deco
     _same(got, ref)
     want = _routes(loader)
     assert loader.decode_stats() == DecodeCounts(cpu=want.count("cpu"), gpu=want.count("gpu"))
-    assert want.count("cpu") == BATCHES // 2 and want.count("gpu") == BATCHES // 2
+    assert abs(want.count("cpu") - BATCHES // 2) <= 1 and want.count("gpu") >= 1
 
 
 @use_fake_cuda
@@ -243,6 +371,15 @@ def test_a_cpu_only_op_in_the_chain_means_the_workers_already_decode_everything(
 
 
 @use_fake_cuda
+def test_a_pipeline_with_no_gpu_view_stage_says_which_stage_is_missing(tmp_path):
+    planner, source = _jpeg(tmp_path, T.Compose(_invert))
+    with pytest.raises(ValueError, match="no fused CUDA view stage.*every op is CPU-only"):
+        _loader(planner, source, workers=2, cpu_decode_offload=0.5, warn_fusion_breaks=False)
+    with pytest.raises(ValueError, match="cpu_decode_offload=1.0: .*no fused CUDA view stage matches this pipeline"):
+        _loader(planner, source, workers=2, cpu_decode_offload=1.0, warn_fusion_breaks=False)
+
+
+@use_fake_cuda
 def test_cpu_decode_offload_validation_names_what_to_change(tmp_path):
     planner, source = _jpeg(tmp_path)
     with pytest.raises(ValueError, match="device='cuda'"):
@@ -269,31 +406,28 @@ def _dual(planner, source, split, ctrl, hybrid):
 
 
 @use_fake_cuda
-@pytest.mark.parametrize("queued, kind", [(0, "codec"), (2, "codec"), (3, "hybrid"), (50, "hybrid")])
-def test_an_adaptive_worker_decodes_on_the_cpu_only_when_batches_wait_for_the_consumer(
-    tmp_path, monkeypatch, queued, kind
-):
+@pytest.mark.parametrize("share, kind", [(0.0, "codec"), (1.0, "hybrid")])
+def test_an_adaptive_worker_follows_the_share_the_main_process_sets(tmp_path, share, kind):
     planner, source = _jpeg(tmp_path)
     loader = _loader(planner, source, workers=2, cpu_decode_offload="auto")
     split = loader.decode_split
-    assert split.adaptive and split.headroom == 3
-    monkeypatch.setattr(batches_mod, "queued_batches", lambda ctrl: queued)
-    ctrl = make_control(0, 0, 4, shared=False, workers=2)
+    assert split.adaptive and loader.offload_share() == 0.0
+    ctrl = make_control(0, 0, 4, shared=False)
+    set_share(ctrl, share)
     staged = [unpack_staged(s) for s in _dual(planner, source, split, ctrl, loader._split_hybrid)]
     assert [s.kind for s in staged] == [kind] * 4
-    assert int(ctrl[batches_mod._PRODUCED :].sum()) == 4  # each finished batch is counted for the pace
 
 
 @use_fake_cuda
-def test_adaptive_decoding_follows_the_pace_of_the_consumer(tmp_path, monkeypatch):
+def test_adaptive_decoding_changes_route_as_the_share_changes(tmp_path):
     planner, source = _jpeg(tmp_path)
     loader = _loader(planner, source, workers=2, cpu_decode_offload="auto")
-    split = loader.decode_split
-    pace = iter([0, 0, 5, 5, 1, 4])
-    monkeypatch.setattr(batches_mod, "queued_batches", lambda ctrl: next(pace))
-    ctrl = make_control(0, 0, 6, shared=False, workers=2)
-    kinds = [unpack_staged(s).kind for s in _dual(planner, source, split, ctrl, loader._split_hybrid)]
-    assert kinds == ["codec", "codec", "hybrid", "hybrid", "codec", "hybrid"]
+    ctrl = make_control(0, 0, BATCHES, shared=False)
+    batches = iter(_dual(planner, source, loader.decode_split, ctrl, loader._split_hybrid))
+    first = [unpack_staged(next(batches)).kind for _ in range(BATCHES // 2)]
+    set_share(ctrl, 1.0)
+    second = [unpack_staged(next(batches)).kind for _ in range(BATCHES // 2)]
+    assert set(first) == {"codec"} and set(second) == {"hybrid"}
 
 
 def _auto_run(planner, source, pause):
@@ -303,14 +437,22 @@ def _auto_run(planner, source, pause):
             time.sleep(pause)
     finally:
         loader.close()
-    return loader.decode_stats()
+    return loader.decode_stats(), loader.offload_share()
 
 
 @use_fake_cuda
-def test_auto_gives_cpu_workers_most_batches_when_the_consumer_is_slow(tmp_path):
+def test_auto_stays_on_the_gpu_decoder_for_a_consumer_that_does_no_work(tmp_path):
     planner, source = _jpeg_planner_with(tmp_path, _tf(), n=96)
-    slow = _auto_run(planner, source, 0.08)
-    assert slow.total == 24 and slow.cpu >= 12
+    stats, share = _auto_run(planner, source, 0.0)
+    assert stats == DecodeCounts(cpu=0, gpu=24) and share == 0.0
+
+
+@use_fake_cuda
+def test_auto_hands_batches_to_the_cpu_workers_when_the_training_step_is_slow(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "OffloadPacer", lambda: OffloadPacer(window=2, up=0.5))
+    planner, source = _jpeg_planner_with(tmp_path, _tf(), n=96)
+    stats, share = _auto_run(planner, source, 0.08)
+    assert stats.total == 24 and stats.cpu >= 8 and share > 0.0
 
 
 @use_fake_cuda
@@ -347,10 +489,14 @@ def test_explain_shows_the_split_both_decoders_and_what_was_decoded_where(tmp_pa
     assert "decoded so far" not in text
     list(loader)
     loader.close()
-    assert "decoded so far: cpu 5 batch(es) (50.0%), gpu 5 batch(es) (50.0%)" in str(loader.explain())
+    want = _routes(loader)
+    assert f"decoded so far: {DecodeCounts(cpu=want.count('cpu'), gpu=want.count('gpu'))}" in str(loader.explain())
+    assert "cpu share now: 50%" in str(loader.explain())
 
     auto = str(_loader(planner, source, workers=2, cpu_decode_offload="auto").explain())
-    assert "decode split: cpu_decode_offload='auto' (adaptive, not reproducible" in auto
+    assert (
+        "decode split: cpu_decode_offload='auto' (adaptive, not reproducible" in auto and "cpu share now: 0%" in auto
+    )
 
 
 @use_fake_cuda
@@ -457,6 +603,16 @@ def test_h264_store_splits_decoding_between_pyav_workers_and_the_gpu_decoder(mp4
     assert loader.decode_stats() == DecodeCounts(cpu=sum(want), gpu=n - sum(want))
     assert 0 < sum(want) < n
     assert len(video_cuda_decoder_is_cpu) == n - sum(want)  # the GPU decoder saw only its own batches
+
+
+@needs_ffmpeg
+def test_a_resize_only_video_pipeline_says_no_fused_cuda_view_stage_matches_it(mp4, video_cuda_decoder_is_cpu):  # noqa: F811
+    resize = T.Compose(T.Resize((16, 16)))
+    assert _video_loader(mp4, transforms=resize, workers=0).decode_split is None  # GPU-only decode is unaffected
+    with pytest.raises(ValueError) as err:
+        _video_loader(mp4, transforms=resize, workers=2, cpu_decode_offload=0.5)
+    message = str(err.value)
+    assert "no fused CUDA view stage" in message and "Resize" in message and "video CUDA view kernel" in message
 
 
 @needs_ffmpeg

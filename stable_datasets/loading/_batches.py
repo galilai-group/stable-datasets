@@ -26,28 +26,27 @@ from .plan import prepare_decode
 from .stages import StagedBatch, check_worker_stage_cpu, empty_bytes, pack_staged
 
 
-_WINDOW = 4  # [epoch, start, stop, cursor]; then the pace counters below
-_CONSUMED = _WINDOW  # batches the consumer has taken from the loader since the window opened
-_PRODUCED = _WINDOW + 1  # then one counter per worker: batches it has finished
+_WINDOW = 4  # [epoch, start, stop, cursor]
+_SHARE = _WINDOW  # then the adaptive CPU-decode share in thousandths (cpu_decode_offload="auto")
+_SLOTS = _SHARE + 1
 
 
-def make_control(
-    epoch: int, start: int, stop: int | None, *, shared: bool, cursor: int = 0, workers: int = 0
-) -> torch.Tensor:
-    """The ``[epoch, start, stop, cursor, consumed, produced per worker...]`` control tensor (``stop = -1`` for an endless
-    loader).
+def make_control(epoch: int, start: int, stop: int | None, *, shared: bool, cursor: int = 0) -> torch.Tensor:
+    """The ``[epoch, start, stop, cursor, share]`` control tensor (``stop = -1`` for an endless loader).
 
     ``cursor`` is the global count of epoch-permutation samples already consumed (``EpochSampler`` resume); ``start`` and
-    ``stop`` are batch indices counted from it. ``consumed`` and the per-worker ``produced`` counters are the loader's
-    pace (see :func:`queued_batches`): each is written by one process only, so no lock is needed."""
-    ctrl = torch.zeros(_PRODUCED + max(int(workers), 1), dtype=torch.int64)
+    ``stop`` are batch indices counted from it. ``share`` is the CPU-decode share, in thousandths, that the main process
+    sets for ``cpu_decode_offload="auto"`` while workers read it for each batch."""
+    ctrl = torch.zeros(_SLOTS, dtype=torch.int64)
     ctrl[:_WINDOW] = torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64)
     return ctrl.share_memory_() if shared else ctrl
 
 
-def write_control(ctrl: torch.Tensor, epoch: int, start: int, stop: int | None, cursor: int = 0) -> None:
-    ctrl.zero_()
+def write_control(
+    ctrl: torch.Tensor, epoch: int, start: int, stop: int | None, cursor: int = 0, share: float = 0.0
+) -> None:
     ctrl[:_WINDOW] = torch.tensor([epoch, start, -1 if stop is None else stop, cursor], dtype=torch.int64)
+    set_share(ctrl, share)
 
 
 def _read_control(ctrl: torch.Tensor) -> tuple[int, int, int | None, int]:
@@ -55,20 +54,13 @@ def _read_control(ctrl: torch.Tensor) -> tuple[int, int, int | None, int]:
     return epoch, start, None if stop < 0 else stop, cursor
 
 
-def note_consumed(ctrl: torch.Tensor) -> None:
-    """The main process: the consumer took one more batch."""
-    ctrl[_CONSUMED] += 1
+def set_share(ctrl: torch.Tensor, share: float) -> None:
+    """The main process: the share of batches workers decode on the CPU from now on."""
+    ctrl[_SHARE] = int(round(float(share) * 1000))
 
 
-def note_produced(ctrl: torch.Tensor, worker: int) -> None:
-    """Worker ``worker``: one more batch is finished and about to be handed over."""
-    ctrl[_PRODUCED + worker] += 1
-
-
-def queued_batches(ctrl: torch.Tensor) -> int:
-    """Finished batches no consumer has taken yet: near 0 while the consumer waits for the workers, up to
-    ``workers * prefetch`` while the workers wait for a slower consumer."""
-    return int(ctrl[_PRODUCED:].sum().item() - ctrl[_CONSUMED].item())
+def read_share(ctrl: torch.Tensor) -> float:
+    return int(ctrl[_SHARE]) / 1000.0
 
 
 def _exit_without_native_teardown() -> None:
@@ -185,8 +177,8 @@ class PlanBatches(torch.utils.data.IterableDataset):
         """What a worker makes of batch ``b``: the stage, or for ``"dual"`` the one the split picks."""
         if self.stage != "dual":
             return self.stage
-        queued = queued_batches(self.ctrl) if self.split.adaptive else 0
-        return "hybrid" if self.split.cpu(b, epoch=epoch, cursor=cursor, queued=queued) else "bytes"
+        share = read_share(self.ctrl) if self.split.adaptive else None
+        return "hybrid" if self.split.cpu(b, epoch=epoch, cursor=cursor, share=share) else "bytes"
 
     def __iter__(self):
         from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
@@ -202,7 +194,6 @@ class PlanBatches(torch.utils.data.IterableDataset):
         info = torch.utils.data.get_worker_info()
         wid, nw = (0, 1) if info is None else (info.id, info.num_workers)
         b = start + wid
-        paced = self.stage == "dual" and self.split.adaptive
         hybrid_decode = _select_site1_decode(self.planner, "cpu", False) if self.stage in ("hybrid", "dual") else None
         bytes_decode = (
             _select_site1_decode(self.planner, "cpu", self.reference) if self.stage in ("bytes", "dual") else None
@@ -301,8 +292,6 @@ class PlanBatches(torch.utils.data.IterableDataset):
                     staged = _handoff(staged)
                 else:
                     staged = _for_worker_ipc(batch, self.backend)
-            if paced:
-                note_produced(self.ctrl, wid)
             yield staged
             b += nw
 

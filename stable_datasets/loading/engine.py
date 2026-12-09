@@ -71,7 +71,7 @@ from ..transforms.random import fold_random_apply
 from ..transforms.sources import resolve_sources
 from ._rng import SampleRngs, draw_params
 from .collate import _is_audio_mapping, collate_samples, collate_values
-from .decode_split import DecodeCounts, DecodeSplit, backend_label, check_cpu_decode_offload
+from .decode_split import DecodeCounts, DecodeSplit, OffloadPacer, backend_label, check_cpu_decode_offload
 from .locality import PathSource, ShardLayout, directory_bytes, layout_from_fragments
 from .optimize import OptimizeMode, resolve_optimization
 from .plan import (
@@ -303,6 +303,8 @@ class LoaderExplainReport:
     """What ``cpu_decode_offload`` does (:meth:`DecodeSplit.describe`); ``None`` when decoding is not split."""
     cpu_decode_fast: FastSelection | None = None
     gpu_decode_fast: FastSelection | None = None
+    offload_share: float | None = None
+    """The share of batches decoding on the CPU workers: the fixed ``cpu_decode_offload``, or what ``"auto"`` asks for now."""
     decoded: DecodeCounts | None = None
     """Batches the loader has decoded on each device so far (the split actually taken), once it has yielded any."""
 
@@ -345,6 +347,8 @@ class LoaderExplainReport:
                 if sel is not None:
                     native = backend_label(sel.codec, "cpu" if label == "cpu workers" else "cuda")
                     lines.append(f"    {label}: {sel.summary()}" + (f" via {native}" if native else ""))
+            if self.offload_share is not None:
+                lines.append(f"    cpu share now: {self.offload_share:.0%}")
             if self.decoded is not None and self.decoded.total:
                 lines.append(f"    decoded so far: {self.decoded}")
         elif self.decode_fast is not None:
@@ -1571,6 +1575,28 @@ def _plan_hybrid(
     )
 
 
+def _missing_view_stage(planner: Planner, modality: str | None) -> str:
+    """Why :func:`_plan_hybrid` found no fused CUDA view stage, for the ``cpu_decode_offload`` refusal."""
+    chain = planner.chain
+    raw = chain.transform if isinstance(chain, CompiledPipeline) else chain
+    if modality not in ("img2d", "video"):
+        return f"the loader's modality is {modality or 'unknown'!r}; only image and video-clip pipelines have one"
+    if raw is None or not isinstance(raw, _V2_TRANSFORM_TYPES):
+        return "the pipeline is not a stable_datasets.transforms pipeline, so there is nothing to fuse"
+    if getattr(raw, "record_params", False):
+        return "record_params=True runs the pipeline per sample in the workers"
+    if isinstance(raw, Compose):
+        if len(raw) == 0:
+            return "the pipeline is empty"
+        prefix_ops, suffix_ops = split_cpu_prefix(raw)
+        if not suffix_ops:
+            return "every op is CPU-only, so the whole pipeline runs in the workers"
+        ops = ", ".join(_op_name(op) for op in suffix_ops)
+    else:
+        ops = _op_name(raw)
+    return f"no {modality} CUDA view kernel is registered for its GPU-capable ops ({ops})"
+
+
 def _pack_canvas(xs: list[Any], origin: np.ndarray, base: np.ndarray, scales: np.ndarray, *, pin: bool = False):
     """Pad per-sample ``(C, h, w)`` tensors into one CPU ``DecodedCanvas`` (``None`` unless they share dtype and channels).
 
@@ -1838,8 +1864,9 @@ class PlanLoader:
     some batches (libjpeg-turbo, PyAV) and ship the decoded canvas, while the main-process CUDA stream decodes the rest
     (``gpu_jpeg``, ``gpu_h264``) and runs the fused views on both: ``0.0`` (default) is pure GPU decode, a share in
     ``(0, 1]`` routes that fixed fraction of the batches to the workers as a function of ``(seed, epoch, step)`` only,
-    so batches and resume do not depend on ``workers``, and ``"auto"`` routes a batch to the workers when finished
-    batches already wait for the consumer (adaptive, not reproducible run to run). H.264 pixels of the two decoders can
+    so batches and resume do not depend on ``workers``, and ``"auto"`` tunes that share from the consumer's own step
+    time and how long it waits on the workers (adaptive, not reproducible run to run; see
+    :mod:`stable_datasets.loading.decode_split`). H.264 pixels of the two decoders can
     differ by one level, so a changed ``cpu_decode_offload``, ``batch_size`` or ``world_size`` on resume can move a batch to
     the other decoder. :meth:`decode_stats` counts the batches each device decoded; see :meth:`explain`.
     """
@@ -1917,6 +1944,7 @@ class PlanLoader:
         self._decoded = {"cpu": 0, "gpu": 0}
         self.cpu_decode_offload = check_cpu_decode_offload(cpu_decode_offload)
         self.decode_split: DecodeSplit | None = None
+        self._pacer: OffloadPacer | None = None
         # Resume state: ``_cursor`` is the global epoch-permutation position every ``iter()`` starts from (0 unless a
         # state was loaded), ``_consumed`` the live yielded progress, ``_complete`` whether the epoch ran to its end.
         self._cursor = 0
@@ -1975,6 +2003,8 @@ class PlanLoader:
         elif self.cuda:
             self.exec_device = "cpu"
         self.decode_split = self._plan_decode_split(mod_for_view)
+        if self.decode_split is not None and self.decode_split.adaptive:
+            self._pacer = OffloadPacer()
 
         self.decode_fast: FastSelection | None = _select_site1_decode(self.planner, self.exec_device, self.reference)
         cs = None if _dataset_spec is None else _dataset_spec.cuda
@@ -2022,8 +2052,8 @@ class PlanLoader:
         hybrid = self._hybrid or _plan_hybrid(self.planner, self.device, modality, self.workers, video=True)
         if hybrid is None:
             refuse(
-                "CPU-decoded batches need a fused CUDA view stage over an image or video pipeline, and none matches "
-                f"this {modality or 'unknown'} pipeline"
+                "CPU-decoded batches run the pipeline's ops on the CUDA stream through a fused CUDA view stage, and "
+                f"no fused CUDA view stage matches this pipeline: {_missing_view_stage(self.planner, modality)}"
             )
         cpu = _select_site1_decode(self.planner, "cpu", False)
         if cpu is None or not cpu.matched:
@@ -2047,7 +2077,6 @@ class PlanLoader:
             share,
             self.batch_size,
             world_size=sampler.world_size if isinstance(sampler, EpochSampler) else 1,
-            headroom=DecodeSplit.auto_headroom(self.workers, self.prefetch),
             seed=self.seed,
         )
 
@@ -2493,9 +2522,7 @@ class PlanLoader:
         from ._batches import make_control, worker_init
 
         check_shm(self.shm_estimate(), stacklevel=3)
-        self._ctrl = make_control(
-            self.epoch, self._start_batch, None, shared=self.workers > 0, cursor=self._cursor, workers=self.workers
-        )
+        self._ctrl = make_control(self.epoch, self._start_batch, None, shared=self.workers > 0, cursor=self._cursor)
         data = self._batch_data(self._ctrl)
         kw: dict[str, Any] = {}
         if self.workers > 0:
@@ -2534,6 +2561,14 @@ class PlanLoader:
         ``DataLoader(pin_memory=True)``: only for batches of at least :data:`PIN_AHEAD_MIN_BYTES`, where the DataLoader's
         single pin thread is the bottleneck."""
         return self.cuda and self.pin_memory and self._shipped_batch_bytes() >= PIN_AHEAD_MIN_BYTES
+
+    def offload_share(self) -> float | None:
+        """The share of batches decoding on the CPU workers: ``cpu_decode_offload`` for a fixed share, what the pacer asks
+        for now under ``"auto"``, ``None`` when decoding is not split."""
+        split = self.decode_split
+        if split is None:
+            return None
+        return self._pacer.share if self._pacer is not None else float(split.share)
 
     def decode_stats(self) -> DecodeCounts:
         """How many batches this loader has decoded so far on the CPU workers and on the CUDA stream (all epochs, since
@@ -2588,14 +2623,15 @@ class PlanLoader:
     def _iter_batches(self):
         import torch
 
-        from ._batches import note_consumed, write_control
+        from ._batches import set_share, write_control
 
         if self.cuda and not cuda_available():
             raise RuntimeError(f"device={self.device!r} was requested but CUDA is not available")
         start, stop, cursor = self._window()
         if self._data_loader is None:
             self._data_loader = self._build_data_loader()
-        write_control(self._ctrl, self.epoch, start, stop, cursor)
+        pacer = self._pacer
+        write_control(self._ctrl, self.epoch, start, stop, cursor, 0.0 if pacer is None else pacer.share)
         loader = self._data_loader
 
         if not self.cuda:
@@ -2622,7 +2658,9 @@ class PlanLoader:
 
             finish_deferred_h264(device)
 
-        paced = self.decode_split is not None and self.decode_split.adaptive
+        if pacer is not None:
+            pacer.begin()
+            batches = pacer.timed(batches)
         for batch in prefetch_cuda(
             batches,
             lambda staged: self._finish_staged(staged, device),
@@ -2630,9 +2668,12 @@ class PlanLoader:
             streams=self._cuda_streams,
             on_done=check_deferred,
         ):
-            if paced:
-                note_consumed(self._ctrl)
+            if pacer is None:
+                yield batch
+                continue
+            pacer.handed()
             yield batch
+            set_share(self._ctrl, pacer.returned())
 
     def materialize(
         self, mode: Literal["separate", "in_place"], *, into=None, storage=None, **overrides
@@ -2876,6 +2917,7 @@ class PlanLoader:
             decode_split=None if self.decode_split is None else self.decode_split.describe(),
             cpu_decode_fast=None if self.decode_split is None else _select_site1_decode(self.planner, "cpu", False),
             gpu_decode_fast=None if self.decode_split is None else self._cuda_decode,
+            offload_share=self.offload_share(),
             decoded=None if self.decode_split is None else self.decode_stats(),
         )
 

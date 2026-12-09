@@ -678,7 +678,7 @@ class StableDataset:
         ``cpu_decode_offload`` (JPEG and H.264 stores, CUDA loaders) lets the CPU workers decode some batches while the CUDA
         stream decodes the rest, without NVIDIA MPS: ``0.0`` (default) decodes on the GPU wherever a GPU decoder matches,
         a share such as ``0.25`` sends that fixed, deterministic fraction of the batches to the workers (exact resume
-        across worker counts), ``"auto"`` sends batches to the workers while they are ahead of the training step (adaptive,
+        across worker counts), ``"auto"`` raises the workers' share while the training step dominates and they keep up (adaptive,
         not reproducible run to run), ``1.0`` decodes everything on the CPU. ``loader.decode_stats()`` counts the
         batches each device decoded; see ``docs/source/introduction/scaling.rst``.
 

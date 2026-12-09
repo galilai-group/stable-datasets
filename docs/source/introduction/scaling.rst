@@ -46,7 +46,7 @@ Workers never touch CUDA, so the loader needs no NVIDIA MPS and runs under Slurm
 
     ds.loader(64, device="cuda", workers=8)                      # default: every batch decodes on the GPU
     ds.loader(64, device="cuda", workers=8, cpu_decode_offload=0.25)     # a fixed quarter of the batches decode on CPU workers
-    ds.loader(64, device="cuda", workers=8, cpu_decode_offload="auto")   # CPU while the workers are ahead, GPU when they are not
+    ds.loader(64, device="cuda", workers=8, cpu_decode_offload="auto")   # the share follows the training step
     ds.loader(64, device="cuda", workers=8, cpu_decode_offload=1.0)      # all decoding on the CPU workers
 
 It works for ``ResizedImageStorage``, ``TileStorage`` (planner path) and ``VideoStorage`` (H.264 and JPEG frames) loaders.
@@ -55,19 +55,36 @@ pipeline with a CPU-only op, where the workers already decode every batch (``cpu
 default).
 
 ``cpu_decode_offload=share`` is **deterministic**. Whether step ``k`` of an epoch decodes on the CPU depends on ``(seed, epoch,
-k)`` only (an even spread, ``share`` of any run of batches, with a per-epoch phase), never on ``workers``, timing or the
+k)`` only (a low-discrepancy spread: ``share`` of any run of batches to within a batch or two, with a per-epoch phase, and no
+tendency to put every CPU batch on the same worker, which would stall the ordered stream behind it), never on ``workers``, timing or the
 resume point, so batches, ``state_dict`` resume and ``samples_consumed`` stay exact across worker counts. Pixels of
 JPEG batches are identical on either device; an H.264 batch can differ by one level between PyAV and ``gpu_h264``, so
 H.264 pixels are reproducible for the same ``cpu_decode_offload``.
 
-``cpu_decode_offload="auto"`` is **adaptive**: a worker decodes on the CPU when at least ``max(2, workers * prefetch // 2 + 1)``
-finished batches already wait for the consumer (a training step slower than the loader, so the workers have spare
-time), and otherwise ships compressed bytes to the GPU decoder (a consumer that drains the queue needs the cheap path).
-Which batch takes which route depends on timing, so ``"auto"`` is not reproducible run to run (the samples and their
-transform parameters still are; H.264 pixels can differ in the last level). Use a share when you need identical epochs.
+``cpu_decode_offload="auto"`` is **adaptive**: the same per-batch rule, with a share the main process tunes every 8
+batches from what the consumer sees. It starts at 0 (GPU decode) and
+
+- raises the share by 0.1 while the consumer's own step takes over half of each batch interval (the GPU decoder competes
+  with it) and the consumer waits under 10% of the time on the workers (they have spare time);
+- halves it when the consumer waits on the workers more than 10% of the time (the CPU decoders cannot keep up);
+- otherwise holds it.
+
+A consumer that does nothing between batches, as in a loader benchmark, never raises the share, so ``"auto"`` stays at
+GPU-only speed; a consumer with a long step and idle workers climbs to ``1.0``. ``loader.offload_share()`` and
+``explain()`` show the current share. Which batch takes which route depends on timing, so ``"auto"`` is not
+reproducible run to run (the samples and their transform parameters still are; H.264 pixels can differ in the last
+level). Use a share when you need identical epochs.
+
+Tradeoffs of ``"auto"``: it sees only the consumer's host-side time, not the GPU, so it assumes that taking decode work
+off the GPU helps whenever the step is long and the workers idle. If the step is bound by something else, the offload
+costs a little (decoded batches use more ``/dev/shm`` and CPU), and an asynchronous training loop that never blocks the
+host looks like a consumer with no step and keeps GPU decode. Queue depth is deliberately not the signal: with ordered
+delivery a slow CPU-decoded batch holds finished batches behind it, which would read as "the consumer is slow" and send
+even more batches to the CPU. When the best split is known, pass a share.
 
 ``/dev/shm`` is budgeted for the mix: ``shm_estimate()`` measures a compressed and a decoded batch and counts the decoded
-size for ``share`` of the batches in flight (all of them for ``"auto"``). ``explain()`` shows both decode backends and,
+size for ``share`` of the batches in flight (all of them for ``"auto"``). A CPU-only or Resize-only video pipeline has no
+fused CUDA view stage, so a loader with an offload says so (``no fused CUDA view stage matches this pipeline: ...``). ``explain()`` shows both decode backends and,
 after iterating, what each device decoded; ``decode_stats()`` returns the same counts:
 
 .. code-block:: python

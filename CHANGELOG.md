@@ -73,7 +73,8 @@ Detailed per-change notes for this release live in the git history; this is the 
 - `cpu_decode_offload=` on `ds.loader(..., device="cuda")` decodes some batches on the CPU workers while the CUDA stream decodes
   the rest, without NVIDIA MPS, for JPEG and H.264 stores: a share in `(0, 1]` is deterministic (the route of batch `k`
   depends on `(seed, epoch, k)` only, so resume stays exact across worker counts), `"auto"` is adaptive and not
-  reproducible run to run. `explain()` shows both decoders and `decode_stats()` the per-device batch counts;
+  reproducible run to run (it starts on the GPU decoder, raises the CPU share while the training step dominates and the
+  workers keep up, and halves it when the consumer waits on them). `explain()` shows both decoders and `decode_stats()` the per-device batch counts;
   `shm_estimate()` budgets compressed and decoded batches.
 - Transforms draw their random parameters per batch; fused CPU (numba), CUDA (Triton) and JAX view kernels cover images,
   video clips, EEG / 1D series (`PatchMask(dims=1)`) and 3D volumes (`PatchMask3D`).
