@@ -2707,6 +2707,20 @@ class PlanLoader:
             tip=hint(self) if self._plan is not None else None,
         )
 
+    def video_decoder(self) -> str:
+        """The decoder a video loader uses: ``"gpu_h264"`` (Triton), ``"nvdec_pool"``, ``"cpu_pyav"``, or
+        ``"reference"`` (the codec's own decode, e.g. ``reference=True`` or a JPEG store)."""
+        used = self.decode_fast
+        if self.codec_stage == "bytes" and self._cuda_decode is not None and self._cuda_decode.matched:
+            used = self._cuda_decode
+        names = {
+            "video.h264_gpu_triton": "gpu_h264",
+            "video.mp4_nvdec_pool": "nvdec_pool",
+            "video.h264_cpu_av": "cpu_pyav",
+            "video.mp4_cpu_av": "cpu_pyav",
+        }
+        return "reference" if used is None or used.entry is None else names.get(used.entry.name, used.entry.name)
+
     def video_report(self) -> tuple[str, ...]:
         """For a video store: ``video store`` (preset, profile, keyframe interval, crf), ``video decoder`` (``gpu_h264``
         Triton, ``nvdec_pool`` or ``cpu_pyav``), the reason and fix when the loader is on the CPU instead of the GPU
@@ -2729,19 +2743,13 @@ class PlanLoader:
         elif name == "video-jpeg":
             lines.append("video store: restart-coded JPEG frames")
         where = f"{self.workers} CPU worker(s)" if self.workers > 0 else "the main process"
-        decoder = {
-            "video.h264_gpu_triton": "gpu_h264 (Triton kernels on the GPU's SMs)",
-            "video.mp4_nvdec_pool": f"nvdec_pool (up to {MAX_THREADS} threads, a CUDA stream and NVDEC decoder each)",
-            "video.h264_cpu_av": f"cpu_pyav (PyAV in {where})",
-            "video.mp4_cpu_av": f"cpu_pyav (PyAV in {where})",
+        detail = {
+            "gpu_h264": "gpu_h264 (Triton kernels on the GPU's SMs)",
+            "nvdec_pool": f"nvdec_pool (up to {MAX_THREADS} threads, a CUDA stream and NVDEC decoder each)",
+            "cpu_pyav": f"cpu_pyav (PyAV in {where})",
         }
-        used = self.decode_fast
-        if self.codec_stage == "bytes" and self._cuda_decode is not None and self._cuda_decode.matched:
-            used = self._cuda_decode
-        if used is not None and used.entry is not None:
-            lines.append(f"video decoder: {decoder.get(used.entry.name, used.entry.name)}")
-        else:
-            lines.append("video decoder: reference (the codec's own decode)")
+        decoder = self.video_decoder()
+        lines.append("video decoder: " + detail.get(decoder, "reference (the codec's own decode)"))
         wanted = self._cuda_decode
         if self.cuda and wanted is not None and not wanted.matched and wanted.fallback_reason:
             entry = lookup_fast(wanted.stage, wanted.codec, wanted.signature, wanted.device)

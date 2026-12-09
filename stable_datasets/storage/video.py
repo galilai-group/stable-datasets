@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from loguru import logger as logging
+
 from .base import Storage, register_layout
 
 
@@ -129,6 +131,33 @@ class VideoStorage(Storage):
             object.__setattr__(self, "canvas", tuple(self.canvas))
         if self.fps is not None and not self.fps > 0:
             raise ValueError(f"fps must be positive (or None to keep every frame), got {self.fps!r}")
+
+    def resolved(self) -> dict:
+        """The configuration an MP4 store of this storage is built with: ``preset``, ``codec``, ``profile``, ``keyint``,
+        ``crf``, ``b_frames`` (per mini-GOP), ``slices`` (``"1/frame"`` or ``"1/mb-row"``), ``slice_index``, ``fps``,
+        ``short_edge``, ``canvas``, and ``overrides``: the ``keyint`` / ``crf`` / ``profile`` that differ from the
+        preset's."""
+        defaults = H264_PRESETS[self.preset]
+        return {
+            "preset": self.preset,
+            "codec": self.codec,
+            "profile": self.profile,
+            "keyint": self.keyint,
+            "crf": self.crf,
+            "b_frames": 0 if self.profile == "baseline" else 3,
+            "slices": "1/mb-row" if self.profile == "baseline" else "1/frame",
+            "slice_index": self.slice_index,
+            "fps": self.fps,
+            "short_edge": self.short_edge,
+            "canvas": self.canvas,
+            "overrides": {
+                k: getattr(self, k) for k in ("keyint", "crf", "profile") if getattr(self, k) != defaults[k]
+            },
+        }
+
+    def describe(self) -> str:
+        """:meth:`resolved` as one ``key=value`` log line."""
+        return " ".join(f"{k}={v}" for k, v in self.resolved().items())
 
     @property
     def slice_index(self) -> bool:
@@ -285,7 +314,7 @@ class VideoStorage(Storage):
             sampler=resolved,
             windows=windows,
         )
-        return PlanLoader(
+        loader = PlanLoader(
             planner,
             source,
             batch_size,
@@ -295,3 +324,9 @@ class VideoStorage(Storage):
             drop_last=drop_last,
             **kwargs,
         )
+        if info is not None:
+            logging.info(
+                f"video loader: decoder={loader.video_decoder()} device={loader.device} codec={planner.codec.name} "
+                f"preset={info['preset']} profile={info['profile']} keyint={info['keyint']}"
+            )
+        return loader

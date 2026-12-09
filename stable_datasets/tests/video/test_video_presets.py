@@ -10,6 +10,7 @@ pytest stable_datasets/tests/video/test_video_presets.py      (needs ffmpeg, ffp
 # ruff: noqa: E402  (the imports follow the importorskip checks)
 
 import dataclasses
+import logging
 import shutil
 import subprocess
 import threading
@@ -470,3 +471,83 @@ def test_keyframe_alignment_is_discoverable_and_hinted(fast, compact):
     tiny = fast.loader(2, frames=8, windows=ClipWindows(frames=8, align=4))
     assert "video hint" in str(tiny.explain())  # a multiple of 4 is not a keyframe grid of 16
     assert ClipWindows(frames=8, align="keyframe").resolve(1).align is None
+
+
+# ---- the resolved configuration is logged once -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def caplog(caplog):
+    """``caplog`` that also sees loguru's INFO records (the library logs through loguru)."""
+    from loguru import logger
+
+    sink = logger.add(lambda m: logging.getLogger("stable_datasets").info(m.record["message"]), level="INFO")
+    caplog.set_level(logging.INFO, logger="stable_datasets")
+    yield caplog
+    logger.remove(sink)
+
+
+def _lines(caplog, prefix):
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith(prefix)]
+
+
+def test_resolved_config_lines_of_each_preset_and_override():
+    assert VideoStorage("compact", fps=7.5, short_edge=384).describe() == (
+        "preset=compact codec=h264 profile=high keyint=32 crf=23 b_frames=3 slices=1/frame slice_index=False "
+        "fps=7.5 short_edge=384 canvas=auto overrides={}"
+    )
+    assert VideoStorage(fps=7.5, short_edge=96).describe() == (
+        "preset=fast codec=h264 profile=baseline keyint=16 crf=23 b_frames=0 slices=1/mb-row slice_index=True "
+        "fps=7.5 short_edge=96 canvas=auto overrides={}"
+    )
+    assert VideoStorage("compact", keyint=16, crf=20).resolved()["overrides"] == {"keyint": 16, "crf": 20}
+    assert VideoStorage("compact", keyint=32).resolved()["overrides"] == {}  # equal to the preset's: not an override
+    assert VideoStorage("compact", profile="baseline").resolved()["overrides"] == {"profile": "baseline"}
+
+
+def test_compact_build_logs_the_resolved_config_once(tmp_path_factory, caplog):
+    ds = _build(tmp_path_factory, "log_default", preset="compact")
+    assert ds._backend.store_path
+    assert _lines(caplog, "VideoStorage resolved:") == [
+        "VideoStorage resolved: preset=compact codec=h264 profile=high keyint=32 crf=23 b_frames=3 slices=1/frame "
+        "slice_index=False fps=7.5 short_edge=96 canvas=auto overrides={}"
+    ]
+
+
+def test_compact_build_logs_the_overrides(tmp_path_factory, caplog):
+    ds = _build(tmp_path_factory, "log_override", preset="compact", keyint=16, crf=28)
+    assert ds._backend.store_path
+    assert _lines(caplog, "VideoStorage resolved:") == [
+        "VideoStorage resolved: preset=compact codec=h264 profile=high keyint=16 crf=28 b_frames=3 slices=1/frame "
+        "slice_index=False fps=7.5 short_edge=96 canvas=auto overrides={'keyint': 16, 'crf': 28}"
+    ]
+    assert len(_lines(caplog, "VideoStorage resolved:")) == 1  # the build, not each sample or batch
+
+
+def test_loading_a_built_store_does_not_log_the_config_again_and_the_loader_logs_its_decoder_once(compact, caplog):
+    loader = compact.loader(2, frames=8, transforms=Compose(Resize((16, 16))))
+    for _ in loader:
+        pass
+    for _ in loader:
+        pass
+    assert _lines(caplog, "VideoStorage resolved:") == []
+    assert _lines(caplog, "video loader:") == [
+        "video loader: decoder=cpu_pyav device=cpu codec=mp4-clips preset=compact profile=high keyint=32"
+    ]
+
+
+def test_loader_logs_the_nvdec_decoder_on_cuda(compact, fake_cuda, fake_nvdec, caplog):  # noqa: F811
+    loader = _cuda_loader(compact)
+    assert _lines(caplog, "video loader:") == [
+        "video loader: decoder=nvdec_pool device=cuda codec=mp4-clips preset=compact profile=high keyint=32"
+    ]
+    assert loader.video_decoder() == "nvdec_pool"
+    loader.close()
+
+
+def test_loader_logs_the_triton_decoder_for_a_fast_store(fast, fake_cuda, caplog):  # noqa: F811
+    loader = _cuda_loader(fast)
+    assert _lines(caplog, "video loader:") == [
+        "video loader: decoder=gpu_h264 device=cuda codec=h264 preset=fast profile=baseline keyint=16"
+    ]
+    assert loader.video_decoder() == "gpu_h264"

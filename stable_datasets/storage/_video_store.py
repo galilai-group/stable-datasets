@@ -63,6 +63,8 @@ def write_video_store_cache(
         if not paths:
             raise ValueError("Cannot build a video store cache from an empty generator.")
         with _writer_lock(cache_dir):
+            if vs.format == "mp4":
+                logging.info(f"VideoStorage resolved: {vs.describe()}")
             if local.exists() and not (local / _METADATA_FILE).exists():
                 shutil.rmtree(local)  # a build interrupted before its metadata: start over
             stats = build_store(
