@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import shutil
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.loading import EpochSampler, PlanLoader, Uniform, engine
+from stable_datasets.loading import _batches as batches_mod
 from stable_datasets.loading._batches import PlanBatches, make_control, read_share, set_share, write_control
 from stable_datasets.loading.decode_split import (
     DecodeCounts,
@@ -214,19 +216,56 @@ def test_a_periodic_split_lands_on_one_worker_and_stalls_the_stream():
     assert spread[0] < 0.8 * every_fourth[0]
 
 
+def test_each_workers_cold_first_cpu_batch_is_what_slows_a_spread_share_on_h264():
+    """The diagnosed regression of spreading a fixed share: a spawned worker's first CPU decode costs ~0.6 s (numba and
+    scipy start up in it). One worker taking every CPU batch pays it once, in the benchmark's warm-up; spread over four
+    workers, two or three pay it inside the timed window, and the ordered stream waits for each. The numbers are the
+    H100 run's, in ms: GPU-only 5 per batch, a CPU batch 85, a cold one 600 more, 8 warm-up and 50 timed batches."""
+    h264 = {"n": 58, "warmup": 8, "cpu_cost": 85.0, "byte_cost": 3.0, "gpu_finish": 5.0, "cpu_finish": 1.0}
+    spread = DecodeSplit(0.25, 16, seed=1)
+    spread_route = lambda b, st: spread.cpu(b, epoch=0, cursor=0)  # noqa: E731
+    clustered = lambda b, st: b % 4 == 0  # noqa: E731
+    for U, measured_cold, measured_warm in [(0.0, 34.5, 11.0), (30.0, 49.8, 34.0)]:
+        cold = _simulate(U, spread_route, cold=600.0, **h264)[0]
+        warm = _simulate(U, spread_route, cold=0.0, **h264)[0]
+        assert cold == pytest.approx(measured_cold, rel=0.1) and warm == pytest.approx(measured_warm, rel=0.1)
+    assert _simulate(0.0, clustered, cold=600.0, **h264)[0] == pytest.approx(22.3, rel=0.1)  # the old clustered split
+    # no cold start (workers warmed at start-up): a slow step finds the spread share no worse than GPU-only, and the
+    # CPU-only extreme the best
+    gpu_only = _simulate(30.0, lambda b, st: False, **h264)[0]
+    cpu_only = _simulate(30.0, lambda b, st: True, **h264)[0]
+    assert _simulate(30.0, spread_route, **h264)[0] <= gpu_only < 36 and cpu_only < 32
+
+
 class _State:
     queued = 0
 
 
-def _simulate(U, route, pacer=None, *, n=400, workers=4, prefetch=2, cpu_cost=15.0, cpu_finish=0.1):
+def _simulate(
+    U,
+    route,
+    pacer=None,
+    *,
+    n=400,
+    workers=4,
+    prefetch=2,
+    cpu_cost=15.0,
+    cpu_finish=0.1,
+    byte_cost=0.1,
+    gpu_finish=1.0,
+    cold=0.0,
+    warmup=0,
+):
     """Discrete-time model of the ordered DataLoader: worker ``b % workers`` makes batch ``b`` (a CPU decode costs
-    ``cpu_cost``, a byte batch 0.1), may only start it once batch ``b - workers * prefetch`` was consumed, and the main
-    process takes batches in order: 1 time unit to finish a GPU-decoded one (``cpu_finish`` for a CPU-decoded one), then
-    ``U`` for the training step. Returns ``(time per batch, share routed to the CPU)``."""
+    ``cpu_cost``, a byte batch ``byte_cost``; a worker's first CPU decode costs ``cold`` more), may only start it once
+    batch ``b - workers * prefetch`` was consumed, and the main process takes batches in order: ``gpu_finish`` time
+    units to finish a GPU-decoded one (``cpu_finish`` for a CPU-decoded one), then ``U`` for the training step. Returns
+    ``(time per batch after the first warmup batches, share routed to the CPU)``."""
     finish: list[float | None] = [None] * n
     taken: list[float | None] = [None] * n
     free = [0.0] * workers
     cpu = [False] * n
+    cooled = [False] * workers
     state = _State()
 
     def start(b, now):
@@ -236,15 +275,17 @@ def _simulate(U, route, pacer=None, *, n=400, workers=4, prefetch=2, cpu_cost=15
             1 for t in taken[:b] if t is not None and t <= begin
         )
         cpu[b] = bool(route(b, state))
-        finish[b] = begin + (cpu_cost if cpu[b] else 0.1)
+        extra = 0.0 if cooled[w] or not cpu[b] else cold
+        cooled[w] = cooled[w] or cpu[b]
+        finish[b] = begin + (cpu_cost + extra if cpu[b] else byte_cost)
         free[w] = finish[b]
 
     for b in range(min(n, workers * prefetch)):
         start(b, 0.0)
-    now = last = wait_sum = user_sum = 0.0
+    now = last = wait_sum = user_sum = began = 0.0
     for b in range(n):
         wait = max(0.0, finish[b] - now)
-        now += wait + (cpu_finish if cpu[b] else 1.0)
+        now += wait + (cpu_finish if cpu[b] else gpu_finish)
         taken[b] = now
         wait_sum, user_sum = wait_sum + wait, user_sum + U
         now += U
@@ -254,7 +295,9 @@ def _simulate(U, route, pacer=None, *, n=400, workers=4, prefetch=2, cpu_cost=15
             pacer.update(wait_sum, user_sum, now - last)
             wait_sum = user_sum = 0.0
             last = now
-    return now / n, sum(cpu) / n
+        if b + 1 == warmup:
+            began = now
+    return (now - began) / (n - warmup), sum(cpu) / n
 
 
 def test_decode_counts_report_both_shares():
@@ -428,6 +471,60 @@ def test_adaptive_decoding_changes_route_as_the_share_changes(tmp_path):
     set_share(ctrl, 1.0)
     second = [unpack_staged(next(batches)).kind for _ in range(BATCHES // 2)]
     assert set(first) == {"codec"} and set(second) == {"hybrid"}
+
+
+def _worker_batches(monkeypatch, planner, source, loader, ctrl):
+    """The ``PlanBatches`` of worker 1 of 2 (a spawned worker is a fresh process: nothing warm), with the CPU canvas
+    decodes it makes counted. Returns ``(batches, calls)``."""
+    calls = []
+    real = batches_mod.stage_codec_hybrid
+    monkeypatch.setattr(batches_mod.torch.utils.data, "get_worker_info", lambda: SimpleNamespace(id=1, num_workers=2))
+    monkeypatch.setattr(batches_mod, "_CPU_DECODE_WARM", False)
+    monkeypatch.setattr(batches_mod, "stage_codec_hybrid", lambda *a, **k: calls.append(a[5]) or real(*a, **k))
+    return _dual(planner, source, loader.decode_split, ctrl, loader._split_hybrid), calls
+
+
+@use_fake_cuda
+def test_a_worker_warms_its_cpu_decode_path_once_before_its_first_gpu_batch(tmp_path, monkeypatch):
+    """The first CPU decode in a spawned worker takes ~0.5 s (numba and scipy start up in it); if it lands mid-run the
+    ordered stream stalls behind it once per worker, and the ``"auto"`` pacer reads the stall as starvation."""
+    planner, source = _jpeg(tmp_path)
+    loader = _loader(planner, source, workers=2, cpu_decode_offload="auto")
+    ctrl = make_control(0, 0, BATCHES, shared=False)  # share 0: every batch is a GPU (bytes) batch
+    batches, calls = _worker_batches(monkeypatch, planner, source, loader, ctrl)
+    kinds = [unpack_staged(s).kind for s in batches]
+    assert set(kinds) == {"codec"} and calls[0] == 1 and len(calls) == 1  # one warm-up, on this worker's first batch
+    assert list(batches) and len(calls) == 1  # a second epoch of the same process does not warm again
+
+
+@use_fake_cuda
+def test_a_worker_whose_first_batch_decodes_on_the_cpu_needs_no_extra_warmup(tmp_path, monkeypatch):
+    planner, source = _jpeg(tmp_path)
+    loader = _loader(planner, source, workers=2, cpu_decode_offload="auto")
+    ctrl = make_control(0, 0, BATCHES, shared=False)
+    set_share(ctrl, 1.0)
+    batches, calls = _worker_batches(monkeypatch, planner, source, loader, ctrl)
+    assert [unpack_staged(s).kind for s in batches] == ["hybrid"] * (BATCHES // 2)
+    assert calls == list(range(1, BATCHES, 2))  # only its own batches, none twice
+
+
+@use_fake_cuda
+def test_the_main_process_does_not_warm_and_a_failed_warmup_is_not_an_error(tmp_path, monkeypatch):
+    planner, source = _jpeg(tmp_path)
+    loader = _loader(planner, source, workers=2, cpu_decode_offload="auto")
+    ctrl = make_control(0, 0, 2, shared=False)
+    monkeypatch.setattr(batches_mod, "_CPU_DECODE_WARM", False)
+    calls = []
+    monkeypatch.setattr(batches_mod, "stage_codec_hybrid", lambda *a, **k: calls.append(a[5]))
+    list(_dual(planner, source, loader.decode_split, ctrl, loader._split_hybrid))
+    assert calls == [] and not batches_mod._CPU_DECODE_WARM  # no worker info: this is the main process
+    batches, _ = _worker_batches(monkeypatch, planner, source, loader, ctrl)
+
+    def boom(*a, **k):
+        raise RuntimeError("no decoder")
+
+    monkeypatch.setattr(batches_mod, "stage_codec_hybrid", boom)
+    assert [unpack_staged(s).kind for s in batches] == ["codec"]
 
 
 def _auto_run(planner, source, pause):

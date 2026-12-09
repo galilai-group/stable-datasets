@@ -82,6 +82,10 @@ host looks like a consumer with no step and keeps GPU decode. Queue depth is del
 delivery a slow CPU-decoded batch holds finished batches behind it, which would read as "the consumer is slow" and send
 even more batches to the CPU. When the best split is known, pass a share.
 
+Each worker also decodes its first batch once on the CPU path before it starts, and drops the result: a spawned worker
+spends about half a second starting numba and PyAV on its first CPU-decoded batch, which would otherwise land mid-run once
+per worker and stall the ordered batch stream (and read as starvation to ``"auto"``).
+
 ``/dev/shm`` is budgeted for the mix: ``shm_estimate()`` measures a compressed and a decoded batch and counts the decoded
 size for ``share`` of the batches in flight (all of them for ``"auto"``). A CPU-only or Resize-only video pipeline has no
 fused CUDA view stage, so a loader with an offload says so (``no fused CUDA view stage matches this pipeline: ...``). ``explain()`` shows both decode backends and,

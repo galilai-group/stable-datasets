@@ -26,6 +26,8 @@ from .plan import prepare_decode
 from .stages import StagedBatch, check_worker_stage_cpu, empty_bytes, pack_staged
 
 
+_CPU_DECODE_WARM = False  # this process has run the CPU decode path once (see ``PlanBatches._warm_cpu_decode``)
+
 _WINDOW = 4  # [epoch, start, stop, cursor]
 _SHARE = _WINDOW  # then the adaptive CPU-decode share in thousandths (cpu_decode_offload="auto")
 _SLOTS = _SHARE + 1
@@ -180,6 +182,37 @@ class PlanBatches(torch.utils.data.IterableDataset):
         share = read_share(self.ctrl) if self.split.adaptive else None
         return "hybrid" if self.split.cpu(b, epoch=epoch, cursor=cursor, share=share) else "bytes"
 
+    def _warm_cpu_decode(self, b, epoch, cursor, decode_fast):
+        """Run the CPU decode path once, in this worker, before its first batch.
+
+        A spawned worker has imported and compiled nothing of the CPU canvas decoders (numba kernels, PyAV, scipy
+        behind them) until its first CPU-decoded batch, which then takes about half a second. In a mixed loader that
+        batch lands mid-run, once per worker, and the ordered stream (and the ``"auto"`` pacer, which reads the stall as
+        starvation) waits for it. Decoding this worker's first batch and dropping it moves the cost to start-up."""
+        global _CPU_DECODE_WARM
+        if _CPU_DECODE_WARM:
+            return
+        _CPU_DECODE_WARM = True
+        if self._route(b, epoch, cursor) == "hybrid":
+            return  # this batch decodes on the CPU anyway
+        try:
+            stage_codec_hybrid(
+                self.planner,
+                self.source,
+                self.hybrid,
+                self.batch_size,
+                self.seed,
+                b,
+                self.key,
+                epoch=epoch,
+                cursor=cursor,
+                drop_last=self.drop_last,
+                pad_value=self.pad_value,
+                decode_fast=decode_fast,
+            )
+        except Exception:  # best effort: a batch that really goes to the CPU raises the same error where it is used
+            pass
+
     def __iter__(self):
         from .engine import _infer_loader_modality, _select_site1_decode, _select_site2_view
 
@@ -202,6 +235,8 @@ class PlanBatches(torch.utils.data.IterableDataset):
         if self.stage in ("bytes", "dual") and self.fused_views and not self.reference:
             mod = _infer_loader_modality(self.planner, None, self.planner.chain)
             bytes_views = _select_site2_view(self.planner.chain, "cpu", False, modality=mod)[2]
+        if self.stage == "dual" and info is not None and (stop is None or b < stop):
+            self._warm_cpu_decode(b, epoch, cursor, hybrid_decode)
         lookahead = _Lookahead(self, epoch, cursor, nw, stop)
         while stop is None or b < stop:
             plan = lookahead.plan(b)
