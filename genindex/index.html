@@ -131,6 +131,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../datasets/cifar100_n/">CIFAR-100N</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/cinic10/">CINIC-10</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/cars196/">CARS-196</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../datasets/chars74k/">Chars74K EnglishHnd</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/coil20/">COIL-20</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/cct20/">Caltech Camera Traps (CCT20)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/coil100/">COIL-100 (Columbia Object Image Library)</a></li>
@@ -152,6 +153,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../datasets/beans/">Beans</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/deep_weeds/">DeepWeeds</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/stl10/">STL-10</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../datasets/sign_language_mnist/">Sign Language MNIST</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/tiny_imagenet/">Tiny ImageNet</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/tiny_imagenet_c/">Tiny ImageNet-C</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../datasets/imagenet_v2/">ImageNetV2</a></li>
@@ -349,6 +351,8 @@
   <td style="width: 33%; vertical-align: top;"><ul style="margin-left:0;list-style-type:none">
       <li><a href="../stable_datasets/#stable_datasets.cache.CacheOpenResult.backend">backend (CacheOpenResult attribute)</a>
 </li>
+      <li><a href="../stable_datasets.images/#stable_datasets.images.chars74k.Chars74K.BASE_URL">BASE_URL (Chars74K attribute)</a>
+</li>
       <li><a href="../stable_datasets/#stable_datasets.utils.BaseDatasetBuilder">BaseDatasetBuilder (class in stable_datasets.utils)</a>
 </li>
       <li><a href="../stable_datasets.timeseries/#stable_datasets.timeseries.basic_motions.BasicMotions">BasicMotions (class in stable_datasets.timeseries.basic_motions)</a>
@@ -474,6 +478,8 @@
         <li><a href="../stable_datasets.timeseries/#stable_datasets.timeseries.uci_har.UCIHAR.CHANNEL_NAMES">(UCIHAR attribute)</a>
 </li>
       </ul></li>
+      <li><a href="../stable_datasets.images/#stable_datasets.images.chars74k.Chars74K">Chars74K (class in stable_datasets.images.chars74k)</a>
+</li>
       <li><a href="../stable_datasets/#stable_datasets.schema.DownloadInfo.checksum">checksum (DownloadInfo attribute)</a>
 
       <ul style="list-style-type:none">
@@ -549,6 +555,8 @@
       <li><a href="../stable_datasets.images/#stable_datasets.images.country211.Country211">Country211 (class in stable_datasets.images.country211)</a>
 </li>
       <li><a href="../stable_datasets/#stable_datasets.schema.VideoDecodeConfig.crop">crop (VideoDecodeConfig attribute)</a>
+</li>
+      <li><a href="../stable_datasets.images/#stable_datasets.images.sign_language_mnist.SignLanguageMNIST.CSV_FILES">CSV_FILES (SignLanguageMNIST attribute)</a>
 </li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.cub200.CUB200">CUB200 (class in stable_datasets.images.cub200)</a>
 </li>
@@ -882,6 +890,8 @@
 </li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.plant_village.PlantVillage.IMAGE_ARCHIVE">IMAGE_ARCHIVE (PlantVillage attribute)</a>
 </li>
+      <li><a href="../stable_datasets.images/#stable_datasets.images.chars74k.Chars74K.IMAGE_PATTERN">IMAGE_PATTERN (Chars74K attribute)</a>
+</li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.imagenet_100.ImageNet100">ImageNet100 (class in stable_datasets.images.imagenet_100)</a>
 </li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.imagenet_1k.ImageNet1K">ImageNet1K (class in stable_datasets.images.imagenet_1k)</a>
@@ -958,14 +968,16 @@
   <h2 id="K">K</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
   <td style="width: 33%; vertical-align: top;"><ul style="margin-left:0;list-style-type:none">
+      <li><a href="../stable_datasets.images/#stable_datasets.images.sign_language_mnist.SignLanguageMNIST.KAGGLE_URL">KAGGLE_URL (SignLanguageMNIST attribute)</a>
+</li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.kannada_mnist.KannadaMNIST">KannadaMNIST (class in stable_datasets.images.kannada_mnist)</a>
 </li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.kather_colorectal_histology.KatherColorectalHistology">KatherColorectalHistology (class in stable_datasets.images.kather_colorectal_histology)</a>
 </li>
-      <li><a href="../stable_datasets.images/#stable_datasets.images.kitti_distance.KITTIDistance">KITTIDistance (class in stable_datasets.images.kitti_distance)</a>
-</li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul style="margin-left:0;list-style-type:none">
+      <li><a href="../stable_datasets.images/#stable_datasets.images.kitti_distance.KITTIDistance">KITTIDistance (class in stable_datasets.images.kitti_distance)</a>
+</li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.k_mnist.KMNIST">KMNIST (class in stable_datasets.images.k_mnist)</a>
 </li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.k_mnist49.KMNIST49">KMNIST49 (class in stable_datasets.images.k_mnist49)</a>
@@ -979,11 +991,15 @@
   <h2 id="L">L</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
   <td style="width: 33%; vertical-align: top;"><ul style="margin-left:0;list-style-type:none">
+      <li><a href="../stable_datasets.images/#stable_datasets.images.sign_language_mnist.SignLanguageMNIST.LABEL_MAP">LABEL_MAP (SignLanguageMNIST attribute)</a>
+</li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.k_mnist49.KMNIST49.LABEL_URLS">LABEL_URLS (KMNIST49 attribute)</a>
 </li>
-      <li><a href="../stable_datasets.images/#stable_datasets.images.eth80.ETH80.LABELS">LABELS (ETH80 attribute)</a>
+      <li><a href="../stable_datasets.images/#stable_datasets.images.chars74k.Chars74K.LABELS">LABELS (Chars74K attribute)</a>
 
       <ul style="list-style-type:none">
+        <li><a href="../stable_datasets.images/#stable_datasets.images.eth80.ETH80.LABELS">(ETH80 attribute)</a>
+</li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.freiburg_groceries.FreiburgGroceries.LABELS">(FreiburgGroceries attribute)</a>
 </li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.kth_tips.KTHTIPS.LABELS">(KTHTIPS attribute)</a>
@@ -995,15 +1011,17 @@
 </li>
       <li><a href="../stable_datasets.backends/#stable_datasets.backends.lance_video_frames.LanceVideoFramesBackend">LanceVideoFramesBackend (class in stable_datasets.backends.lance_video_frames)</a>
 </li>
+  </ul></td>
+  <td style="width: 33%; vertical-align: top;"><ul style="margin-left:0;list-style-type:none">
       <li><a href="../stable_datasets/#stable_datasets.cache.CacheOpenResult.layout">layout (CacheOpenResult attribute)</a>
 
       <ul style="list-style-type:none">
         <li><a href="../stable_datasets/#stable_datasets.schema.VideoDecodeConfig.layout">(VideoDecodeConfig attribute)</a>
 </li>
       </ul></li>
-  </ul></td>
-  <td style="width: 33%; vertical-align: top;"><ul style="margin-left:0;list-style-type:none">
       <li><a href="../stable_datasets.images/#stable_datasets.images.lc25000.LC25000">LC25000 (class in stable_datasets.images.lc25000)</a>
+</li>
+      <li><a href="../stable_datasets.images/#stable_datasets.images.sign_language_mnist.SignLanguageMNIST.LETTERS">LETTERS (SignLanguageMNIST attribute)</a>
 </li>
       <li><a href="../stable_datasets/#stable_datasets.schema.DatasetInfo.license">license (DatasetInfo attribute)</a>
 
@@ -1119,6 +1137,8 @@
         <li><a href="../stable_datasets.images/#module-stable_datasets.images.cct20">stable_datasets.images.cct20</a>
 </li>
         <li><a href="../stable_datasets.images/#module-stable_datasets.images.celeb_a">stable_datasets.images.celeb_a</a>
+</li>
+        <li><a href="../stable_datasets.images/#module-stable_datasets.images.chars74k">stable_datasets.images.chars74k</a>
 </li>
         <li><a href="../stable_datasets.images/#module-stable_datasets.images.cifar10">stable_datasets.images.cifar10</a>
 </li>
@@ -1287,6 +1307,8 @@
         <li><a href="../stable_datasets.images/#module-stable_datasets.images.semeion">stable_datasets.images.semeion</a>
 </li>
         <li><a href="../stable_datasets.images/#module-stable_datasets.images.shapes3d">stable_datasets.images.shapes3d</a>
+</li>
+        <li><a href="../stable_datasets.images/#module-stable_datasets.images.sign_language_mnist">stable_datasets.images.sign_language_mnist</a>
 </li>
         <li><a href="../stable_datasets.images/#module-stable_datasets.images.small_norb">stable_datasets.images.small_norb</a>
 </li>
@@ -1487,6 +1509,8 @@
   <td style="width: 33%; vertical-align: top;"><ul style="margin-left:0;list-style-type:none">
       <li><a href="../stable_datasets.images/#stable_datasets.images.office_home.OfficeHome">OfficeHome (class in stable_datasets.images.office_home)</a>
 </li>
+      <li><a href="../stable_datasets.images/#stable_datasets.images.chars74k.Chars74K.OFFICIAL_SPLIT_INDEX">OFFICIAL_SPLIT_INDEX (Chars74K attribute)</a>
+</li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.olivetti_faces.OlivettiFaces">OlivettiFaces (class in stable_datasets.images.olivetti_faces)</a>
 </li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.omniglot.Omniglot">Omniglot (class in stable_datasets.images.omniglot)</a>
@@ -1498,6 +1522,8 @@
       <li><a href="../stable_datasets.images/#stable_datasets.images.optdigits.Optdigits">Optdigits (class in stable_datasets.images.optdigits)</a>
 </li>
       <li><a href="../stable_datasets.images/#stable_datasets.images.oracle_mnist.OracleMNIST">OracleMNIST (class in stable_datasets.images.oracle_mnist)</a>
+</li>
+      <li><a href="../stable_datasets.images/#stable_datasets.images.sign_language_mnist.SignLanguageMNIST.ORIGINAL_LABELS">ORIGINAL_LABELS (SignLanguageMNIST attribute)</a>
 </li>
       <li><a href="../stable_datasets/#stable_datasets.schema.VideoDecodeConfig.output">output (VideoDecodeConfig attribute)</a>
 </li>
@@ -1693,6 +1719,8 @@
 </li>
       <li><a href="../stable_datasets/#stable_datasets.dataset.StableDataset.shuffle">shuffle() (StableDataset method)</a>
 </li>
+      <li><a href="../stable_datasets.images/#stable_datasets.images.sign_language_mnist.SignLanguageMNIST">SignLanguageMNIST (class in stable_datasets.images.sign_language_mnist)</a>
+</li>
       <li><a href="../stable_datasets.features/#stable_datasets.features.video.VideoRef.size">size (VideoRef property)</a>
 </li>
       <li><a href="../stable_datasets.backends/#stable_datasets.backends.arrow_shards.ArrowBackend.slice">slice() (ArrowBackend method)</a>
@@ -1757,6 +1785,8 @@
         <li><a href="../stable_datasets.images/#stable_datasets.images.cct20.CCT20.SOURCE">(CCT20 attribute)</a>
 </li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.celeb_a.CelebA.SOURCE">(CelebA attribute)</a>
+</li>
+        <li><a href="../stable_datasets.images/#stable_datasets.images.chars74k.Chars74K.SOURCE">(Chars74K attribute)</a>
 </li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.cifar10.CIFAR10.SOURCE">(CIFAR10 attribute)</a>
 </li>
@@ -1965,6 +1995,8 @@
         <li><a href="../stable_datasets.images/#stable_datasets.images.semeion.Semeion.SOURCE">(Semeion attribute)</a>
 </li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.shapes3d.Shapes3D.SOURCE">(Shapes3D attribute)</a>
+</li>
+        <li><a href="../stable_datasets.images/#stable_datasets.images.sign_language_mnist.SignLanguageMNIST.SOURCE">(SignLanguageMNIST attribute)</a>
 </li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.small_norb.SmallNORB.SOURCE">(SmallNORB attribute)</a>
 </li>
@@ -2263,6 +2295,13 @@
 </li>
       </ul></li>
       <li>
+    stable_datasets.images.chars74k
+
+      <ul style="list-style-type:none">
+        <li><a href="../stable_datasets.images/#module-stable_datasets.images.chars74k">module</a>
+</li>
+      </ul></li>
+      <li>
     stable_datasets.images.cifar10
 
       <ul style="list-style-type:none">
@@ -2290,6 +2329,8 @@
         <li><a href="../stable_datasets.images/#module-stable_datasets.images.cifar100_n">module</a>
 </li>
       </ul></li>
+  </ul></td>
+  <td style="width: 33%; vertical-align: top;"><ul style="margin-left:0;list-style-type:none">
       <li>
     stable_datasets.images.cifar10_1
 
@@ -2297,8 +2338,6 @@
         <li><a href="../stable_datasets.images/#module-stable_datasets.images.cifar10_1">module</a>
 </li>
       </ul></li>
-  </ul></td>
-  <td style="width: 33%; vertical-align: top;"><ul style="margin-left:0;list-style-type:none">
       <li>
     stable_datasets.images.cifar10_2
 
@@ -2850,6 +2889,13 @@
 
       <ul style="list-style-type:none">
         <li><a href="../stable_datasets.images/#module-stable_datasets.images.shapes3d">module</a>
+</li>
+      </ul></li>
+      <li>
+    stable_datasets.images.sign_language_mnist
+
+      <ul style="list-style-type:none">
+        <li><a href="../stable_datasets.images/#module-stable_datasets.images.sign_language_mnist">module</a>
 </li>
       </ul></li>
       <li>
@@ -3430,6 +3476,8 @@
 </li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.celeb_a.CelebA.VERSION">(CelebA attribute)</a>
 </li>
+        <li><a href="../stable_datasets.images/#stable_datasets.images.chars74k.Chars74K.VERSION">(Chars74K attribute)</a>
+</li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.cifar10.CIFAR10.VERSION">(CIFAR10 attribute)</a>
 </li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.cifar100.CIFAR100.VERSION">(CIFAR100 attribute)</a>
@@ -3645,6 +3693,8 @@
         <li><a href="../stable_datasets.images/#stable_datasets.images.semeion.Semeion.VERSION">(Semeion attribute)</a>
 </li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.shapes3d.Shapes3D.VERSION">(Shapes3D attribute)</a>
+</li>
+        <li><a href="../stable_datasets.images/#stable_datasets.images.sign_language_mnist.SignLanguageMNIST.VERSION">(SignLanguageMNIST attribute)</a>
 </li>
         <li><a href="../stable_datasets.images/#stable_datasets.images.small_norb.SmallNORB.VERSION">(SmallNORB attribute)</a>
 </li>
