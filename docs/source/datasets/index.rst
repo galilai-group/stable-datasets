@@ -57,6 +57,7 @@ Available Datasets
    cifar100_n
    cinic10
    cars196
+   chars74k
    coil20
    cct20
    coil100
@@ -78,6 +79,7 @@ Available Datasets
    beans
    deep_weeds
    stl10
+   sign_language_mnist
    tiny_imagenet
    tiny_imagenet_c
    imagenet_v2
