@@ -98,6 +98,11 @@ def compact(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def jpeg(tmp_path_factory):
+    return _build(tmp_path_factory, "jpeg", codec="jpeg")
+
+
+@pytest.fixture(scope="module")
 def legacy(tmp_path_factory):
     return _build(tmp_path_factory, "legacy", keyint=4, crf=18)  # the sizes before the presets
 
@@ -551,3 +556,30 @@ def test_loader_logs_the_triton_decoder_for_a_fast_store(fast, fake_cuda, caplog
         "video loader: decoder=gpu_h264 device=cuda codec=h264 preset=fast profile=baseline keyint=16"
     ]
     assert loader.video_decoder() == "gpu_h264"
+
+
+# ---- the JPEG frame store next to the MP4 presets --------------------------------------------------------------------
+
+
+def test_a_jpeg_blob_store_loads_in_place_beside_both_presets(jpeg, fast, compact, caplog):
+    """A JPEG store keeps its frames as Lance blobs (no ``_clips.jpeg.bin`` copy) and none of the preset machinery
+    (resolved-config line, decoder dispatch, ``video store:`` of an MP4) applies to it."""
+    store = Path(jpeg._backend.store_path)
+    loader = jpeg.loader(2, frames=8, transforms=Compose(Resize((16, 16))), batches=1)
+    batch = next(iter(loader))
+    assert (store / "_clips.jpeg.npz").exists() and (store / "_clips.jpeg.frames.npy").exists()
+    assert not list(store.parent.rglob("_clips.jpeg.bin")) and not list(store.rglob("_pack.*"))
+    assert "video" not in loader.planner.records.static
+    assert _lines(caplog, "VideoStorage resolved:") == [] and _lines(caplog, "video loader:") == []
+    text = str(loader.explain())
+    assert "video store: restart-coded JPEG frames" in text and "preset=" not in text
+
+    for other in (fast, compact):
+        ref = next(iter(other.loader(2, frames=8, transforms=Compose(Resize((16, 16))), batches=1)))
+        assert batch["video"].shape == ref["video"].shape == (2, 8, 3, 16, 16)
+        assert batch["label"].tolist() == ref["label"].tolist()
+
+
+def test_keyframe_alignment_is_a_no_op_on_a_jpeg_store(jpeg):
+    loader = jpeg.loader(4, windows=ClipWindows(frames=8, align="keyframe"))
+    assert loader.planner.windows.align is None and "video hint" not in str(loader.explain())
