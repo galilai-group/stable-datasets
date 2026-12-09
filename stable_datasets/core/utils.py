@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any, overload
 from urllib.parse import urlparse
 
 import numpy as np
@@ -26,7 +27,7 @@ from .cache import (
     read_split_manifest,
     split_manifest_name,
 )
-from .dataset import StableDatasetDict
+from .dataset import StableDataset, StableDatasetDict
 from .quarantine import ErrorPolicy
 from .recipe import BuilderRecipe
 from .schema import BuilderConfig, DatasetSource, DownloadInfo, Version
@@ -189,6 +190,12 @@ class BaseDatasetBuilder:
         """Yield (key, example_dict) pairs. Must be overridden."""
         raise NotImplementedError
 
+    @overload
+    def __new__(cls, *args: Any, split: str, **kwargs: Any) -> StableDataset: ...
+
+    @overload
+    def __new__(cls, *args: Any, split: None = None, **kwargs: Any) -> StableDatasetDict: ...
+
     def __new__(
         cls,
         *args,
@@ -202,7 +209,7 @@ class BaseDatasetBuilder:
         on_error="raise",
         max_corrupt_ratio=None,
         **kwargs,
-    ):
+    ) -> StableDataset | StableDatasetDict:
         """
         Automatically download, prepare, and return the dataset for the specified split.
 

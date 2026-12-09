@@ -25,7 +25,7 @@ import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
@@ -45,6 +45,10 @@ from .schema import (
     VideoDecodeConfig,
     VideoRef,
 )
+
+
+if TYPE_CHECKING:
+    from ..loading.engine import PlanLoader
 
 
 # Rows per batched take when a view or a per-row operation reads rows in order.
@@ -661,7 +665,9 @@ class StableDataset:
             self._format_type, self._features, decode_images=self._decode_images, cache_dir=self._cache_dir
         )
 
-    def loader(self, batch_size: int, *, materialize: Literal[False, "separate", "in_place"] = False, **kwargs):
+    def loader(
+        self, batch_size: int, *, materialize: Literal[False, "separate", "in_place"] = False, **kwargs
+    ) -> PlanLoader:
         """A batch loader over this dataset, from its storage (``stable_datasets.storage``).
 
         ``materialize=False`` (the default) never writes anything. ``"separate"`` / ``"in_place"`` first write the layout
