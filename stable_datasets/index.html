@@ -2644,9 +2644,9 @@ implement <code class="docutils literal notranslate"><span class="pre">_info</sp
 <dt class="sig sig-object py" id="stable_datasets.utils.HostUnreachableError">
 <span class="property"><span class="k"><span class="pre">exception</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">HostUnreachableError</span></span><a class="reference internal" href="../_modules/stable_datasets/utils/#HostUnreachableError"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#stable_datasets.utils.HostUnreachableError" title="Link to this definition" x-intersect.margin.0%.0%.-70%.0%="activeSection = '#stable_datasets.utils.HostUnreachableError'"><svg height="1em" viewbox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"></path></svg></a></dt>
 <dd><p>Bases: <code class="xref py py-class docutils literal notranslate"><span class="pre">RuntimeError</span></code></p>
-<p>Every candidate URL failed with a network error: a timeout, DNS failure, refused connection or 5xx/429 reply.</p>
-<p>Unlike a 404 or a checksum mismatch, this usually means the host is down, not that the
-dataset’s URL or code is wrong.</p>
+<p>Every candidate URL failed with a network error: a timeout, DNS failure, refused connection or 403/429/5xx reply.</p>
+<p>Unlike a 404 or a checksum mismatch, this usually means the host is down or is turning automated
+downloads away, not that the dataset’s URL or code is wrong.</p>
 </dd></dl>
 <dl class="py function">
 <dt class="sig sig-object py" id="stable_datasets.utils.bulk_download">
