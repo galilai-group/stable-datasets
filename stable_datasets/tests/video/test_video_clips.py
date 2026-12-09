@@ -63,13 +63,13 @@ def sources(tmp_path_factory):
 
 @pytest.fixture(scope="module", params=["h264", "jpeg"])
 def ds(request, sources, tmp_path_factory):
-    storage = VideoStorage(codec=request.param, fps=7.5, short_edge=96)
+    storage = VideoStorage(codec=request.param, fps=7.5, short_edge=96, keyint=4)
     return ClipVideos(split="train", processed_cache_dir=tmp_path_factory.mktemp("proc"), storage=storage)
 
 
 @pytest.fixture(scope="module")
 def mp4(sources, tmp_path_factory):
-    storage = VideoStorage(fps=7.5, short_edge=96)
+    storage = VideoStorage(fps=7.5, short_edge=96, keyint=4)
     return ClipVideos(split="train", processed_cache_dir=tmp_path_factory.mktemp("proc_h264"), storage=storage)
 
 
@@ -480,7 +480,7 @@ def test_kinetics_reads_class_folders_into_clip_storage(sources, tmp_path):
     ]:
         (root / split / cls).mkdir(parents=True, exist_ok=True)
         shutil.copy(src, root / split / cls / f"{cls}_{src.stem}.mp4")  # fmt: skip
-    storage = VideoStorage(fps=7.5, short_edge=96)
+    storage = VideoStorage(fps=7.5, short_edge=96, keyint=4)
     train = Kinetics(split="train", data_dir=root, processed_cache_dir=tmp_path / "proc", storage=storage)
     val = Kinetics(split="validation", data_dir=root, processed_cache_dir=tmp_path / "proc", storage=storage)
     assert {train[i]["class_name"]: train[i]["label"] for i in range(len(train))} == {"archery": 0, "juggling": 1}

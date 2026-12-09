@@ -56,7 +56,7 @@ def build(tmp_path, storage):
 
 
 def test_mp4_store_windows(tmp_path):
-    ds = build(tmp_path, VideoStorage(fps=7.5, short_edge=96))
+    ds = build(tmp_path, VideoStorage(fps=7.5, short_edge=96, keyint=4))
     assert ds._features["video"].storage == "mp4"
     clips = ds.set_video_decode(num_frames=8, output="numpy", dtype="uint8", scale="none", layout="THWC")
     # windows start on keyframes (every 4 frames): (23 - 8) // 4 + 1 + (30 - 8) // 4 + 1
@@ -85,7 +85,7 @@ def test_jpeg_store_windows(tmp_path):
 def test_store_window_matches_the_store(tmp_path):
     from stable_datasets.storage._mp4_store import Mp4Store
 
-    ds = build(tmp_path, VideoStorage(fps=7.5, short_edge=96)).set_video_decode(
+    ds = build(tmp_path, VideoStorage(fps=7.5, short_edge=96, keyint=4)).set_video_decode(
         num_frames=8, output="numpy", dtype="uint8", scale="none", layout="THWC"
     )
     row = ds[2]

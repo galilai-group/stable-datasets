@@ -67,7 +67,8 @@ def write_video_store_cache(
                 shutil.rmtree(local)  # a build interrupted before its metadata: start over
             stats = build_store(
                 paths, cache_dir, short_edge=vs.short_edge, fps=vs.fps, quality=vs.quality, format=vs.format,
-                crf=vs.crf, keyint=vs.keyint, canvas=vs.canvas, cpu=cpu, log=logging.info,
+                preset=vs.preset, crf=vs.crf, keyint=vs.keyint, profile=vs.profile, canvas=vs.canvas, cpu=cpu,
+                log=logging.info,
             )  # fmt: skip
             if stats["failed"] and not skip_corrupt:
                 raise RuntimeError(f"failed on {stats['failed'][0][0]}: {stats['failed'][0][1]}")
@@ -93,7 +94,8 @@ def write_video_store_cache(
                 "schema_fingerprint": _features_fingerprint(features),
                 "store_format": vs.format,
                 "settings": {
-                    k: getattr(vs, k) for k in ("codec", "fps", "short_edge", "crf", "keyint", "canvas", "quality")
+                    k: getattr(vs, k)
+                    for k in ("codec", "preset", "fps", "short_edge", "crf", "keyint", "profile", "canvas", "quality")
                 },
                 "video_column": video_column,
                 "n_videos": len(videos),

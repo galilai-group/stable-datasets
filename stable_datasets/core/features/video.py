@@ -100,7 +100,7 @@ class Video(FeatureType):
         if storage not in ("path", "bytes", "frames", *self.STORES):
             raise ValueError("Video.storage must be one of 'path', 'bytes', 'frames', 'mp4' or 'jpeg'.")
         if storage in self.STORES:
-            settings = settings or VideoStorage(format=storage)
+            settings = settings or VideoStorage(codec="h264" if storage == "mp4" else "jpeg")
             if settings.format != storage:
                 raise ValueError(f"Video(storage={storage!r}) with settings for {settings.format!r}")
         elif settings is not None:

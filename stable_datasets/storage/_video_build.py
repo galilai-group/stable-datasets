@@ -6,10 +6,13 @@ store is in the layout partial decoding reads without a conversion pass. One epi
     python -m stable_datasets.storage._video_build videos.txt --out /data/v.lance --label-from-parent
     build_store(paths, "/data/k400.lance", short_edge=384, fps=15, columns={"label": labels})
 
---format mp4 instead writes one H.264 MP4 per video, re-encoded so every clip starts on a keyframe (_mp4_store.py:
---crf 18 and --keyint 4 by default; needs ffmpeg with libx264):
+--format mp4 instead writes one H.264 MP4 per video, re-encoded so every clip starts on a keyframe (_mp4_store.py;
+needs ffmpeg with libx264). --preset fast (default: baseline profile for the Triton decoder, keyint 16, crf 23, with a
+slice index) or --preset compact (High profile for NVDEC: keyint 32, crf 23, no slice index, 15% to 27% smaller);
+--keyint, --crf and --profile override the preset:
 
     python -m stable_datasets.storage._video_build /data/k400/train --out /data/k400_mp4.lance --short-edge 384 --fps 7.5 --format mp4
+    python -m stable_datasets.storage._video_build /data/k400/train --out /data/k400_compact.lance --format mp4 --preset compact
 
 Rows: episode_idx (the video's position in the input), step_idx, frame (a blob column), h, w, seg_len, and any
 per-video `columns` (MP4 stores: one row per video, see _mp4_store.py). Episodes are written whole, in the order
@@ -40,6 +43,7 @@ import numpy as np
 from ..codecs import jpeg_restart as codec
 from ._frame_store import MAX_ROWS_PER_FILE, committed, format_metadata
 from .resources import job_cpus, limit_malloc_arenas, lower_priority
+from .video import H264_PRESETS, resolve_h264
 
 
 VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm")
@@ -89,8 +93,9 @@ class TorchCodec:
 
 def encode_video(task):
     """(i, path, short_edge, fps, quality, min_frames, mp4) -> (i, frames or None, error or None); frames:
-    buf, off, seg (uint16 per MCU, all frames), seg_off, h, w; with mp4 = {"crf", "keyint"}: ("mp4", bytes, frames,
-    kept fps, h, w, transposed, slice index): h, w the valid region of mp4["canvas"] (_mp4_store.fit), if one."""
+    buf, off, seg (uint16 per MCU, all frames), seg_off, h, w; with mp4 = {"crf", "keyint", "profile", "canvas"}: ("mp4",
+    bytes, frames, kept fps, h, w, transposed, slice index or None for a "high" store): h, w the valid region of
+    mp4["canvas"] (_mp4_store.fit), if one."""
     i, path, short_edge, fps, quality, min_frames, mp4 = task
     try:
         v = TorchCodec(path, short_edge)
@@ -114,8 +119,9 @@ def encode_video(task):
 
                 chunks = fitted(chunks)
             H, W = canvas or (h, w)
-            data = encode(chunks, H, W, kept, mp4["crf"], mp4["keyint"])
-            return i, ("mp4", data, len(idx), kept, *region, slice_index(data)), None
+            data = encode(chunks, H, W, kept, mp4["crf"], mp4["keyint"], mp4["profile"])
+            slices = slice_index(data) if mp4["profile"] == "baseline" else None
+            return i, ("mp4", data, len(idx), kept, *region, slices), None
         bufs, offs = [], [np.zeros(1, np.int64)]
         at = 0
         for c in range(0, len(idx), CHUNK):
@@ -148,6 +154,7 @@ def schema_for(settings, columns):
     if settings.get("format") == "mp4":
         from ._mp4_store import video_metadata
 
+        slices = [pa.field("slices", pa.large_binary(), metadata={"lance-encoding:blob": "true"})]
         return pa.schema(
             [
                 pa.field("episode_idx", pa.int32()),
@@ -157,10 +164,15 @@ def schema_for(settings, columns):
                 pa.field("h", pa.int16()),
                 pa.field("w", pa.int16()),
                 pa.field("transposed", pa.bool_()),
-                pa.field("slices", pa.large_binary(), metadata={"lance-encoding:blob": "true"}),
+                *(slices if settings["profile"] == "baseline" else []),
                 *extra,
             ],
-            metadata={**video_metadata(settings["keyint"], settings["crf"], settings["canvas"]), **build},
+            metadata={
+                **video_metadata(
+                    settings["preset"], settings["profile"], settings["keyint"], settings["crf"], settings["canvas"]
+                ),
+                **build,
+            },
         )
     meta = {**format_metadata("frame"), **build}
     return pa.schema(
@@ -190,8 +202,9 @@ def record_batch(schema, i, frames, columns):
             pa.array([h], pa.int16()),
             pa.array([w], pa.int16()),
             pa.array([transposed], pa.bool_()),
-            pa.array([slices], pa.large_binary()),
         ]
+        if "slices" in schema.names:
+            arrays.append(pa.array([slices], pa.large_binary()))
         arrays += [pa.array([columns[k][i]], schema.field(k).type) for k in columns]
         return pa.record_batch(arrays, schema=schema)
     buf, off, seg, seg_off, h, w = frames
@@ -219,8 +232,10 @@ def build_store(
     fps=None,
     quality=90,
     format="jpeg",
-    crf=18,
-    keyint=4,
+    preset="fast",
+    crf=None,
+    keyint=None,
+    profile=None,
     canvas="auto",
     columns=None,
     cpu=0.8,
@@ -230,8 +245,9 @@ def build_store(
     log=print,
 ):
     """Build the store at `out` from `videos` (paths); see the module docstring. format: "jpeg" (a frame store) or
-    "mp4" (_mp4_store: one H.264 MP4 per video at `crf`, a keyframe every `keyint` frames, every video fitted
-    into one coded size `canvas`: (H, W), "auto" for 16:9 at short_edge, or None to keep each video's size).
+    "mp4" (_mp4_store: one H.264 MP4 per video, `preset` "fast" or "compact" (VideoStorage), whose profile, `crf` and
+    keyframe interval `keyint` the arguments of that name override, every video fitted into one coded size `canvas`:
+    (H, W), "auto" for 16:9 at short_edge, or None to keep each video's size).
     columns: per-video values ({name: list as long as videos}) stored on each of the video's rows. Resumes an
     interrupted build. Returns {"videos", "frames", "bytes", "failed": [(path, why)], "seconds"}."""
     import lance
@@ -256,8 +272,10 @@ def build_store(
 
         if canvas == "auto":
             canvas = default_canvas(short_edge)
-        mp4 = {"crf": crf, "keyint": keyint, "canvas": list(canvas) if canvas else None}
-        settings = {**settings, "format": "mp4", **mp4}
+        h264 = resolve_h264(preset, keyint, crf, profile)
+        mp4 = {"crf": h264["crf"], "keyint": h264["keyint"], "profile": h264["profile"],
+               "canvas": list(canvas) if canvas else None}  # fmt: skip
+        settings = {**settings, "format": "mp4", "preset": h264["preset"], **mp4}
         del settings["quality"]
     elif format != "jpeg":
         raise ValueError(f"format {format!r}: jpeg or mp4")
@@ -370,8 +388,13 @@ def parser():
     p.add_argument("--fps", type=float, help="keep about this many frames per second (default: every frame)")
     p.add_argument("--quality", type=int, default=90, help="JPEG quality (default 90)")
     p.add_argument("--format", default="jpeg", choices=["jpeg", "mp4"], help="JPEG frames, or one MP4 per video")
-    p.add_argument("--crf", type=int, default=18, help="mp4: libx264 quality (default 18)")
-    p.add_argument("--keyint", type=int, default=4, help="mp4: frames between keyframes, the clip-start grid")
+    p.add_argument("--preset", default="fast", choices=sorted(H264_PRESETS),
+                   help="mp4: fast (baseline, Triton decoder: keyint 16, crf 23) or compact (High, NVDEC: keyint 32, crf 23)")  # fmt: skip
+    p.add_argument("--crf", type=int, help="mp4: libx264 quality (default: the preset's)")
+    p.add_argument(
+        "--keyint", type=int, help="mp4: frames between keyframes, the clip-start grid (default: the preset's)"
+    )
+    p.add_argument("--profile", choices=["baseline", "high"], help="mp4: H.264 profile (default: the preset's)")
     p.add_argument("--canvas", default="auto", help='mp4: one coded size HxW for every video ("auto": 16:9 at the '
                    'short edge; "none": each its own)')  # fmt: skip
     p.add_argument("--label-from-parent", action="store_true", help="a label column: the parent directory's index")
@@ -397,8 +420,10 @@ def main(argv=None):
         fps=a.fps,
         quality=a.quality,
         format=a.format,
+        preset=a.preset,
         crf=a.crf,
         keyint=a.keyint,
+        profile=a.profile,
         canvas=None
         if a.canvas == "none"
         else a.canvas

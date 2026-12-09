@@ -1,19 +1,23 @@
 """Video: the prep that writes a clip store's bytes, and the planner codecs that read them.
 
-    VideoPrep.prepare("clip.mkv", short_edge=256, fps=8, keyint=4)       # MP4 bytes, a keyframe every 4 frames
+    VideoPrep.prepare("clip.mkv", short_edge=256, fps=8)                 # MP4 bytes, "fast": a keyframe every 16
+    VideoPrep.prepare("clip.mkv", preset="compact", short_edge=256)      # High profile (B-frames), a keyframe every 32
     VideoPrep.prepare("clip.mkv", codec="jpeg", short_edge=256)          # one restart-coded JPEG per frame
 
 The options are those of :class:`~stable_datasets.storage.VideoStorage`, which builds a whole dataset's video store
-the same way (``storage()``); ``__call__`` runs one video through that builder's encoder. Needs ``torchcodec`` and, for MP4, ``ffmpeg``; reading MP4 clips on the CPU needs ``av``.
+the same way (``storage()``); ``__call__`` runs one video through that builder's encoder. Needs ``torchcodec`` and, for
+MP4, ``ffmpeg``; reading MP4 clips on the CPU needs ``av``.
 
-``H264`` and ``JpegFrames`` are the codecs of those stores. A record is a whole video and a sampled region is a clip:
-a codec with ``lead_dims = 1`` has shapes ``(frames, height, width)`` and units that are frames (``H264``: each frame
-with the frames of its GOP before it, since a frame needs its keyframe; ``JpegFrames``: each MCU of each frame, so a
-sparse spatial and temporal region decodes only the frames and blocks it touches).
+``H264``, ``Mp4Clips`` and ``JpegFrames`` are the codecs of those stores. A record is a whole video and a sampled region
+is a clip: a codec with ``lead_dims = 1`` has shapes ``(frames, height, width)`` and units that are frames (``H264``, a
+``"fast"`` store: each frame with the frames of its GOP before it, since a frame needs its keyframe; ``JpegFrames``: each
+MCU of each frame, so a sparse spatial and temporal region decodes only the frames and blocks it touches) or the whole
+video (``Mp4Clips``, a ``"compact"`` store: B-frames reorder its samples, so a clip decodes by seeking in the MP4).
 """
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 from dataclasses import dataclass
@@ -32,23 +36,27 @@ except ImportError:
     numba = None
 
 
-CODECS = ("h264", "jpeg")
+CODECS = ("h264", "jpeg")  # VideoStorage.codec; a "compact" h264 store is read by the planner's Mp4Clips
 
 
 @dataclass(frozen=True)
 class VideoPrep(Prep):
-    """codec: ``"h264"`` or ``"jpeg"``. fps: frames kept per second. short_edge: the short edge in pixels. keyint:
-    frames between MP4 keyframes. crf: libx264 quality (MP4). quality: JPEG quality (``"jpeg"``). canvas: the MP4's
-    coded size (``"auto"``: 16:9 at the short edge; (H, W); None: each video's own)."""
+    """codec: ``"h264"`` or ``"jpeg"``. preset: ``"fast"`` or ``"compact"`` (see ``VideoStorage``). fps: frames kept
+    per second (None: all). short_edge: the short edge in pixels. keyint, crf, profile: frames between MP4 keyframes,
+    libx264 quality and H.264 profile, overriding the preset's (they hold the values in effect once built). quality:
+    JPEG quality (``"jpeg"``). canvas: the MP4's coded size (``"auto"``: 16:9 at the short edge; (H, W); None: each
+    video's own)."""
 
     feature = "Video"
     stored_format = "raw"
 
     codec: str = "h264"
+    preset: str = "fast"
     fps: float | None = None
     short_edge: int | None = None
-    keyint: int = 4
-    crf: int = 18
+    keyint: int | None = None
+    crf: int | None = None
+    profile: str | None = None
     quality: int = 90
     canvas: str | tuple[int, int] | None = "auto"
 
@@ -62,7 +70,9 @@ class VideoPrep(Prep):
             raise ValueError(f"short_edge must be a positive int, got {self.short_edge!r}")
         if not (isinstance(self.quality, int) and 1 <= self.quality <= 100):
             raise ValueError(f"quality must be an int in [1, 100], got {self.quality!r}")
-        self.storage()  # the VideoStorage checks the rest
+        storage = self.storage()  # the VideoStorage checks the rest and resolves the preset
+        for key in ("keyint", "crf", "profile"):
+            object.__setattr__(self, key, getattr(storage, key))
 
     def storage(self):
         """The :class:`~stable_datasets.storage.VideoStorage` with these options."""
@@ -70,10 +80,12 @@ class VideoPrep(Prep):
 
         return VideoStorage(
             codec=self.codec,
+            preset=self.preset,
             fps=self.fps,
             short_edge=self.short_edge,
             crf=self.crf,
             keyint=self.keyint,
+            profile=self.profile,
             canvas=self.canvas,
             quality=self.quality,
         )
@@ -83,7 +95,12 @@ class VideoPrep(Prep):
         from ..storage._video_build import encode_video
 
         canvas = default_canvas(self.short_edge) if self.canvas == "auto" else self.canvas
-        mp4 = {"crf": self.crf, "keyint": self.keyint, "canvas": list(canvas) if canvas else None}
+        mp4 = {
+            "crf": self.crf,
+            "keyint": self.keyint,
+            "profile": self.profile,
+            "canvas": list(canvas) if canvas else None,
+        }
         with tempfile.TemporaryDirectory() as tmp:
             path = str(raw) if isinstance(raw, str | Path) else _write(tmp, raw)
             task = (0, path, self.short_edge, self.fps, self.quality, 1, mp4 if self.codec == "h264" else None)
@@ -324,18 +341,117 @@ class H264:
         """``frames`` (default: the box's frame range) of a record cropped to the spatial part of ``box``, from its
         header and the frames ``ids`` names: ``(len(frames), y1 - y0, x1 - x0, 3)`` uint8, decoded by PyAV.
         Frames none of whose bytes were read are zeros."""
-        frames, (y0, x0, y1, x1) = _clip_box(box, frames)
-        planes = decode_gops(header, pieces, ids, frames)
-        h, w, turned = int(meta_row["h"]), int(meta_row["w"]), bool(meta_row["transposed"])
-        coded = (x0, y0, x1, y1) if turned else (y0, x0, y1, x1)
-        out = np.zeros((len(frames), y1 - y0, x1 - x0, 3), np.uint8)
-        for k, f in enumerate(frames):
-            if int(f) not in planes:
-                continue
-            Y, U, V = planes[int(f)]
-            rgb = yuv420_to_rgb(Y[:h, :w], U[: (h + 1) // 2, : (w + 1) // 2], V[: (h + 1) // 2, : (w + 1) // 2], coded)
-            out[k] = rgb.transpose(1, 0, 2) if turned else rgb
+        frames, spatial = _clip_box(box, frames)
+        return _clip_rgb(decode_gops(header, pieces, ids, frames), frames, spatial, meta_row)
+
+
+def _clip_rgb(planes, frames, spatial, meta_row) -> np.ndarray:
+    """``(len(frames), y1 - y0, x1 - x0, 3)`` uint8 of the frames' ``planes`` (``{frame: (Y, U, V)}``) cropped to
+    ``spatial``, turned back if the store turned the video; frames without planes are zeros."""
+    y0, x0, y1, x1 = spatial
+    h, w, turned = int(meta_row["h"]), int(meta_row["w"]), bool(meta_row["transposed"])
+    coded = (x0, y0, x1, y1) if turned else (y0, x0, y1, x1)
+    out = np.zeros((len(frames), y1 - y0, x1 - x0, 3), np.uint8)
+    for k, f in enumerate(frames):
+        if int(f) not in planes:
+            continue
+        Y, U, V = planes[int(f)]
+        rgb = yuv420_to_rgb(Y[:h, :w], U[: (h + 1) // 2, : (w + 1) // 2], V[: (h + 1) // 2, : (w + 1) // 2], coded)
+        out[k] = rgb.transpose(1, 0, 2) if turned else rgb
+    return out
+
+
+def decode_mp4_planes(data, frames, keyint: int = 1) -> dict:
+    """``{frame: (Y, U, V)}`` of the display frames ``frames`` of a whole MP4 (bytes or a uint8 array), decoded by
+    libavcodec (PyAV): seeks to the keyframe at or before the first frame wanted (``keyint``: the store's keyframe
+    interval, so a closed-GOP stream with B-frames starts on a clean boundary), decodes forward and maps each decoded
+    frame back to its display index by presentation time, stopping after the last frame wanted. The planes are cropped
+    to the display size, as :func:`decode_gops` returns them."""
+    try:
+        import av
+    except ImportError as e:
+        raise ImportError(
+            "decoding H.264 video on the CPU needs PyAV: pip install av (a prebuilt wheel with libavcodec: "
+            "no compiler or system ffmpeg needed)"
+        ) from e
+    want = sorted({int(f) for f in frames})
+    out: dict = {}
+    if not want:
         return out
+    raw = data if isinstance(data, bytes | bytearray) else np.asarray(data, np.uint8).tobytes()
+    with av.open(io.BytesIO(raw)) as container:
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        base = int(stream.start_time or 0)
+        scale = stream.time_base * stream.average_rate
+        first = want[0] // max(int(keyint), 1) * max(int(keyint), 1)
+        if first:
+            container.seek(int(first / scale) + base, stream=stream, backward=True)
+        keep = set(want)
+        for frame in container.decode(stream):
+            index = round((frame.pts - base) * scale)
+            if index in keep:
+                planes = [np.frombuffer(p, np.uint8).reshape(-1, p.line_size) for p in frame.planes]
+                h, w = frame.height, frame.width
+                out[index] = (
+                    planes[0][:h, :w],
+                    planes[1][: (h + 1) // 2, : (w + 1) // 2],
+                    planes[2][: (h + 1) // 2, : (w + 1) // 2],
+                )
+                if len(out) == len(keep):
+                    break
+    return out
+
+
+class Mp4Clips:
+    """The High-profile H.264 MP4 of a ``"compact"`` video store (``VideoStorage(preset="compact")``): a record is a
+    video, its one unit is the whole MP4.
+
+    B-frames reorder the samples and the store keeps no slice index, so a frame is not addressable in bytes: a clip
+    reads its whole video and decodes the frames it needs (PyAV on the CPU; ``NvdecPool`` on a CUDA device) by seeking
+    to the closed GOP the clip starts in. Per-record meta: T, h, w, transposed, keyint; ``ragged`` holds each video's
+    size. Trading read amplification (the whole video, not a few GOPs) for a store 15% to 27% smaller than the
+    baseline one, and for a decoder that NVDEC runs at hardware speed.
+    """
+
+    name = "mp4-clips"
+    lead_dims = 1
+    channels_last = True
+
+    @staticmethod
+    def prepare(raw, **opts) -> bytes:
+        """``raw`` as the MP4 a compact store holds (see :class:`VideoPrep`)."""
+        return VideoPrep(codec="h264", **{"preset": "compact", **opts})(raw)
+
+    def decode_signature(self) -> tuple[str, ...]:
+        return ("clips",)
+
+    shapes = staticmethod(H264.shapes)
+
+    @staticmethod
+    def cover(meta, record, boxes) -> Units:
+        """The video (unit 0) for each sample whose box or boxes span any frame, else nothing."""
+        n = len(np.asarray(record))
+        b, off = (boxes.boxes, boxes.offsets) if hasattr(boxes, "boxes") else (np.asarray(boxes), np.arange(n + 1))
+        sample = np.repeat(np.arange(n), np.diff(off))
+        needed = np.bincount(sample[b[:, 3] > b[:, 0]], minlength=n) > 0
+        return Units(np.concatenate([[0], np.cumsum(needed)]).astype(np.int64), np.zeros(int(needed.sum()), np.int64))
+
+    @staticmethod
+    def header_size(meta, record) -> np.ndarray:
+        return np.zeros(len(np.asarray(record)), np.int64)
+
+    @staticmethod
+    def unit_ranges(meta, ragged, ragged_off, record, units: Units) -> tuple[np.ndarray, np.ndarray]:
+        return ragged_unit_ranges(ragged, ragged_off, np.asarray(record, np.int64), units)
+
+    @staticmethod
+    def decode_units(header, pieces, ids, meta_row, box, *, frames=None) -> np.ndarray:
+        """``frames`` (default: the box's frame range) of a record cropped to the spatial part of ``box``:
+        ``(len(frames), y1 - y0, x1 - x0, 3)`` uint8, decoded by PyAV from the whole MP4 (``pieces[0]``)."""
+        frames, spatial = _clip_box(box, frames)
+        planes = decode_mp4_planes(pieces[0], frames, int(meta_row["keyint"])) if len(ids) else {}
+        return _clip_rgb(planes, frames, spatial, meta_row)
 
 
 _FRAME_TABLES: dict[str, np.ndarray] = {}

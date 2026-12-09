@@ -8,7 +8,7 @@ with no boxes samples whole records.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -188,8 +188,14 @@ class ClipWindows:
     put the window in the index row's box, so any sampler (``EpochSampler`` for exactly one pass) draws them.
     Videos shorter than a window have no rows.
 
+    align: None (default) starts a window on any frame. ``"keyframe"`` starts every window on a keyframe of the store
+    it reads (a video store's ``keyint``; ``VideoStorage.loader`` resolves it), an int on a multiple of that many
+    frames. A window that starts off a keyframe decodes up to ``keyint - 1`` leading frames it then drops, which an
+    aligned start never does; the clips are fewer distinct windows per video, still uniform among them.
+
         windows = ClipWindows(frames=16, stride=4)                       # random clips
         windows = ClipWindows(frames=16, stride=4, mode="uniform", clips=3)
+        windows = ClipWindows(frames=16, stride=4, align="keyframe")     # clips start on the store's keyframes
         index = windows.index(lengths)                                    # a SamplingIndex over the videos
     """
 
@@ -198,6 +204,7 @@ class ClipWindows:
     mode: str = "random"
     clips: int = 1
     hop: int | None = None
+    align: int | str | None = None
 
     def __post_init__(self):
         if self.frames < 1 or self.stride < 1 or self.clips < 1:
@@ -206,6 +213,21 @@ class ClipWindows:
             raise ValueError(f"mode must be 'random', 'uniform' or 'strided', got {self.mode!r}")
         if self.hop is not None and self.hop < 1:
             raise ValueError(f"hop must be >= 1, got {self.hop}")
+        if not (self.align is None or self.align == "keyframe" or (isinstance(self.align, int) and self.align >= 1)):
+            raise ValueError(f"align must be None, 'keyframe' or an int >= 1, got {self.align!r}")
+
+    def resolve(self, keyint: int = 1) -> ClipWindows:
+        """These windows with ``align="keyframe"`` turned into the store's keyframe interval ``keyint``."""
+        if self.align != "keyframe":
+            return self
+        return replace(self, align=int(keyint) if keyint > 1 else None)
+
+    @property
+    def grid(self) -> int:
+        """The frame multiple a window starts on (1: any frame)."""
+        if self.align == "keyframe":
+            raise ValueError("align='keyframe' needs the store's keyframe interval: call resolve(keyint) first")
+        return int(self.align or 1)
 
     @property
     def span(self) -> int:
@@ -215,6 +237,7 @@ class ClipWindows:
         """The sampling index of videos of the given lengths (frames): rows (record, box (start, stop) of the window)."""
         lengths = np.asarray(lengths, np.int64)
         room = lengths - self.span
+        grid = self.grid
         if self.mode == "random":
             record = np.flatnonzero(room >= 0)
             box = None
@@ -231,6 +254,7 @@ class ClipWindows:
                 record = np.repeat(np.arange(len(lengths)), count)
                 first = np.repeat(np.cumsum(count) - count, count)
                 start = (np.arange(int(count.sum())) - first) * hop
+            start = start // grid * grid
             box = np.stack([start, start + self.span], 1)
         if len(record) == 0:
             raise ValueError(
@@ -244,8 +268,15 @@ class ClipWindows:
         """Each window's first frame, inside the sampling box ``[lo, hi)`` of its video: ``lo`` when the box is exactly
         a window, else uniformly random among the starts that fit."""
         lo, hi = np.asarray(lo, np.int64), np.asarray(hi, np.int64)
+        draw = rng.random(len(lo))
         room = np.maximum(hi - lo - self.span + 1, 1)
-        return lo + np.floor(rng.random(len(lo)) * room).astype(np.int64)
+        start = lo + np.floor(draw * room).astype(np.int64)
+        a = self.grid
+        if a == 1:
+            return start
+        first = -(-lo // a) * a
+        count = (hi - self.span) // a - (first // a) + 1
+        return np.where(count > 0, first + np.floor(draw * np.maximum(count, 1)).astype(np.int64) * a, start)
 
     def frame_ids(self, start) -> np.ndarray:
         """(n, frames) the frame numbers of windows starting at ``start``."""

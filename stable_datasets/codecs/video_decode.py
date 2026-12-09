@@ -1,4 +1,4 @@
-"""Decode-stage ``FAST`` decode of video clips: a planned batch of clips (``H264`` or ``JpegFrames`` units) to a
+"""Decode-stage ``FAST`` decode of video clips: a planned batch of clips (``H264``, ``Mp4Clips`` or ``JpegFrames``) to a
 :class:`~stable_datasets.codecs.gpu_jpeg.DecodedCanvas` of ``(B, frames, H, W, 3)`` pixels that the view-stage video views
 read directly.
 
@@ -10,6 +10,11 @@ read directly.
     h264, cuda:  ``gpu_h264`` (Triton) decodes the GOPs of the whole batch at once from the store's slice records (no
                  host parse of the bytes: a CPU worker builds the slice table, the main process copies the batch's bytes
                  and runs the kernels), and one kernel writes the RGB canvas.
+    mp4-clips, cpu:   PyAV seeks each clip's closed GOP in its whole MP4 (a "compact" store: High profile, B-frames), decodes
+                 forward, and the planes become RGB as above.
+    mp4-clips, cuda:  ``NvdecPool``: up to 16 threads, each with its own CUDA stream and torchcodec NVDEC decoder, decode
+                 the batch's clips concurrently into the canvas. Without NVDEC (no CUDA, a CPU torchcodec) the loader's CPU
+                 workers decode with PyAV instead, after one ``PerformanceWarning`` with the fix.
     video-jpeg:  the JPEG canvas decoders (``gpu_jpeg``, numpy or Triton) decode the touched MCUs of every touched
                  frame: a clip is expanded to one image per frame, decoded as a batch of images.
 
@@ -29,7 +34,7 @@ from ..core.fallbacks import warn_once
 from . import h264
 from .base import Units
 from .gpu_jpeg import CanvasPlan, DecodedCanvas, prepare_canvas
-from .video import H264, JpegFrames, decode_gops, yuv420_to_rgb_into
+from .video import H264, JpegFrames, Mp4Clips, decode_gops, decode_mp4_planes, yuv420_to_rgb_into
 
 
 def _clips(plan, buf, piece_start):
@@ -97,6 +102,64 @@ def fast_decode_h264_cpu(plan, planner, buf, piece_start, *, device: str | None 
             continue
         planes = decode_gops(header, pieces, ids, plan.clip[i])
         _fill(canvas[i], planes, plan.clip[i], planner.records.row(int(plan.record[i])), plan.spatial_boxes[i])
+    return _canvas_of(plan, planner, canvas)
+
+
+def fast_decode_mp4_cpu(plan, planner, buf, piece_start, *, device: str | None = None) -> DecodedCanvas:
+    """Clips of ``Mp4Clips`` units on the CPU: PyAV seeks and decodes each clip's frames from its whole MP4."""
+    n, frames, ch, cw = _canvas_shape(plan)
+    canvas = np.zeros((n, frames, ch, cw, 3), np.uint8)
+    keyint = np.asarray(planner.records.meta["keyint"])
+    for i, (_, ids, pieces) in enumerate(_clips(plan, buf, piece_start)):
+        if not len(ids):
+            continue
+        record = int(plan.record[i])
+        planes = decode_mp4_planes(pieces[0], plan.clip[i], int(keyint[record]))
+        _fill(canvas[i], planes, plan.clip[i], planner.records.row(record), plan.spatial_boxes[i])
+    return _canvas_of(plan, planner, canvas)
+
+
+def fast_decode_mp4_nvdec(plan, planner, buf, piece_start, *, device: str | None = None) -> DecodedCanvas:
+    """Clips of ``Mp4Clips`` units on NVDEC through the process's ``NvdecPool``. A runtime failure of the hardware
+    decoder (an unsupported stream, a driver error) decodes the batch on the CPU after one ``PerformanceWarning``."""
+    import torch
+
+    from . import nvdec
+
+    dev = device or "cuda"
+    n, frames, ch, cw = _canvas_shape(plan)
+    meta = planner.records.meta
+    canvas = torch.zeros((n, frames, ch, cw, 3), dtype=torch.uint8, device=dev)
+    jobs = []
+    for i, (_, ids, pieces) in enumerate(_clips(plan, buf, piece_start)):
+        if not len(ids):
+            continue
+        r = int(plan.record[i])
+        y0, x0, y1, x1 = (int(v) for v in plan.spatial_boxes[i])
+        jobs.append(
+            nvdec.NvdecJob(
+                np.asarray(pieces[0], np.uint8),
+                np.asarray(plan.clip[i], np.int64),
+                canvas[i],
+                (int(meta["h"][r]), int(meta["w"][r])),
+                bool(meta["transposed"][r]),
+                (y0, x0, y1, x1),
+            )
+        )
+    try:
+        try:
+            nvdec.get_pool(dev).decode(jobs)
+        except nvdec.PoolClosed:  # another loader closed the shared pool between lookup and submit
+            nvdec.get_pool(dev).decode(jobs)
+    except (RuntimeError, NotImplementedError, ImportError) as e:
+        warn_once(
+            f"mp4:nvdec-to-cpu:{str(e)[:80]}",
+            f"NVDEC could not decode this batch ({e}): decoding it on the CPU with PyAV",
+            fix="check the NVIDIA driver and that torchcodec is a CUDA build; use VideoStorage(preset='fast') for the Triton decoder",
+            stacklevel=3,
+        )
+        cpu = fast_decode_mp4_cpu(plan, planner, buf, piece_start)
+        return replace(cpu, canvas=torch.from_numpy(cpu.canvas).to(dev))
     return _canvas_of(plan, planner, canvas)
 
 
@@ -337,8 +400,10 @@ def fast_decode_jpeg_frames_cuda(
 
 
 def register_video_fast_paths() -> None:
-    """Register the decode-stage ``decode`` entries of the video codecs (``h264`` and ``video-jpeg``, signature ``clips``)."""
+    """Register the decode-stage ``decode`` entries of the video codecs (``h264``, ``mp4-clips`` and ``video-jpeg``,
+    signature ``clips``)."""
     from ..transforms.kernels.registry import cuda_triton_available, register_fast
+    from .nvdec import nvdec_available, nvdec_unavailable
 
     for codec, cpu, cuda, cpu_name, cuda_name, approx, prepare in (
         (
@@ -381,3 +446,18 @@ def register_video_fast_paths() -> None:
             available=cuda_triton_available,
             overwrite=True,
         )
+    register_fast(
+        "decode", Mp4Clips.name, ("clips",), "cpu", name="video.mp4_cpu_av", fn=fast_decode_mp4_cpu, overwrite=True
+    )
+    register_fast(
+        "decode",
+        Mp4Clips.name,
+        ("clips",),
+        "cuda",
+        name="video.mp4_nvdec_pool",
+        fn=fast_decode_mp4_nvdec,
+        approximate=True,
+        available=nvdec_available,
+        unavailable=nvdec_unavailable,
+        overwrite=True,
+    )

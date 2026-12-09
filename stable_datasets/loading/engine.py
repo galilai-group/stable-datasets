@@ -22,6 +22,7 @@ sparse patches, ``optimize="off"`` (alias ``reference=True``) forces full-record
 
 from __future__ import annotations
 
+import sys
 import time
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
@@ -52,8 +53,10 @@ from ..transforms.kernels.registry import (
     FastSelection,
     cuda_available,
     decode_signature,
+    lookup_fast,
     normalize_device,
     select_fast,
+    unavailable_reason,
 )
 from ..transforms.kernels.views import (
     branch_result,
@@ -285,6 +288,9 @@ class LoaderExplainReport:
     shm: ShmEstimate | None = None
     source: str | None = None
     """``describe()`` of the loader's byte source, when it has one (``ObjectSource``)."""
+    video: tuple[str, ...] = ()
+    """A video loader's store (preset, profile, keyframe interval), the decoder in use and why a faster one is not
+    (:meth:`PlanLoader.video_report`); empty for other loaders."""
     fallbacks: tuple[tuple[str, str], ...] = ()
     """``(key, message)`` of every ``PerformanceWarning`` fallback taken in this process (``stable_datasets.core.fallbacks``)."""
     tip: str | None = None
@@ -321,6 +327,8 @@ class LoaderExplainReport:
             lines.append(f"  source: {self.source}")
         if self.shm is not None:
             lines.append(f"  shared memory: {self.shm}" + (f"; to fit: {self.shm.advice()}" if self.shm.tight else ""))
+        for line in self.video:
+            lines.append(f"  {line}")
         if self.decode_fast is not None:
             lines.append(f"  decode stage: {self.decode_fast.summary()}")
         if self.view_fast is not None:
@@ -2507,6 +2515,9 @@ class PlanLoader:
         iterator = None if loader is None else getattr(loader, "_iterator", None)
         if iterator is not None and hasattr(iterator, "_shutdown_workers"):
             iterator._shutdown_workers()
+        nvdec = sys.modules.get("stable_datasets.codecs.nvdec")
+        if nvdec is not None and getattr(getattr(self, "decode_fast", None), "name", None) == "video.mp4_nvdec_pool":
+            nvdec.close_pools()
 
     def __enter__(self) -> PlanLoader:
         return self
@@ -2691,9 +2702,59 @@ class PlanLoader:
             stage_note=stage_note,
             shm=self.shm_estimate(),
             source=_describe_source(self.source) if self._dataset_spec is None else None,
+            video=self.video_report(),
             fallbacks=tuple(active_fallbacks().items()),
             tip=hint(self) if self._plan is not None else None,
         )
+
+    def video_report(self) -> tuple[str, ...]:
+        """For a video store: ``video store`` (preset, profile, keyframe interval, crf), ``video decoder`` (``gpu_h264``
+        Triton, ``nvdec_pool`` or ``cpu_pyav``), the reason and fix when the loader is on the CPU instead of the GPU
+        decoder the store calls for, and a hint when clip starts are off the keyframes (each clip then decodes up to
+        ``keyint - 1`` leading frames it drops)."""
+        from ..codecs.nvdec import MAX_THREADS
+
+        planner = self.planner
+        if planner is None or not getattr(planner.codec, "lead_dims", 0):
+            return ()
+        name = planner.codec.name
+        info = planner.records.static.get("video")
+        lines = []
+        if info is not None:
+            lines.append(
+                f"video store: preset={info['preset']!r}, profile={info['profile']} "
+                f"({'CAVLC, no B-frames, slice index' if info['slice_index'] else 'CABAC, B-frames, no slice index'}), "
+                f"keyint={info['keyint']}, crf={info['crf']}"
+            )
+        elif name == "video-jpeg":
+            lines.append("video store: restart-coded JPEG frames")
+        where = f"{self.workers} CPU worker(s)" if self.workers > 0 else "the main process"
+        decoder = {
+            "video.h264_gpu_triton": "gpu_h264 (Triton kernels on the GPU's SMs)",
+            "video.mp4_nvdec_pool": f"nvdec_pool (up to {MAX_THREADS} threads, a CUDA stream and NVDEC decoder each)",
+            "video.h264_cpu_av": f"cpu_pyav (PyAV in {where})",
+            "video.mp4_cpu_av": f"cpu_pyav (PyAV in {where})",
+        }
+        used = self.decode_fast
+        if self.codec_stage == "bytes" and self._cuda_decode is not None and self._cuda_decode.matched:
+            used = self._cuda_decode
+        if used is not None and used.entry is not None:
+            lines.append(f"video decoder: {decoder.get(used.entry.name, used.entry.name)}")
+        else:
+            lines.append("video decoder: reference (the codec's own decode)")
+        wanted = self._cuda_decode
+        if self.cuda and wanted is not None and not wanted.matched and wanted.fallback_reason:
+            entry = lookup_fast(wanted.stage, wanted.codec, wanted.signature, wanted.device)
+            fix = "" if entry is None else f"; fix: {unavailable_reason(entry)[1]}"
+            lines.append(f"video decoder fallback: {wanted.fallback_reason}{fix}")
+        windows = getattr(planner, "windows", None)
+        keyint = int(planner.records.meta["keyint"][0]) if "keyint" in planner.records.meta else 1
+        if windows is not None and keyint >= 16 and windows.grid % keyint:
+            lines.append(
+                f"video hint: clips start on any frame but the store has a keyframe every {keyint}, so each decodes up "
+                f"to {keyint - 1} leading frames it drops; ClipWindows(..., align='keyframe') starts them on keyframes"
+            )
+        return tuple(lines)
 
     def _run_analyze(self, num_batches: int) -> AnalyzeStats:
         """Run ``num_batches`` batches through the real pipeline, timing each phase with a :class:`_Probe`."""

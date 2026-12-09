@@ -101,7 +101,9 @@ def test_encode_quality():
         [np.stack([128 + 100 * np.sin((xx + 3 * t) / 17 + yy / 31), 128 + 90 * np.cos(yy / 13 + t / 5),
                    128 + 80 * np.sin((xx + yy) / 23)], -1) for t in range(12)]
     ).astype(np.uint8)  # fmt: skip
-    got = VideoDecoder(encode([x], 96, 128, 7.5), dimension_order="NHWC").get_frames_in_range(0, 12).data.numpy()
+    got = (
+        VideoDecoder(encode([x], 96, 128, 7.5, crf=18), dimension_order="NHWC").get_frames_in_range(0, 12).data.numpy()
+    )
     assert 10 * np.log10(255**2 / ((got.astype(np.float64) - x) ** 2).mean()) > 38
 
 

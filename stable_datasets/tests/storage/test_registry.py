@@ -35,13 +35,14 @@ def _video_features(video):
     [
         (ROWS, "tiny_default_train_7a96377f38dd92f1"),
         (_video_features(Video(storage="frames")), "tiny_default_train_9e6da54a52a5e80d"),
+        # the two MP4 / JPEG keys moved with the presets (VideoStorage gained preset and profile): older stores rebuild
         (
             _video_features(Video(storage="mp4", settings=VideoStorage(fps=7.5, short_edge=96))),
-            "tiny_default_train_aea00f01ebd01c80",
+            "tiny_default_train_008496a87fb539cf",
         ),
         (
             _video_features(Video(storage="jpeg", settings=VideoStorage(codec="jpeg", quality=85))),
-            "tiny_default_train_115d9c3ca8d49339",
+            "tiny_default_train_2f2a60aad68445ce",
         ),
     ],
 )

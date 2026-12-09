@@ -33,9 +33,23 @@ Detailed per-change notes for this release live in the git history; this is the 
 - Caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are gone.
 - `stable_datasets.framestore`, its extra and `SharedClipLoader` are removed; video and frame caches are read through
   the storage layouts (`VideoStorage`, `ds.loader()`).
+- `VideoStorage` defaults changed: the default `"fast"` preset encodes `keyint=16, crf=23` (it was `keyint=4, crf=18`),
+  about 3x smaller. MP4 stores record their preset and profile (video store format 2); one built before is refused with
+  a message to rebuild it. Pass `keyint=4, crf=18` for the old encoding.
 
 ## Storage and codecs
 
+- `VideoStorage(preset=...)`: `"fast"` (default; Baseline H.264 with a slice index, decoded on CUDA by `gpu_h264`) and
+  `"compact"` (libx264 High with CABAC, B-frames and one slice per frame, `keyint=32, crf=23`, no slice index: 15% to
+  27% fewer bytes than `"fast"`, decoded on CUDA by NVDEC). `keyint`, `crf` and `profile` override the preset; `fps`
+  stays explicit. `storage._video_build` takes `--preset` and `--profile`.
+- `NvdecPool` (`codecs.nvdec`): up to 16 Python threads, each with its own CUDA stream and torchcodec NVDEC decoder,
+  decode a batch's clips of a `"compact"` store concurrently. `PlanLoader` dispatches on what the store records: `"fast"`
+  keeps `gpu_h264`, `"compact"` uses the pool, and with no NVDEC (no CUDA, a CPU `torchcodec`) the CPU workers decode with
+  PyAV after one `PerformanceWarning`. `loader.close()` shuts the pool down.
+- `loader.explain()` of a video loader reports the store (preset, profile, keyint, crf), the decoder (`gpu_h264`,
+  `nvdec_pool`, `cpu_pyav`), why a faster one is not in use, and a hint to align clip starts when `keyint >= 16`.
+- `ClipWindows(..., align="keyframe")` (or a frame multiple) starts clips on the store's keyframes.
 - A `Storage` class per cache layout: `RowStorage`, `ResizedImageStorage`, `VideoStorage` (GOP-aligned H.264 and
   restart-JPEG clips), `TileStorage` (WSI pyramids), `VolumeStorage` (chunked 3D volumes).
 - Byte sources (`ObjectSource` async range reads on `obstore`, `CachedSource`) and record indexes feed the loaders.

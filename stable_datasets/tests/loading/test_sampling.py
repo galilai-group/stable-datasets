@@ -49,6 +49,51 @@ def test_clip_windows_start_is_seeded_and_fits():
     assert w.start(np.random.default_rng(1), np.array([5]), np.array([12])).tolist() == [5]  # exactly one window
 
 
+def test_aligned_clip_windows_start_on_the_grid():
+    w = ClipWindows(frames=4, stride=2, align=8)  # a window spans 7 frames
+    lo, hi = np.zeros(300, np.int64), np.full(300, 30, np.int64)
+    start = w.start(np.random.default_rng(1), lo, hi)
+    assert set(start.tolist()) == {0, 8, 16}  # the multiples of 8 that leave room for 7 frames before 30
+    assert np.array_equal(start, w.start(np.random.default_rng(1), lo, hi))
+    box = w.start(np.random.default_rng(1), np.array([5, 9]), np.array([12, 16]))
+    assert box.tolist() == [5, 9]  # a box that is exactly one window keeps its start, aligned or not
+    off = w.start(np.random.default_rng(2), np.full(200, 3), np.full(200, 40))
+    assert set(off.tolist()) == {8, 16, 24, 32} and (off % 8 == 0).all()  # from the first multiple at or after lo
+
+
+def test_aligned_windows_leave_unaligned_ones_alone_and_fix_the_fixed_modes():
+    plain = ClipWindows(frames=4, stride=2)
+    assert plain.grid == 1 and plain.resolve(16) is plain
+    lo, hi = np.zeros(50, np.int64), np.full(50, 40, np.int64)
+    assert np.array_equal(
+        plain.start(np.random.default_rng(3), lo, hi),
+        ClipWindows(4, 2, align=1).start(np.random.default_rng(3), lo, hi),
+    )
+    uniform = ClipWindows(frames=4, stride=2, mode="uniform", clips=3, align=8).index([40])  # span 7, room 33
+    assert uniform.box[:, 0].tolist() == [0, 16, 32] and (uniform.box[:, 1] - uniform.box[:, 0] == 7).all()
+    strided = ClipWindows(frames=4, mode="strided", hop=3, align=4).index([20])
+    assert (strided.box[:, 0] % 4 == 0).all() and strided.box[:, 0].tolist() == [
+        0,
+        0,
+        4,
+        8,
+        12,
+        12,
+    ]  # 0, 3, ..., 15 floored
+
+
+def test_keyframe_alignment_needs_the_stores_keyint():
+    w = ClipWindows(frames=4, align="keyframe")
+    assert w.resolve(16).align == 16 and w.resolve(1).align is None and w.resolve(16).grid == 16
+    with pytest.raises(ValueError, match="keyframe interval"):
+        w.start(np.random.default_rng(0), np.zeros(1, np.int64), np.full(1, 40))
+    with pytest.raises(ValueError, match="keyframe interval"):
+        w.index([40])
+    for bad in (0, -4, "gop", 2.5):
+        with pytest.raises(ValueError, match="align"):
+            ClipWindows(frames=4, align=bad)
+
+
 def test_bad_windows_indexes_and_samplers():
     with pytest.raises(ValueError, match="no video has"):
         ClipWindows(frames=8).index([3, 4])

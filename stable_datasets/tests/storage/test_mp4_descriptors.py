@@ -49,7 +49,7 @@ def fake_store(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "lance", types.SimpleNamespace(dataset=Dataset))
     monkeypatch.setattr(_frame_store, "FrameStore", Frames)
     monkeypatch.setattr(lance_files, "blob_files", lambda path, frags: (list(files), None, None))
-    monkeypatch.setattr(_mp4_store, "video_format", lambda s: {"keyint": 4})
+    monkeypatch.setattr(_mp4_store, "video_format", lambda s: {"keyint": 4, "profile": "baseline"})
     return files
 
 

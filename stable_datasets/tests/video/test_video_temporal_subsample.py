@@ -72,7 +72,7 @@ def sources(tmp_path_factory):
 
 @pytest.fixture(scope="module", params=["h264", "jpeg"])
 def ds(request, sources, tmp_path_factory):
-    storage = VideoStorage(codec=request.param, fps=7.5, short_edge=96)
+    storage = VideoStorage(codec=request.param, fps=7.5, short_edge=96, keyint=4)
     return TemporalVideos(split="train", processed_cache_dir=tmp_path_factory.mktemp("uts_proc"), storage=storage)
 
 
@@ -140,7 +140,7 @@ def test_jpeg_units_cover_exactly_the_selected_frames(sources, tmp_path_factory)
 
 
 def test_h264_units_are_the_gops_of_the_selected_frames(sources, tmp_path_factory):
-    store = VideoStorage(fps=7.5, short_edge=96)
+    store = VideoStorage(fps=7.5, short_edge=96, keyint=4)
     ds = TemporalVideos(split="train", processed_cache_dir=tmp_path_factory.mktemp("uts_mp4"), storage=store)
     loader = ds.loader(2, frames=16, transforms=_chain(UniformTemporalSubsample(4), _crop()), seed=1)
     planner, plan, *_ = _plan(loader)
@@ -177,7 +177,7 @@ def test_only_num_frames_frames_become_pixels(ds, monkeypatch):
 
 
 def test_h264_cuda_half_is_built_for_the_selected_frames_only(sources, tmp_path_factory):
-    store = VideoStorage(fps=7.5, short_edge=96)
+    store = VideoStorage(fps=7.5, short_edge=96, keyint=4)
     ds = TemporalVideos(split="train", processed_cache_dir=tmp_path_factory.mktemp("uts_mp4_cuda"), storage=store)
     pushed = ds.loader(2, frames=16, transforms=_chain(UniformTemporalSubsample(4), _crop()), seed=1)
     dense = ds.loader(2, frames=16, transforms=_chain(_crop()), seed=1)

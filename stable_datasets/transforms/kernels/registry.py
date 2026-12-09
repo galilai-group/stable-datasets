@@ -38,6 +38,9 @@ class FastEntry:
     prepare: Callable[..., Any] | None = None
     """Decode stage only: the CPU half of ``fn``. ``prepare(plan, planner, buf, piece_start)`` returns an object that
     ``fn(..., prepared=...)`` consumes in place of recomputing it, so a CUDA loader can run it in a CPU worker."""
+    unavailable: Callable[[], tuple[str, str] | None] | None = None
+    """When ``available()`` fails: ``(what is missing, how to fix it)``, or None to give the device's default reason
+    (no CUDA device, Triton missing)."""
 
     @property
     def key(self) -> FastKey:
@@ -142,8 +145,12 @@ def cuda_triton_available() -> bool:
         return False
 
 
-def _unavailable(entry: FastEntry) -> tuple[str, str]:
+def unavailable_reason(entry: FastEntry) -> tuple[str, str]:
     """``(what is missing, how to fix it)`` for a registered entry whose runtime check fails."""
+    if entry.unavailable is not None:
+        reason = entry.unavailable()
+        if reason is not None:
+            return reason
     if entry.device == "cuda":
         try:
             import torch
@@ -183,6 +190,7 @@ def register_fast(
     approximate: bool = False,
     available: Callable[[], bool] | None = None,
     prepare: Callable[..., Any] | None = None,
+    unavailable: Callable[[], tuple[str, str] | None] | None = None,
     overwrite: bool = False,
 ):
     """Register a fast path under exact key ``(stage, codec, signature, device)``.
@@ -210,6 +218,7 @@ def register_fast(
             approximate=bool(approximate),
             available=available,
             prepare=prepare,
+            unavailable=unavailable,
         )
         FAST[key] = entry
         return entry
@@ -295,10 +304,13 @@ def select_fast(
         )
 
     if not entry.is_available():
-        missing, fix = _unavailable(entry)
+        missing, fix = unavailable_reason(entry)
+        cpu = lookup_fast(valid_stage, str(codec), norm_sig, "cpu") if norm_dev != "cpu" else None
+        instead = "running the reference path, which is much slower" if cpu is None else (
+            f"running {cpu.name!r} on the CPU instead, which is slower")  # fmt: skip
         warn_once(
             f"fast:{entry.name}",
-            f"FAST path {entry.name!r} is unavailable ({missing}): running the reference path, which is much slower",
+            f"FAST path {entry.name!r} is unavailable ({missing}): {instead}",
             fix=fix,
             stacklevel=3,
         )
@@ -308,7 +320,7 @@ def select_fast(
             signature=norm_sig,
             device=norm_dev,
             entry=None,
-            fallback_reason=f"FAST entry {entry.name!r} unavailable on current runtime ({norm_dev})",
+            fallback_reason=f"FAST entry {entry.name!r} unavailable on current runtime ({norm_dev}): {missing}",
             effective_dct_scale=effective_dct_scale,
         )
 

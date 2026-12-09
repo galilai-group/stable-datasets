@@ -27,7 +27,7 @@ Image      ``max_side`` or ``max_size``, ``quality``, ``restart_interval`` (neve
 Audio      ``sample_rate``, ``mono``, ``dtype`` (``float32``, ``float64``, ``int16``), ``source_rate``
 Series     ``lowpass``, ``highpass`` (with ``fs``), ``order``, ``window``, ``stride``, ``dtype``
 Text       ``tokenizer`` (callable, object with ``encode`` or Hugging Face name), ``max_tokens``, ``add_eos``
-Video      ``format``, ``fps``, ``short_edge``, ``keyint``, ``crf``, ``quality``
+Video      ``format``, ``preset``, ``fps``, ``short_edge``, ``keyint``, ``crf``, ``profile``, ``quality``
 =========  =============================================================================================
 
 With one media column the options are flat. With several, name the column:
