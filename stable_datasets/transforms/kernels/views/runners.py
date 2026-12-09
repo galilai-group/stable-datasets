@@ -10,6 +10,7 @@ import numpy as np
 import torch
 
 from ....core.fallbacks import warn_once
+from ..._optional import require_roi_align
 from ..trailing import apply_staged, run_trailing_ops, trailing_arrays
 from . import cpu, cpu_roi, kernels
 from .kernels import PATCH, Views, view_frames, view_patches
@@ -614,7 +615,7 @@ def _run_dense_cpu_or_torch(
     info: dict[str, Any],
 ) -> torch.Tensor:
     """Vectorized PyTorch dense view path (CPU or CUDA fallback) reading directly from ``DecodedCanvas`` or tensor."""
-    from torchvision.ops import roi_align
+    roi_align = require_roi_align()
 
     fast = (cpu.dense_clips if is_video else cpu.dense_views)(src_t, (ly0, lx0, vh, vw), ch_last, info)
     if fast is not None:
@@ -714,7 +715,7 @@ def _run_sparse_cpu_or_torch(
     When ``contrast_pivot == 'image'`` and contrast is active, computes the exact full-frame contrast pivot
     first and gathers the ``S`` kept patches.
     """
-    from torchvision.ops import roi_align
+    roi_align = require_roi_align()
 
     b = info["B"]
     out_h, out_w = info["out_h"], info["out_w"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import warnings
 
 import numpy as np
@@ -131,3 +132,12 @@ def test_with_transform_stays_a_whole_sample_hook_on_the_loader(ds):
         loader = ds.with_transform(hook).loader(4, shuffle=False)
         next(iter(loader))
     assert seen and all(t is dict for t in seen)
+
+
+def test_missing_torchvision_names_the_extra_that_installs_it(ds, monkeypatch):
+    monkeypatch.setitem(sys.modules, "torchvision", None)
+    monkeypatch.setitem(sys.modules, "torchvision.ops", None)
+    tf = T.Compose(T.RandomResizedCrop(16), T.Flip())
+    for reference in (False, True):
+        with pytest.raises(ImportError, match=r"needs torchvision: pip install 'stable-datasets\[fast\]'"):
+            next(iter(ds.loader(4, transforms=tf, shuffle=False, reference=reference)))

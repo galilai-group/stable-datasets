@@ -11,9 +11,14 @@ pip install -e .
 pip install -e ".[dev,docs]"
 ```
 
-Processed caches are [Lance](https://lancedb.github.io/lance/) datasets. Optional extras: `torch` (DataLoader integration and torch outputs), `jax` (JAX backend), `video` (video decoding and frame caches), `fast` (fast JPEG/H.264 codecs and GPU view kernels), `chunks` (zstd-compressed N-D chunks), `slides` (whole-slide images), `volumes` (3D volume storage: zstd/lz4, NIfTI, DICOM), `remote` (S3, GCS, Azure and HTTP object stores), or `all` (`torch`, `video` and `chunks`).
+Processed caches are [Lance](https://lancedb.github.io/lance/) datasets. Optional extras:
 
-By default, downloads and processed caches live under `~/.stable_datasets/`. Override the root with `export STABLE_DATASETS_CACHE_DIR=/data/stable_datasets`, or pass `download_dir=` / `processed_cache_dir=` per dataset. Caches can live on object storage:
+- `torch`: `torch`, for `ds.loader(...)`, the samplers and torch outputs. Transforms run on the CPU, and `RandomResizedCrop` and the other image view kernels also need `torchvision`, which is in `fast`.
+- `fast`: `numba`, `simplejpeg` and `torchvision`, the fast JPEG/H.264 codecs and the CPU/GPU view kernels. Install it next to `torch` for image pipelines.
+- `jax` (JAX backend), `video` (`av`, OpenCV, `torchcodec`: video decoding and frame caches), `chunks` (zstd N-D chunks), `slides` (whole-slide images), `volumes` (3D volumes: zstd/lz4, NIfTI, DICOM) and `remote` (S3, GCS, Azure and HTTP object stores).
+- `all`: every runtime extra above (`torch`, `jax`, `video`, `fast`, `chunks`, `slides`, `volumes`, `remote`).
+
+By default, downloads and processed caches live under `~/.stable-datasets/`. Override the root with `export STABLE_DATASETS_CACHE_DIR=/data/stable_datasets`, or pass `download_dir=` / `processed_cache_dir=` per dataset. Caches can live on object storage:
 
 ```python
 ds = CIFAR10(
@@ -36,6 +41,22 @@ print(sample.keys())  # dict_keys(["image", "label"])
 
 ds_torch = ds.with_format("torch")
 print(ds_torch[0]["image"].shape)  # C x H x W
+```
+
+`ds.loader(...)` is the training entry point: batches come from the dataset's storage through a planner that fuses decode and transforms, and `explain()` says what runs where. `transforms=` takes native ops (`stable_datasets.transforms`), `torchvision` transforms (translated to native fused ops when recognized) or any callable (it runs per sample on the column value and warns once, since it cannot be fused); `ds.with_transform(fn)` is the hook on the whole sample dict.
+
+```python
+from stable_datasets.transforms import Compose, Flip, Normalize, RandomResizedCrop
+
+loader = ds.loader(
+    256,
+    transforms=Compose(RandomResizedCrop(32), Flip(), Normalize(mean=(0.49, 0.48, 0.45), std=(0.25, 0.24, 0.26))),
+    shuffle=True,
+    workers=4,
+)
+for batch in loader:  # {"image": (256, 3, 32, 32) float32, "label": (256,) int64}
+    ...
+print(loader.explain())  # the sampler, the decode and view stages, fallbacks and a tip
 ```
 
 Runnable examples for every modality and storage layout (images, time series, video, volumes, tiles, materialization, remote and cached sources, mixing, shards, tuning) are in [`examples/`](./examples/). The guides in `docs/source/introduction/` cover the same ground in prose, and each dataset has a page under `docs/source/datasets/`.

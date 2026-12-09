@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from .._optional import require_roi_align
 from ..regions import Regions
 from .base import _VALID_INTERP, Op, _broadcast_batch_param, _is_torch_tensor, _normalize_interpolation, _sizes
 
@@ -256,7 +257,7 @@ class RandomResizedCrop(Op):
             )
             return x[..., ys[:, None], xs[None, :]]
 
-        from torchvision.ops import roi_align
+        roi_align = require_roi_align()
 
         squeeze_ch = x.ndim == 2
         t = x[None] if squeeze_ch else x
@@ -335,7 +336,7 @@ class RandomResizedCrop(Op):
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
         sampling_ratio = int(ratios[0])
 
-        from torchvision.ops import roi_align
+        roi_align = require_roi_align()
 
         squeeze_ch = xs.ndim == 3  # (B, H, W)
         t = xs.unsqueeze(1) if squeeze_ch else xs  # (B, ..., C, H, W)

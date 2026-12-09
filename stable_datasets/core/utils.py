@@ -210,10 +210,10 @@ class BaseDatasetBuilder:
             split: Dataset split to load (e.g., "train", "test", "validation"). If None,
                 loads all available splits and returns a StableDatasetDict.
             processed_cache_dir: Cache directory for processed datasets. If None,
-                defaults to ~/.stable_datasets/processed/. A URI such as
+                defaults to ~/.stable-datasets/processed/. A URI such as
                 ``s3://bucket/prefix`` is valid. Caches are Lance datasets.
             download_dir: Directory for raw downloads (ZIP/NPZ/etc). If None, defaults to
-                ~/.stable_datasets/downloads/.
+                ~/.stable-datasets/downloads/.
             backend_kwargs: Keyword arguments for the storage backend.
             storage_options: Object store options for Lance caches and for
                 the cache metadata files of a remote ``processed_cache_dir``.
