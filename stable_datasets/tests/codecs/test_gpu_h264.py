@@ -110,7 +110,7 @@ def test_store_clips_match_ffmpeg(tmp_path):
         )  # fmt: skip
         src.append(p)
     out = str(tmp_path / "s.lance")
-    build_store(src, out, short_edge=96, fps=7.5, format="mp4", cpu=2, nice=0)
+    build_store(src, out, short_edge=96, fps=7.5, format="mp4", keyint=4, cpu=2, nice=0)
     store = Mp4Store(out)
     clips = [(v, s, 8) for v in range(len(store)) for s in (0, 4) if s + 8 <= store.n[v]]
     raw, table, geom = gpu_h264.gather(store, clips)

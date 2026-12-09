@@ -43,7 +43,7 @@ def test_prepare_device_equals_the_host_preparation():
         rng = np.random.default_rng(0)
         base = rng.integers(0, 256, (1, 48, 80, 3), dtype=np.uint8)
         frames = np.clip(base + rng.integers(-40, 40, (12, 48, 80, 3)), 0, 255).astype(np.uint8)
-        data = encode([frames], 48, 80, 30, crf=12)
+        data = encode([frames], 48, 80, 30, crf=12, keyint=4)
         n, H, W, coff, offs, rec = read_slice_index(slice_index(data))
         first, count = 4, 8
         r = rec[first : first + count]
