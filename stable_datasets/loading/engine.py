@@ -67,6 +67,7 @@ from ..transforms.kernels.views import (
 from ..transforms.kernels.volume import execute_regions, fused_batch, fused_batch_gpu, gpu_gather_ok
 from ..transforms.multiview import carry_unused, direct_multiview
 from ..transforms.node import first_ops_by_key, node_of, walk
+from ..transforms.ops import _UnmarkedCallable
 from ..transforms.random import fold_random_apply
 from ..transforms.sources import resolve_sources
 from ._rng import SampleRngs, draw_params
@@ -335,6 +336,8 @@ class LoaderExplainReport:
         elif self.worker_stages:
             lines.append(f"  execution: all stages on {'jax' if self.array_backend == 'jax' else 'CPU'} in {where}")
             lines.append(f"    stages: {' -> '.join(self.worker_stages)}")
+            if self.stage_note:
+                lines.append(f"    note: {self.stage_note}")
         if self.source is not None:
             lines.append(f"  source: {self.source}")
         if self.shm is not None:
@@ -1533,6 +1536,18 @@ def _op_name(op: Any) -> str:
     return repr(op) if isinstance(op, Op) else type(op).__name__
 
 
+def _opaque_callable_note(transform: Any) -> str | None:
+    """One line saying why a transform runs per sample: the opaque callables in it, or ``None`` when there are none."""
+    opaque = [n for n in walk(node_of(transform)) if isinstance(n, _UnmarkedCallable)]
+    if not opaque:
+        return None
+    names = ", ".join(repr(n.name) for n in opaque[:3]) + (" ..." if len(opaque) > 3 else "")
+    return (
+        f"runs per sample because {names} is not a stable_datasets op and no translator lowers it; "
+        "use a native op or register_translator(...) to fuse it"
+    )
+
+
 def _plan_hybrid(
     planner: Planner, device: str, modality: str | None, workers: int, *, video: bool = False
 ) -> _HybridStage | None:
@@ -1775,10 +1790,15 @@ def _dataset_pipeline(
     pad_value: float | int | Mapping[str, float | int] | None,
     workers: int,
     warn_fusion_breaks: bool,
+    coerce_transforms: bool = True,
 ) -> _DatasetPipeline:
     """Resolve, fold and compile ``transforms`` against ``view.features`` and select its view and CUDA split.
 
-    ``view`` is anything with ``features`` (a dataset, or the column description of a shard stream)."""
+    ``view`` is anything with ``features`` (a dataset, or the column description of a shard stream). Anything that is not
+    already a native transform (a ``torchvision`` ``Compose``, a bare op, a lambda, an ``nn.Module``, a list or a
+    ``{column: ops}`` mapping) goes through ``Compose``: recognized ops are lowered, the rest run per column value after a
+    ``FusionBreakWarning``. ``coerce_transforms=False`` keeps a ``with_transform`` hook as it is: a plain callable on the
+    whole sample dict."""
     reference = not optimization.fused_views
     col_tuple: tuple[str, ...] | None = None
     if columns is not None:
@@ -1789,7 +1809,7 @@ def _dataset_pipeline(
         col_tuple = tuple(col_list)
 
     active_transform = transforms
-    if isinstance(active_transform, Mapping):
+    if coerce_transforms and active_transform is not None and not isinstance(active_transform, _V2_TRANSFORM_TYPES):
         active_transform = Compose(active_transform)
     if isinstance(active_transform, _V2_TRANSFORM_TYPES) and not isinstance(active_transform, CompiledPipeline):
         active_transform = resolve_sources(
@@ -2169,6 +2189,7 @@ class PlanLoader:
             pad_value=pad_value,
             workers=int(workers),
             warn_fusion_breaks=warn_fusion_breaks,
+            coerce_transforms=transforms is not None,
         )
         col_tuple, active_transform, compiled = pipe.columns, pipe.transform, pipe.compiled
 
@@ -2763,13 +2784,15 @@ class PlanLoader:
                     worker.append(
                         "transform (view stage " + view + ")" if view != "reference" else "transform (per sample)"
                     )
+                    if view == "reference" and not self.reference:
+                        note = _opaque_callable_note(spec.transform)
                 worker.append("collate")
                 if self.cuda:
                     main = [h2d]
                     if spec.transform is not None:
                         note = (
                             "no CUDA view stage matches this pipeline (or reference=True), so it runs entirely in "
-                            "the CPU workers and only the copy runs on the stream"
+                            "the CPU workers and only the copy runs on the stream" + (f"; it {note}" if note else "")
                         )
         else:
             assert self.planner is not None

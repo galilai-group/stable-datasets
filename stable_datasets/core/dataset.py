@@ -583,7 +583,10 @@ class StableDataset:
         return self._derive(_format_type=format_type)
 
     def with_transform(self, fn: Callable | None) -> StableDataset:
-        """Return a view with a transform applied after format conversion."""
+        """Return a view with ``fn`` applied to each whole sample dict after format conversion.
+
+        This is the explicit whole-sample hook: ``fn`` receives and returns the dict of columns. For per-column
+        transforms that translate to fused ops, pass ``transforms=`` to :meth:`loader` instead."""
         return self._derive(_transform=fn)
 
     def set_decode(self, decode: bool) -> StableDataset:
@@ -682,8 +685,11 @@ class StableDataset:
         not reproducible run to run), ``1.0`` decodes everything on the CPU. ``loader.decode_stats()`` counts the
         batches each device decoded; see ``docs/source/introduction/scaling.rst``.
 
-        Plain callables in ``transforms`` that no translator lowers into a native fused op emit a
-        ``FusionBreakWarning`` once; pass ``warn_fusion_breaks=False`` to silence it.
+        ``transforms`` is anything ``stable_datasets.transforms.Compose`` takes: native ops, a ``torchvision``
+        ``Compose`` or bare op, a list, a ``{column: ops}`` mapping, or a callable. Recognized external ops are lowered
+        into native fused ops; any other callable runs per sample on the column value (not the whole sample dict) and
+        emits a ``FusionBreakWarning`` once (``warn_fusion_breaks=False`` silences it; ``loader.explain()`` says why a
+        loader runs per sample). For a hook on the whole sample dict use :meth:`with_transform`.
         """
         from .auto import DeferredLoader, LoaderPlan, check_flag
 
