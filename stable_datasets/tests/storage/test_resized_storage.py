@@ -259,11 +259,10 @@ def test_storage_and_materialize_share_the_same_transcode(tmp_path):
 
 
 def test_materialized_dataset_end_to_end_through_the_fast_loader(tmp_path):
-    from stable_datasets import load_dataset
     from stable_datasets.tests.test_materialize import Pictures
 
     kw = {"processed_cache_dir": str(tmp_path / "processed"), "download_dir": str(tmp_path / "downloads")}
-    ds = load_dataset(Pictures, split="train", materialize={"max_side": 32}, **kw)
+    ds = Pictures(split="train", **kw).materialize(None, {"max_side": 32})
     assert isinstance(ds.storage, ResizedImageStorage)
     tf = T.Compose(T.RandomResizedCrop(16, scale=(0.3, 0.9)), T.Flip(p=0.5), T.Normalize())
     loader = ds.loader(5, transforms=tf, shuffle=True, seed=1, drop_last=True)

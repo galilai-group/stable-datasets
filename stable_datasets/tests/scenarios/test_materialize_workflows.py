@@ -110,7 +110,7 @@ def _warnings(fn):
 
 
 def test_materialize_resized_store_trains_and_resumes_through_plan_loader_with_workers(kw, make_loader):
-    ds = load_dataset(Pictures, split="train", materialize={"max_side": 32}, **kw)
+    ds = Pictures(split="train", **kw).materialize(None, {"max_side": 32})
     assert ds.features["image"].encode_format == "JPEG" and len(ds) == N and _size(ds[0]["image"]) == (32, 24)
 
     loader = make_loader(ds, 4, transforms=_tf(), shuffle=True, seed=S.SEED, workers=2)
@@ -153,16 +153,17 @@ def test_materialize_resized_store_trains_and_resumes_through_plan_loader_with_w
 
 
 def test_resized_storage_and_materialize_make_the_same_store(kw, tmp_path):
-    via_storage = Pictures(split="train", storage=ResizedImageStorage(max_side=32), **kw)
-    via_materialize = Pictures(split="train", materialize={"image": {"max_side": 32}}, **kw)
-    assert via_storage._cache_dir == via_materialize._cache_dir
-    assert via_storage.column("image") == via_materialize.column("image")
-    with pytest.raises(TypeError, match="pass one or the other"):
-        Pictures(split="train", storage=ResizedImageStorage(max_side=20), materialize={"max_side": 8}, **kw)
+    canonical = Pictures(split="train", **kw)
+    via_storage = canonical.materialize(None, storage=ResizedImageStorage(max_side=32))
+    via_options = canonical.materialize(None, {"image": {"max_side": 32}})
+    assert via_storage._cache_dir == via_options._cache_dir
+    assert via_storage.column("image") == via_options.column("image")
+    with pytest.raises(TypeError, match="not several"):
+        canonical.materialize(None, {"max_side": 8}, storage=ResizedImageStorage(max_side=20))
 
 
 def test_all_splits_materialize_into_one_store_each_and_load_into_loaders(kw, tmp_path, make_loader):
-    both = load_dataset(Pictures, materialize={"max_side": 24}, path=tmp_path / "both", **kw)
+    both = Pictures(**kw).materialize(tmp_path / "both", {"max_side": 24})
     assert set(both) == {"train", "test"}
     for name, rows in (("train", N), ("test", 6)):
         loader = make_loader(both[name], 4, transforms=T.Compose(T.Normalize()), workers=0)
@@ -171,7 +172,7 @@ def test_all_splits_materialize_into_one_store_each_and_load_into_loaders(kw, tm
 
 def test_second_materialize_is_a_cache_hit_and_leaves_the_store_untouched(kw, tmp_path, make_loader):
     target = tmp_path / "store"
-    first = load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)
+    first = Pictures(split="train", **kw).materialize(target, {"max_side": 32})
     assert Pictures.calls.count("iterate") == 1
     doc = target / "materialize.json"
     stamp = doc.stat().st_mtime_ns
@@ -182,7 +183,7 @@ def test_second_materialize_is_a_cache_hit_and_leaves_the_store_untouched(kw, tm
     data_stamp = [p.stat().st_mtime_ns for p in data]
 
     Pictures.calls.clear()
-    again = load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)
+    again = Pictures(split="train", **kw).materialize(target, {"max_side": 32})
     assert Pictures.calls == [], "a matching store is reused without touching the builder"
     assert again._cache_dir == first._cache_dir and doc.stat().st_mtime_ns == stamp
 
@@ -223,16 +224,16 @@ def test_mismatch_raises_overwrite_replaces_what_the_loader_reads_and_foreign_di
     kw, tmp_path, make_loader
 ):
     target = tmp_path / "store"
-    old = load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)
+    old = Pictures(split="train", **kw).materialize(target, {"max_side": 32})
     assert tuple(_full_images(old, make_loader).shape[1:]) == (3, 24, 32)
 
     with pytest.raises(ValueError, match="different materialized store.*overwrite=True"):
-        load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
+        Pictures(split="train", **kw).materialize(target, {"max_side": 16})
     with pytest.raises(ValueError, match="different materialized store"):
-        load_dataset(Pictures, split="test", materialize={"max_side": 32}, path=target, **kw)
+        Pictures(split="test", **kw).materialize(target, {"max_side": 32})
     assert tuple(_full_images(old, make_loader).shape[1:]) == (3, 24, 32), "a refused overwrite changes nothing"
 
-    new = load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, overwrite=True, **kw)
+    new = Pictures(split="train", **kw).materialize(target, {"max_side": 16}, overwrite=True)
     assert tuple(_full_images(new, make_loader).shape[1:]) == (3, 12, 16)
     assert not (tmp_path / "store.old").exists() and not (tmp_path / "store.tmp").exists()
 
@@ -240,7 +241,7 @@ def test_mismatch_raises_overwrite_replaces_what_the_loader_reads_and_foreign_di
     precious.mkdir()
     (precious / "notes.txt").write_text("keep")
     with pytest.raises(ValueError, match="not a materialized store"):
-        load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=precious, **kw)
+        Pictures(split="train", **kw).materialize(precious, {"max_side": 16})
     assert (precious / "notes.txt").read_text() == "keep"
 
 
@@ -255,14 +256,14 @@ def test_an_interrupted_write_leaves_nothing_behind_and_the_retry_trains(kw, tmp
 
     monkeypatch.setattr(Pictures, "_iter_examples", broken)
     with pytest.raises(KeyboardInterrupt):
-        load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
+        Pictures(split="train", **kw).materialize(target, {"max_side": 16})
     assert not target.exists() and not (tmp_path / "store.tmp").exists()
     assert not (tmp_path / "store.tmp.lock").exists()
     monkeypatch.undo()
 
     (tmp_path / "store.tmp").mkdir()
     (tmp_path / "store.tmp" / "garbage").write_text("half written")
-    ds = load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
+    ds = Pictures(split="train", **kw).materialize(target, {"max_side": 16})
     assert len(ds) == N and not (tmp_path / "store.tmp").exists()
     loader = make_loader(ds, 4, transforms=_tf(), shuffle=True, seed=2, workers=0)
     assert sorted(S.batch_ids(S.drain(loader), "sample_idx")) == list(range(N))
@@ -270,7 +271,7 @@ def test_an_interrupted_write_leaves_nothing_behind_and_the_retry_trains(kw, tmp
 
 def test_a_failed_overwrite_keeps_the_old_store_readable(kw, tmp_path, monkeypatch, make_loader):
     target = tmp_path / "store"
-    old = load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)
+    old = Pictures(split="train", **kw).materialize(target, {"max_side": 32})
     before = _full_images(old, make_loader)
     canonical = load_dataset(Pictures, split="train", **kw)
 
@@ -282,7 +283,7 @@ def test_a_failed_overwrite_keeps_the_old_store_readable(kw, tmp_path, monkeypat
         canonical.materialize(target, max_side=16, overwrite=True)
     monkeypatch.undo()
 
-    survivor = load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)
+    survivor = Pictures(split="train", **kw).materialize(target, {"max_side": 32})
     assert torch.equal(_full_images(survivor, make_loader), before)
     assert not (tmp_path / "store.tmp").exists()
 

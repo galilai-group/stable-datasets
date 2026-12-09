@@ -42,14 +42,14 @@ Runnable examples for every modality and storage layout (images, time series, vi
 
 ## Canonical and materialized datasets
 
-`load_dataset(CIFAR10, split="train")` is always the canonical, lossless dataset. A task that wants a smaller or filtered copy asks for it; the copy is made once (from the canonical cache when there is one, else streamed from the download), stored on its own and reused:
+`load_dataset(CIFAR10, split="train")` is always the canonical, lossless dataset. A task that wants a smaller or filtered copy asks for it with `ds.materialize(...)`; the copy is made once (from the canonical cache when there is one, else streamed from the download), stored on its own and reused:
 
 ```python
 from stable_datasets import ResizedImageStorage, load_dataset
 
-fast = load_dataset(CIFAR10, split="train", materialize={"max_side": 128})
-fast = ds.materialize("/scratch/cifar-128", max_side=128)  # the same, from a loaded dataset
-fast = CIFAR10(split="train", storage=ResizedImageStorage(max_side=128))
+ds = load_dataset(CIFAR10, split="train")
+fast = ds.materialize("/scratch/cifar-128", max_side=128)
+fast = ds.materialize("/scratch/cifar-128", storage=ResizedImageStorage(max_side=128))  # the same, as a layout
 ```
 
 See `docs/source/introduction/materialize.rst`. Whole-slide images are stored as a grid of JPEG tiles with `TileStorage` (`docs/source/introduction/tile_storage.rst`).

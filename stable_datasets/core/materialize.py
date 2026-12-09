@@ -1,13 +1,13 @@
 """Materialize: a task's lossy or task-specific copy of a dataset, made once and reused.
 
     ds = CIFAR10(split="train")                                      # canonical, lossless; downloads once
-    fast = CIFAR10(split="train", materialize={"max_side": 128})     # a materialized copy (a path is picked)
-    fast = ds.materialize("/scratch/c10-128", max_side=128)          # the same, from a loaded dataset
+    fast = ds.materialize("/scratch/c10-128", max_side=128)          # a materialized copy, at a path of your choice
+    fast = ds.materialize(None, max_side=128)                        # the same, at a path picked next to the cache
     fast = ds.materialize(None, image={"max_side": 128})             # one dict per media column (several columns)
 
 Options are the fields of the codec's prep (``stable_datasets.codecs``): ``max_side`` / ``quality`` for images,
 ``sample_rate`` / ``mono`` for audio, ``window`` / ``lowpass`` for 1D series, ``tokenizer`` for text, ``short_edge`` /
-``keyint`` for video. Plain ``load_dataset`` (no ``materialize``) is never changed by any of this.
+``keyint`` for video. Plain ``load_dataset`` is never changed by any of this.
 
 A bad item (corrupt bytes, a transient read error) aborts the run unless ``on_error="skip"`` drops it or
 ``on_error="quarantine"`` drops it and records it in the store's ``quarantine.jsonl`` (``max_corrupt_ratio`` stops a run
@@ -74,7 +74,7 @@ def resolve_spec(features: Features, opts: Mapping) -> dict[str, Prep]:
     else:
         raise ValueError(
             f"{len(media)} media columns {media}: say which one gets which options, "
-            f"materialize={{{media[0]!r}: {{...}}, ...}}"
+            f"a dict per column, {{{media[0]!r}: {{...}}, ...}}"
         )
     spec = {}
     for name, column_opts in per_column.items():
@@ -429,8 +429,7 @@ def materialize_builder(
     *,
     instance,
     features: Features,
-    split: str | None,
-    split_names: list[str] | None,
+    split: str,
     opts: Mapping,
     path,
     overwrite: bool,
@@ -442,11 +441,10 @@ def materialize_builder(
     on_error: str = "raise",
     max_corrupt_ratio: float | None = None,
     in_place: bool = False,
-) -> dict:
-    """``{split name: dataset}`` for ``load_dataset(..., materialize=opts)``. ``path`` is the store of ``split``, or
-    the directory of ``<split>`` stores when every split is wanted; None picks a directory next to the canonical
-    cache. ``generators()`` downloads and lists the builder's splits; it is called only when a split has neither a
-    matching target nor a canonical cache."""
+):
+    """``split`` of a builder materialized at ``path`` (None picks a directory next to the canonical cache).
+    ``generators()`` downloads and lists the builder's splits; it is called only when the split has neither a matching
+    target nor a canonical cache."""
     _reject_stores(features)
     listed: list | None = None
 
@@ -456,38 +454,32 @@ def materialize_builder(
             listed = generators()
         return listed
 
-    names = [split] if split is not None else split_names
-    if names is None:
-        names = [sg.name for sg in listing()]
-    out = {}
-    for name in names:
-        canonical_dir = shard_dir(name)
-        local = _uri.local_path(canonical_dir)
-        if local is None and path is None:
-            raise ValueError("materialize of a remote processed_cache_dir needs a local path=")
-        target = None if path is None else Path(path) if split is not None else Path(path) / name
+    canonical_dir = shard_dir(split)
+    local = _uri.local_path(canonical_dir)
+    if local is None and path is None:
+        raise ValueError("materialize of a remote processed_cache_dir needs a local path=")
+    target = None if path is None else Path(path)
 
-        def stream(name=name):
-            generator = next((sg for sg in listing() if sg.name == name), None)
-            if generator is None:
-                raise ValueError(f"Split '{name}' not found. Available: {[sg.name for sg in listing()]}")
-            return instance._iter_examples(**generator.gen_kwargs)
+    def stream():
+        generator = next((sg for sg in listing() if sg.name == split), None)
+        if generator is None:
+            raise ValueError(f"Split '{split}' not found. Available: {[sg.name for sg in listing()]}")
+        return instance._iter_examples(**generator.gen_kwargs)
 
-        out[name] = materialize_split(
-            features=features,
-            info=instance._dataset_info,
-            source_id=canonical_dir.rstrip("/").rsplit("/", 1)[-1],
-            rows=None,
-            opts=opts,
-            target=target,
-            overwrite=overwrite,
-            workers=workers,
-            previous=None,
-            canonical=lambda name=name: open_split(name) if is_built(name) else None,
-            stream=stream,
-            default_dir=local or target,
-            on_error=on_error,
-            max_corrupt_ratio=max_corrupt_ratio,
-            in_place=in_place,
-        )
-    return out
+    return materialize_split(
+        features=features,
+        info=instance._dataset_info,
+        source_id=canonical_dir.rstrip("/").rsplit("/", 1)[-1],
+        rows=None,
+        opts=opts,
+        target=target,
+        overwrite=overwrite,
+        workers=workers,
+        previous=None,
+        canonical=lambda: open_split(split) if is_built(split) else None,
+        stream=stream,
+        default_dir=local or target,
+        on_error=on_error,
+        max_corrupt_ratio=max_corrupt_ratio,
+        in_place=in_place,
+    )

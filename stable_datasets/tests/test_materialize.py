@@ -132,7 +132,7 @@ def test_load_dataset_finds_builders_by_name():
 
 
 def test_step3_streams_download_convert_save_with_no_canonical_cache(kw):
-    ds = load_dataset(Pictures, split="train", materialize={"max_side": 32}, **kw)
+    ds = Pictures(split="train", **kw).materialize(None, {"max_side": 32})
     assert len(ds) == 10 and image_size(ds[0]["image"]) == (32, 24)
     assert ds.features["image"].encode_format == "JPEG"
     assert Pictures.calls.count("iterate") == 1
@@ -144,9 +144,9 @@ def test_step3_streams_download_convert_save_with_no_canonical_cache(kw):
 
 
 def test_step1_reuses_the_target_without_downloading_or_iterating(kw):
-    first = load_dataset(Pictures, split="train", materialize={"max_side": 32}, **kw)
+    first = Pictures(split="train", **kw).materialize(None, {"max_side": 32})
     Pictures.calls.clear()
-    again = load_dataset(Pictures, split="train", materialize={"max_side": 32}, **kw)
+    again = Pictures(split="train", **kw).materialize(None, {"max_side": 32})
     assert Pictures.calls == [] and again._cache_dir == first._cache_dir
     assert image_size(again[3]["image"]) == image_size(first[3]["image"])
 
@@ -155,7 +155,7 @@ def test_step2_converts_from_the_canonical_cache_with_zero_redownload(kw, tmp_pa
     canonical = load_dataset(Pictures, split="train", **kw).download()
     Pictures.calls.clear()
     target = tmp_path / "small"
-    ds = load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
+    ds = Pictures(split="train", **kw).materialize(target, {"max_side": 16})
     assert Pictures.calls == [], "the canonical cache must be read, not the builder"
     assert ds._cache_dir == target and image_size(ds[0]["image"]) == (16, 12)
     assert len(canonical) == len(ds)
@@ -163,15 +163,15 @@ def test_step2_converts_from_the_canonical_cache_with_zero_redownload(kw, tmp_pa
         assert ds[i]["label"] == canonical[i]["label"]
 
 
-def test_materialize_method_matches_load_dataset_materialize(kw):
+def test_materializing_a_built_dataset_matches_streaming_from_the_download(kw):
     canonical = load_dataset(Pictures, split="train", **kw)
-    via_method = canonical.materialize(None, max_side=24)
-    via_loader = load_dataset(Pictures, split="train", materialize={"max_side": 24}, **kw)
-    assert via_method._cache_dir == via_loader._cache_dir
+    from_cache = canonical.materialize(None, max_side=24)
+    from_download = Pictures(split="train", **kw).materialize(None, max_side=24)
+    assert from_cache._cache_dir == from_download._cache_dir
 
 
 def test_all_splits_go_to_one_directory_each(kw, tmp_path):
-    both = load_dataset(Pictures, materialize={"max_side": 24}, path=tmp_path / "both", **kw)
+    both = Pictures(**kw).materialize(tmp_path / "both", {"max_side": 24})
     assert set(both) == {"train", "test"}
     assert sorted(p.name for p in (tmp_path / "both").iterdir() if p.is_dir()) == ["test", "train"]
     assert len(both["train"]) == 10 and len(both["test"]) == 4
@@ -180,7 +180,7 @@ def test_all_splits_go_to_one_directory_each(kw, tmp_path):
 
 def test_plain_and_materialized_loads_do_not_duplicate_caches(kw):
     load_dataset(Pictures, split="train", **kw).download()
-    load_dataset(Pictures, split="train", materialize={"max_side": 8}, **kw)
+    Pictures(split="train", **kw).materialize(None, {"max_side": 8})
     load_dataset(Pictures, split="train", **kw).download()
     names = [p.name for p in Path(kw["processed_cache_dir"]).iterdir() if p.is_dir()]
     assert len(names) == 2 and sum(".m-" in n for n in names) == 1
@@ -188,17 +188,15 @@ def test_plain_and_materialized_loads_do_not_duplicate_caches(kw):
 
 def test_mismatch_raises_then_overwrite_replaces(kw, tmp_path):
     target = tmp_path / "store"
-    load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)
+    Pictures(split="train", **kw).materialize(target, {"max_side": 32})
     with pytest.raises(ValueError, match="different materialized store.*overwrite=True"):
-        load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
-    assert image_size(
-        load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)[0]["image"]
-    )
-    ds = load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, overwrite=True, **kw)
+        Pictures(split="train", **kw).materialize(target, {"max_side": 16})
+    assert image_size(Pictures(split="train", **kw).materialize(target, {"max_side": 32})[0]["image"])
+    ds = Pictures(split="train", **kw).materialize(target, {"max_side": 16}, overwrite=True)
     assert image_size(ds[0]["image"]) == (16, 12)
     assert not (tmp_path / "store.old").exists() and not (tmp_path / "store.tmp").exists()
     with pytest.raises(ValueError, match="different materialized store"):
-        load_dataset(Pictures, split="test", materialize={"max_side": 16}, path=target, **kw)
+        Pictures(split="test", **kw).materialize(target, {"max_side": 16})
 
 
 def test_a_directory_that_is_not_a_store_is_never_clobbered(kw, tmp_path):
@@ -206,13 +204,13 @@ def test_a_directory_that_is_not_a_store_is_never_clobbered(kw, tmp_path):
     target.mkdir()
     (target / "notes.txt").write_text("keep")
     with pytest.raises(ValueError, match="not a materialized store"):
-        load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
+        Pictures(split="train", **kw).materialize(target, {"max_side": 16})
     assert (target / "notes.txt").read_text() == "keep"
 
 
 def test_empty_directory_is_a_fine_target(kw, tmp_path):
     (tmp_path / "empty").mkdir()
-    ds = load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=tmp_path / "empty", **kw)
+    ds = Pictures(split="train", **kw).materialize(tmp_path / "empty", {"max_side": 16})
     assert len(ds) == 10
 
 
@@ -238,24 +236,24 @@ def test_an_interrupted_write_leaves_no_store_and_no_tmp(kw, tmp_path, monkeypat
 
     monkeypatch.setattr(Pictures, "_iter_examples", broken)
     with pytest.raises(KeyboardInterrupt):
-        load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
+        Pictures(split="train", **kw).materialize(target, {"max_side": 16})
     assert not target.exists()
     assert not (tmp_path / "store.tmp").exists() and not (tmp_path / "store.tmp.lock").exists()
     monkeypatch.undo()
-    assert len(load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)) == 10
+    assert len(Pictures(split="train", **kw).materialize(target, {"max_side": 16})) == 10
 
 
 def test_a_stale_tmp_from_a_crashed_run_is_replaced(kw, tmp_path):
     target = tmp_path / "store"
     (tmp_path / "store.tmp").mkdir()
     (tmp_path / "store.tmp" / "garbage").write_text("half written")
-    ds = load_dataset(Pictures, split="train", materialize={"max_side": 16}, path=target, **kw)
+    ds = Pictures(split="train", **kw).materialize(target, {"max_side": 16})
     assert len(ds) == 10 and not (tmp_path / "store.tmp").exists()
 
 
 def test_failed_overwrite_keeps_the_old_store(kw, tmp_path, monkeypatch):
     target = tmp_path / "store"
-    load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)
+    Pictures(split="train", **kw).materialize(target, {"max_side": 32})
     canonical_only = load_dataset(Pictures, split="train", **kw)
 
     def explode(*a, **k):
@@ -265,43 +263,40 @@ def test_failed_overwrite_keeps_the_old_store(kw, tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="encoder died"):
         canonical_only.materialize(target, max_side=16, overwrite=True)
     monkeypatch.undo()
-    assert image_size(
-        load_dataset(Pictures, split="train", materialize={"max_side": 32}, path=target, **kw)[0]["image"]
-    ) == (32, 24)
+    assert image_size(Pictures(split="train", **kw).materialize(target, {"max_side": 32})[0]["image"]) == (32, 24)
 
 
 def test_flat_options_need_exactly_one_media_column(kw):
-    one = load_dataset(Pictures, split="train", materialize={"max_side": 16}, **kw)
+    one = Pictures(split="train", **kw).materialize(None, {"max_side": 16})
     assert image_size(one[0]["image"]) == (16, 12)
     with pytest.raises(ValueError, match="2 media columns"):
-        load_dataset(TwoPictures, split="train", materialize={"max_side": 16}, **kw)
+        TwoPictures(split="train", **kw).materialize(None, {"max_side": 16})
 
 
 def test_per_column_dict_converts_only_the_named_columns_each_with_its_own_options(kw):
-    only_left = load_dataset(TwoPictures, split="train", materialize={"left": {"max_side": 16}}, **kw)
+    only_left = TwoPictures(split="train", **kw).materialize(None, {"left": {"max_side": 16}})
     assert image_size(only_left[0]["left"]) == (16, 12) and image_size(only_left[0]["right"]) == (40, 40)
-    both = load_dataset(
-        TwoPictures, split="train", materialize={"left": {"max_side": 16}, "right": {"max_side": 8}}, **kw
-    )
+    both = TwoPictures(split="train", **kw).materialize(None, {"left": {"max_side": 16}, "right": {"max_side": 8}})
     assert image_size(both[0]["left"]) == (16, 12) and image_size(both[0]["right"]) == (8, 8) and both[2]["y"] == 2
-    single = load_dataset(Pictures, split="train", materialize={"image": {"max_side": 16}}, **kw)
+    single = Pictures(split="train", **kw).materialize(None, {"image": {"max_side": 16}})
     assert image_size(single[0]["image"]) == (16, 12)
 
 
 def test_unknown_columns_and_options_are_clear_errors(kw):
     with pytest.raises(ValueError, match="names column 'nope'"):
-        load_dataset(Pictures, split="train", materialize={"nope": {"max_side": 16}}, **kw)
+        Pictures(split="train", **kw).materialize(None, {"nope": {"max_side": 16}})
     with pytest.raises(ValueError, match="column 'label'.*nothing to materialize"):
-        load_dataset(Pictures, split="train", materialize={"label": {"max_side": 16}}, **kw)
+        Pictures(split="train", **kw).materialize(None, {"label": {"max_side": 16}})
     with pytest.raises(ValueError, match=r"unknown Image option\(s\) \['max_sidee'\]; valid options"):
-        load_dataset(Pictures, split="train", materialize={"max_sidee": 16}, **kw)
+        Pictures(split="train", **kw).materialize(None, {"max_sidee": 16})
     with pytest.raises(ValueError, match="max_side"):
-        load_dataset(Pictures, split="train", materialize={"max_side": -3}, **kw)
+        Pictures(split="train", **kw).materialize(None, {"max_side": -3})
 
 
-def test_materialize_options_without_materialize_are_rejected(kw):
-    with pytest.raises(TypeError, match="materialize"):
-        Pictures(split="train", path="/tmp/x", **kw)
+def test_builders_no_longer_take_materialize_keywords(kw):
+    for name in ("materialize", "path", "overwrite", "workers"):
+        with pytest.raises(TypeError, match=rf"no longer takes \['{name}'\].*ds\.materialize"):
+            Pictures(split="train", **{name: {"max_side": 8}}, **kw)
 
 
 def test_spec_and_keywords_are_exclusive(kw):
@@ -328,21 +323,21 @@ def _warnings(fn):
 
 
 def test_upscaling_when_chained_warns_and_never_enlarges(kw):
-    small = load_dataset(Pictures, split="train", materialize={"max_side": 16}, **kw)
+    small = Pictures(split="train", **kw).materialize(None, {"max_side": 16})
     bigger, messages = _warnings(lambda: small.materialize(None, max_side=64))
     assert len(messages) == 1 and "longest side of 64px" in messages[0] and "never upscaled" in messages[0]
     assert image_size(bigger[0]["image"]) == (16, 12)
 
 
 def test_double_lossy_reencoding_when_chained_warns(kw):
-    first = load_dataset(Pictures, split="train", materialize={"max_side": 32}, **kw)
+    first = Pictures(split="train", **kw).materialize(None, {"max_side": 32})
     second, messages = _warnings(lambda: first.materialize(None, max_side=16, quality=70))
     assert any("JPEG" in m and "already" in m for m in messages), messages
     assert image_size(second[0]["image"]) == (16, 12)
 
 
 def test_chain_is_recorded_in_materialize_json(kw):
-    first = load_dataset(Pictures, split="train", materialize={"max_side": 32}, **kw)
+    first = Pictures(split="train", **kw).materialize(None, {"max_side": 32})
     second, _ = _warnings(lambda: first.materialize(None, max_side=16))
     third, _ = _warnings(lambda: second.materialize(None, max_side=8))
     doc = json.loads((third._cache_dir / "materialize.json").read_text())
@@ -358,32 +353,36 @@ def test_clean_and_lossless_rewraps_do_not_warn(kw):
 
 
 def test_audio_resample_and_mono(kw):
-    ds = load_dataset(Sounds, split="train", materialize={"sample_rate": 8000}, **kw)
+    ds = Sounds(split="train", **kw).materialize(None, {"sample_rate": 8000})
     assert ds.features["audio"].sample_rate == 8000
     assert ds[0]["audio"]["array"].shape == (8000,) and ds[0]["audio"]["sample_rate"] == 8000
     with pytest.raises(ValueError, match="unknown Audio option"):
-        load_dataset(Sounds, split="train", materialize={"max_side": 4}, **kw)
+        Sounds(split="train", **kw).materialize(None, {"max_side": 4})
 
 
 def test_series_filter_and_windows(kw):
-    ds = load_dataset(Signals, split="train", materialize={"window": 20, "stride": 10, "lowpass": 10, "fs": 100}, **kw)
+    ds = Signals(split="train", **kw).materialize(None, {"window": 20, "stride": 10, "lowpass": 10, "fs": 100})
     assert np.asarray(ds[0]["x"]).shape == (9, 20, 3) and ds[1]["y"] == 1
 
 
 def test_text_tokenization(kw):
-    ds = load_dataset(
-        Sentences, split="train", materialize={"tokenizer": lambda s: [ord(c) for c in s], "vocab_size": 256}, **kw
+    ds = Sentences(split="train", **kw).materialize(
+        None, {"tokenizer": lambda s: [ord(c) for c in s], "vocab_size": 256}
     )
     assert ds[0]["text"].tolist() == [ord(c) for c in "hello world 0"]
 
 
 def test_storage_resized_is_the_same_store_as_materialize(kw):
-    via_storage = Pictures(split="train", storage=ResizedImageStorage(max_side=20), **kw)
-    via_materialize = Pictures(split="train", materialize={"image": {"max_side": 20}}, **kw)
-    assert via_storage._cache_dir == via_materialize._cache_dir
+    canonical = Pictures(split="train", **kw)
+    via_storage = canonical.materialize(None, storage=ResizedImageStorage(max_side=20))
+    via_options = canonical.materialize(None, {"image": {"max_side": 20}})
+    assert via_storage._cache_dir == via_options._cache_dir
     assert image_size(via_storage[0]["image"]) == (20, 15)
-    with pytest.raises(TypeError, match="pass one or the other"):
-        Pictures(split="train", storage=ResizedImageStorage(max_side=20), materialize={"max_side": 8}, **kw)
+
+
+def test_builder_storage_refuses_a_lossy_copy(kw):
+    with pytest.raises(ValueError, match=r"lossy copy.*ds\.materialize\(storage=ResizedImageStorage"):
+        Pictures(split="train", storage=ResizedImageStorage(max_side=20), **kw)
 
 
 def test_no_pyarrow_imports_outside_the_boundary():

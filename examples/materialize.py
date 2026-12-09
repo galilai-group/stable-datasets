@@ -15,16 +15,16 @@ def main() -> None:
     # 1) the copy is made from the canonical cache (no download) and stored next to it; the second call reuses it
     for attempt in range(2):
         start = time.perf_counter()
-        small = load_dataset(CIFAR10, split="train", materialize={"max_side": 24})
+        small = canonical.materialize(None, max_side=24)
         print(f"materialize call {attempt + 1}: {time.perf_counter() - start:.2f}s -> {small._cache_dir}")
 
-    # 2) the same from a loaded dataset, at a path of your choice; `overwrite=True` replaces other options
+    # 2) the same at a path of your choice; `overwrite=True` replaces a store made with other options
     path = Path("/tmp/cifar10-16")
     tiny = canonical.materialize(path, max_side=16, overwrite=True)
     print("tiny:", tiny[0]["image"].size, "stored at", path)
 
-    # 3) the same store as a storage layout
-    same = CIFAR10(split="train", storage=ResizedImageStorage(max_side=24))
+    # 3) the same store, spelled as the storage layout it is written in
+    same = canonical.materialize(None, storage=ResizedImageStorage(max_side=24))
     assert same._cache_dir == small._cache_dir
 
     # 4) a materialized store loads through the planner with the fused decode and views

@@ -282,10 +282,10 @@ def test_tuned_image_variants_coexist_in_one_cache_directory(tmp_path):
         for side in (64, 112)
     ]
     assert tuned[0].max_side != tuned[1].max_side
-    dirs = [TunedImages(split="train", storage=s, **kw)._cache_dir for s in tuned]
+    dirs = [TunedImages(split="train", **kw).materialize(storage=s)._cache_dir for s in tuned]
     assert dirs[0] != dirs[1] and all(d is not None for d in dirs)
     assert all(".m-" in str(d) for d in dirs)
     assert CALLS["images"] == 2
-    again = [TunedImages(split="train", storage=s, **kw)._cache_dir for s in tuned]
+    again = [TunedImages(split="train", **kw).materialize(storage=s)._cache_dir for s in tuned]
     assert again == dirs and CALLS["images"] == 2
-    assert [TunedImages(split="train", storage=s, **kw)[0]["image"].size for s in tuned][0] != (512, 384)
+    assert [TunedImages(split="train", **kw).materialize(storage=s)[0]["image"].size for s in tuned][0] != (512, 384)

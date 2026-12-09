@@ -1,7 +1,7 @@
 """The resized-image layout (``resized-images``): image columns stored as restart-coded JPEG at a reduced size.
 
-    ds = CIFAR10(split="train", materialize={"max_side": 128})          # what materialize writes for images
-    ds = CIFAR10(split="train", storage=ResizedImageStorage(max_side=128))   # the same, spelled as a layout
+    ds = CIFAR10(split="train").materialize("/scratch/c10-128", max_side=128)   # what materialize writes for images
+    ds = CIFAR10(split="train").materialize(storage=ResizedImageStorage(max_side=128))   # the same, as a layout
     loader = ds.loader(256, transforms=Compose(RandomResizedCrop(112), Flip()), shuffle=True, workers=4)
 
 It is the row layout (one Lance row per example, so ``ds[i]`` and every other reader work) with each image column run

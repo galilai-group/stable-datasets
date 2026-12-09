@@ -60,7 +60,8 @@ class TuningReport:
 
     @property
     def storage(self):
-        """The layout to use: ``load_dataset(..., storage=report.storage)``."""
+        """The layout to use: ``load_dataset(..., storage=report.storage)``, or ``ds.materialize(storage=report.storage)``
+        for images (a lossy ``ResizedImageStorage``)."""
         return self.best.storage
 
     @property

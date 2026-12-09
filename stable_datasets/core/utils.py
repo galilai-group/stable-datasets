@@ -27,7 +27,6 @@ from .cache import (
     split_manifest_name,
 )
 from .dataset import StableDatasetDict
-from .materialize import materialize_builder
 from .quarantine import ErrorPolicy
 from .recipe import BuilderRecipe
 from .schema import BuilderConfig, DatasetSource, DownloadInfo, Version
@@ -200,10 +199,6 @@ class BaseDatasetBuilder:
         storage_options=None,
         decode_video=None,
         storage=None,
-        materialize=None,
-        path=None,
-        overwrite=False,
-        workers=None,
         on_error="raise",
         max_corrupt_ratio=None,
         **kwargs,
@@ -222,17 +217,10 @@ class BaseDatasetBuilder:
             backend_kwargs: Keyword arguments for the storage backend.
             storage_options: Object store options for Lance caches and for
                 the cache metadata files of a remote ``processed_cache_dir``.
-            storage: How to store the dataset (a stable_datasets.storage.Storage such as VideoStorage, or an alias
-                such as "mp4", "jpeg" or "frames"; default: the builder's STORAGE, else what the features declare).
-                Part of the cache fingerprint.
-            materialize: Load a lossy, task-specific copy instead of the canonical dataset: the codec prep options
-                (``{"max_side": 128}`` for a dataset with one media column, else ``{"image": {...}}``). The copy
-                is made once from the canonical cache (or streamed from the download when there is none) and reused;
-                see :mod:`stable_datasets.core.materialize`. None (default): the canonical, lossless dataset.
-            path: Where the materialized copy is stored (a directory per split when ``split`` is None). Default: next
-                to the canonical cache.
-            overwrite: Replace a materialized store at ``path`` that holds different options instead of raising.
-            workers: Converter threads for ``materialize`` (default: up to 8, by CPUs).
+            storage: How to store the canonical dataset (a stable_datasets.storage.Storage such as VideoStorage, or an
+                alias such as "mp4", "jpeg" or "frames"; default: the builder's STORAGE, else what the features
+                declare). Part of the cache fingerprint. A lossy copy is not a canonical layout: use
+                ``ds.materialize(...)`` or ``ds.loader(..., materialize=...)``.
             on_error: What an item that fails to build or materialize does: ``"raise"`` (default) aborts, ``"skip"``
                 drops it, ``"quarantine"`` drops it and records it (retryable or permanent) in ``quarantine.jsonl``
                 next to the store; see :mod:`stable_datasets.core.quarantine`.
@@ -247,6 +235,12 @@ class BaseDatasetBuilder:
             Union[StableDataset, StableDatasetDict]: The loaded dataset (single split)
                 or a StableDatasetDict (all splits).
         """
+        removed = sorted({"materialize", "path", "overwrite", "workers"} & kwargs.keys())
+        if removed:
+            raise TypeError(
+                f"{cls.__name__}() no longer takes {removed}: a lossy copy is ds.materialize(...) on the loaded "
+                "dataset, or ds.loader(..., materialize='separate')"
+            )
         backend_kwargs = dict(backend_kwargs or {})
 
         instance = object.__new__(cls)
@@ -266,12 +260,11 @@ class BaseDatasetBuilder:
         features = instance._dataset_info.features
         requested = storage if storage is not None else cls.STORAGE
         if isinstance(requested, Storage) and requested.layout == "resized-images":
-            if materialize is not None:
-                raise TypeError("storage=ResizedImageStorage(...) is a materialize: pass one or the other")
-            materialize, requested = requested.spec(features), None
+            raise ValueError(
+                "storage=ResizedImageStorage(...) is a lossy copy, not a canonical layout: use "
+                "ds.materialize(storage=ResizedImageStorage(...)) or ds.loader(..., materialize='separate') instead"
+            )
         ErrorPolicy(on_error, max_corrupt_ratio)  # a bad argument fails before any download
-        if materialize is None and (path is not None or overwrite or workers is not None):
-            raise TypeError("path, overwrite and workers are materialize options: pass materialize=")
         if requested is None:
             layout = storage_of(features)
         else:  # the features declare the storage's settings, so they are part of the cache key
@@ -303,24 +296,7 @@ class BaseDatasetBuilder:
             )
         wanted = split_names if split is None or split_names is None else [split]
 
-        if materialize is not None:
-            splits_data = materialize_builder(
-                instance=instance,
-                features=features,
-                split=split,
-                split_names=split_names,
-                opts=materialize,
-                path=path,
-                overwrite=overwrite,
-                workers=workers,
-                shard_dir=recipe.shard_dir,
-                is_built=recipe.is_built,
-                open_split=recipe.open,
-                generators=recipe.generators,
-                on_error=on_error,
-                max_corrupt_ratio=max_corrupt_ratio,
-            )
-        elif split is not None:
+        if split is not None:
             splits_data = {split: recipe.dataset(split)}
         elif wanted is not None:
             splits_data = {name: recipe.dataset(name) for name in wanted}

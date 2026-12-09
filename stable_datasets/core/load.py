@@ -8,8 +8,8 @@ from .utils import BaseDatasetBuilder
 def load_dataset(builder: type[BaseDatasetBuilder] | str, *args, **kwargs):
     """``load_dataset(CIFAR10, split="train")`` is ``CIFAR10(split="train")``; the name may be a string
     (``load_dataset("CIFAR10", ...)``, case-insensitive). Keywords are the builder's: ``split``, ``storage``,
-    ``processed_cache_dir``, and for a lossy task copy ``materialize={...}``, ``path=``, ``overwrite=``
-    (see :mod:`stable_datasets.core.materialize`). Without ``materialize`` the result is the canonical, lossless dataset."""
+    ``processed_cache_dir``, ... The result is the canonical, lossless dataset; a lossy task copy is
+    ``ds.materialize(...)`` (see :mod:`stable_datasets.core.materialize`)."""
     if isinstance(builder, str):
         builder = _find(builder)
     return builder(*args, **kwargs)

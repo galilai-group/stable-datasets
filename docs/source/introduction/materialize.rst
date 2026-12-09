@@ -11,12 +11,14 @@ once, stored on its own, and reused; the canonical cache is never changed.
     from stable_datasets.images import CIFAR10
 
     ds = load_dataset(CIFAR10, split="train")                                   # canonical
-    fast = load_dataset(CIFAR10, split="train", materialize={"max_side": 128})  # a 128 px copy
-    fast = ds.materialize("/scratch/cifar-128", max_side=128)                   # the same, from a loaded dataset
-    fast = CIFAR10(split="train", storage=ResizedImageStorage(max_side=128))    # the same, spelled as a layout
+    fast = ds.materialize("/scratch/cifar-128", max_side=128)                   # a 128 px copy
+    fast = ds.materialize("/scratch/cifar-128", storage=ResizedImageStorage(max_side=128))  # the same, as a layout
 
-``ds.materialize(path, **options)`` also takes ``storage=`` (a whole layout, such as ``VolumeStorage(chunk=32)``). To
-let a loader's pipeline pick the layout instead, see :doc:`auto_materialize` (``loader.materialize("separate")``).
+``ds.materialize(path, **options)`` also takes ``storage=`` (a whole layout, such as ``VolumeStorage(chunk=32)``). A
+dataset that is not built yet is converted straight from the download, so no canonical copy is written first. To let a
+loader's pipeline pick the layout instead, see :doc:`auto_materialize` (``ds.loader(..., materialize="separate")`` or
+``loader.materialize("separate")``). ``storage=`` on a dataset builder is for canonical layouts (``VideoStorage``,
+``VolumeStorage``, ``TileStorage``); ``ResizedImageStorage`` is lossy and is refused there.
 
 Options are the fields of the codec's prep (``codec.prepare(raw, **opts)``): a bad option fails before any download.
 
@@ -31,14 +33,14 @@ Video      ``format``, ``preset``, ``fps``, ``short_edge``, ``keyint``, ``crf``,
 =========  =============================================================================================
 
 With one media column the options are flat. With several, name the column:
-``materialize={"left": {"max_side": 64}, "right": {"max_side": 32}}``.
+``ds.materialize(left={"max_side": 64}, right={"max_side": 32})``.
 
 Lookup
 ------
 
 1. ``path`` holds a store whose ``materialize.json`` matches the source and options: it is opened. A different
    source or options raise ``ValueError`` unless ``overwrite=True``. (``path=None`` picks a directory next to the
-   canonical cache; with ``split=None`` ``path`` holds one directory per split.)
+   canonical cache; on a ``StableDatasetDict`` ``path`` holds one directory per split.)
 2. The canonical cache is on disk: the copy is converted from it, with no download.
 3. Otherwise the download, the conversion and the write are one streaming pass (the canonical dataset is not
    written, and no intermediate files are kept). ``workers=`` sets the converter threads (default: up to 8).
@@ -70,7 +72,7 @@ Bad items: ``on_error`` and the quarantine
 ------------------------------------------
 
 Real-world data has a few bad items. ``on_error`` says what an item that fails does, in ``load_dataset(...)``
-(a build, and ``materialize=``) and in ``ds.materialize(...)``:
+(a build) and in ``ds.materialize(...)``:
 
 ``"raise"`` (default)
     The first failure aborts the run.

@@ -338,11 +338,9 @@ def test_materialize_skip_and_quarantine(kw, monkeypatch, tmp_path):
     assert [ds[i]["label"] for i in range(3)] == [0, 1, 1]
 
 
-def test_materialize_quarantine_through_load_dataset_streams(kw, monkeypatch, tmp_path):
+def test_materialize_quarantine_of_an_unbuilt_dataset(kw, monkeypatch, tmp_path):
     monkeypatch.setattr(Scrape, "items", [baseline(0), b"junk", baseline(2)])
-    ds = load_dataset(
-        Scrape, split="train", materialize={"max_side": 16}, on_error="quarantine", path=tmp_path / "m", **kw
-    )
+    ds = Scrape(split="train", **kw).materialize(tmp_path / "m", {"max_side": 16}, on_error="quarantine")
     assert len(ds) == 2 and [e["row"] for e in _sidecar(ds)] == [1]
 
 

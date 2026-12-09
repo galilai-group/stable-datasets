@@ -30,6 +30,9 @@ Detailed per-change notes for this release live in the git history; this is the 
 - `PatchMask` (and `PatchMask1D` / `2D` / `3D`) writes the kept patch indices under `mask_visible` by default, the key
   stable-pretraining's MAE reads; `mask_target` was `None`, so nothing was written unless it was named. Pass
   `mask_target=None` to write nothing, or another name to keep an old key.
+- A lossy copy has three spellings: `ds.materialize(...)`, `ds.reencode(...)` and `ds.loader(..., materialize=...)`. The
+  builder keywords `materialize=`, `path=`, `overwrite=` and `workers=` are gone, and `storage=ResizedImageStorage(...)`
+  on a builder raises instead of silently making a lossy copy; `storage=` there picks a canonical layout.
 - Caches are Lance datasets only: `storage_format=`, `STORAGE_FORMAT`, the Arrow IPC writer and `ArrowBackend` are gone.
 - `stable_datasets.framestore`, its extra and `SharedClipLoader` are removed; video and frame caches are read through
   the storage layouts (`VideoStorage`, `ds.loader()`).
@@ -115,8 +118,9 @@ Detailed per-change notes for this release live in the git history; this is the 
 
 ## Datasets and materialization
 
-- Datasets are lazy: a split builds on first access, and `materialize=` makes a lossy task-specific copy once and
-  reuses it; `ds.reencode(...)` re-encodes a store fragment by fragment.
+- Datasets are lazy: a split builds on first access, and `ds.materialize(...)` makes a lossy task-specific copy once and
+  reuses it (straight from the download when the dataset is not built); `ds.reencode(...)` re-encodes a store fragment
+  by fragment.
 - `on_error="skip" | "quarantine"` with `max_corrupt_ratio`, raw shard streaming (`stream_shards`, `write_lance`).
 - Builders share helpers (`_idx`, `_cifar`, `_cifar_c`, `_arff`, `_uea`, `_dsprites`) instead of per-dataset copies; the
   DSprites variants render from one base class, and UCR no longer silently drops series that fail to parse.

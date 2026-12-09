@@ -157,8 +157,8 @@ def inspect_pipeline(
 
 @dataclass(frozen=True)
 class Derived:
-    """The layout :func:`derive` chose: a ``Storage`` to pass as ``load_dataset(..., storage=derived.storage)``, the
-    ``reasons`` for each setting, and the :class:`PipelineFacts` and :class:`StorageProfile` it came from."""
+    """The layout :func:`derive` chose: a ``Storage`` to pass as ``load_dataset(..., storage=derived.storage)`` (for
+    images, a lossy ``ResizedImageStorage``: ``ds.materialize(storage=derived.storage)``), the ``reasons`` for each setting, and the :class:`PipelineFacts` and :class:`StorageProfile` it came from."""
 
     storage: Storage
     profile: StorageProfile

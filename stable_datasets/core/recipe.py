@@ -226,7 +226,6 @@ class BuilderRecipe:
             instance=self.instance,
             features=self.features,
             split=split,
-            split_names=None,
             opts=opts,
             path=path,
             overwrite=overwrite,
@@ -238,4 +237,4 @@ class BuilderRecipe:
             on_error=self.on_error,
             max_corrupt_ratio=self.max_corrupt_ratio,
             in_place=in_place,
-        )[split]
+        )

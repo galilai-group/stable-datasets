@@ -170,7 +170,7 @@ class ImagePrep(Prep):
         if was_lossy and reencodes:
             out.append(
                 "re-encoding images that were already JPEG-compressed by materialize loses quality twice; "
-                "materialize from the canonical dataset (load_dataset(...) without materialize) to compress once"
+                "materialize from the canonical dataset to compress once"
             )
         return out
 
