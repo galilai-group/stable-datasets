@@ -18,6 +18,7 @@ from .cars3d import Cars3D
 from .cars196 import Cars196
 from .cassava import Cassava
 from .cct20 import CCT20
+from .chars74k import Chars74K
 from .cifar10 import CIFAR10
 from .cifar10_1 import CIFAR10_1
 from .cifar10_2 import CIFAR10_2
@@ -100,6 +101,7 @@ from .rock_paper_scissor import RockPaperScissor
 from .scene8 import Scene8
 from .semeion import Semeion
 from .shapes3d import Shapes3D
+from .sign_language_mnist import SignLanguageMNIST
 from .small_norb import SmallNORB
 from .stanford40 import Stanford40
 from .stanford_dogs import StanfordDogs
@@ -132,6 +134,7 @@ __all__ = [
     "Cars3D",
     "Cassava",
     "CCT20",
+    "Chars74K",
     "CIFAR10",
     "CIFAR10_1",
     "CIFAR10_2",
@@ -215,6 +218,7 @@ __all__ = [
     "Scene8",
     "Semeion",
     "Shapes3D",
+    "SignLanguageMNIST",
     "SmallNORB",
     "Stanford40",
     "STL10",

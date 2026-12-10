@@ -100,8 +100,9 @@ jobs:
       - name: Run all tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: env.MODE == 'full'
         env:
-          # On PRs and pushes, an unrelated dataset host being down shouldn't fail the run, so those
-          # tests are reported as skipped. The nightly run leaves this off and reports them as failures.
+          # On PRs and pushes, an unrelated dataset host being down or refusing downloads shouldn't fail
+          # the run, so those tests are reported as skipped. The nightly run leaves this off and reports
+          # them as failures.
           STABLE_DATASETS_SKIP_UNREACHABLE_HOSTS: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')) && '1' || '' }}
         run: |
           set +e

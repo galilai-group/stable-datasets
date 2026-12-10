@@ -448,6 +448,13 @@ def test_download_keeps_bytes_of_content_encoded_file(tmp_path):
     assert session.headers["Accept-Encoding"] == "identity"
 
 
+def test_download_403_is_host_unreachable(tmp_path):
+    # Like a 429, a 403 usually means the host is turning automated downloads away.
+    with patch.object(utils, "_DOWNLOAD_ATTEMPTS", 1):
+        with pytest.raises(utils.HostUnreachableError, match="Failed to download from all candidate URLs"):
+            _download(tmp_path, [_http_error(403)])
+
+
 def test_download_416_on_a_complete_tmp_validates_and_renames(tmp_path):
     checksum = f"sha256:{hashlib.sha256(COMPLETE).hexdigest()}"
     script = [_ScriptedResponse(416, headers={"content-range": "bytes */13"})]
