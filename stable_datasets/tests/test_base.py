@@ -944,6 +944,17 @@ def test_download_404_is_not_host_unreachable(tmp_path):
     assert not isinstance(excinfo.value, utils.HostUnreachableError)
 
 
+def test_download_403_is_host_unreachable(tmp_path):
+    primary = "https://blocked.example.com/file.bin"
+    session, _ = _failing_session([_http_error(403)])
+
+    with patch("stable_datasets.utils.requests.Session", return_value=session):
+        with patch("stable_datasets.utils.FileLock"):
+            # Like a 429, a 403 usually means the host is turning automated downloads away.
+            with pytest.raises(utils.HostUnreachableError, match="Failed to download from all candidate URLs"):
+                utils.download(primary, dest_folder=tmp_path, progress_bar=False)
+
+
 def test_download_validates_checksum_on_fallback(tmp_path):
     from stable_datasets.utils import download
 
