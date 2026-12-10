@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from stable_datasets import StableDataset, StableDatasetDict, utils
+from stable_datasets import Mask, StableDataset, StableDatasetDict, utils
 from stable_datasets.images import FMD, fmd
 from stable_datasets.images.fmd import FMD_CLASS_NAMES
 
@@ -98,7 +98,6 @@ def test_metadata_and_export_do_not_download(monkeypatch):
     builder = object.__new__(FMD)
     builder.__init__()
     assert str(builder.VERSION) == "1.0.0"
-    assert builder._candidate_splits() == ["train"]
     assert FMD_CLASS_NAMES == [
         "fabric",
         "foliage",
@@ -115,7 +114,7 @@ def test_metadata_and_export_do_not_download(monkeypatch):
     assert set(builder.info.features) == {"image", "label", "image_id", "mask"}
     assert builder.info.supervised_keys == ("image", "label")
     assert builder.info.features["image"].encode_format == "PNG"
-    assert builder.info.features["mask"].encode_format == "PNG"
+    assert isinstance(builder.info.features["mask"], Mask)
     assert "exceptions" in builder.info.license
     assert "10.1167/14.9.12" in builder.info.citation
     assert set(builder.SOURCE.assets) == {"train"}
@@ -145,26 +144,35 @@ def test_native_cache_preserves_original_pixels_and_modes(monkeypatch, tmp_path,
     for index, row in enumerate(dataset):
         assert set(row) == {"image", "label", "image_id", "mask"}
         assert row["label"] == FMD_CLASS_NAMES.index(row["image_id"].split("/")[0])
-        for field in ("image", "mask"):
-            mode, pixels = expected[row["image_id"]][field]
-            assert isinstance(row[field], PILImage.Image)
-            assert row[field].mode == mode
-            assert row[field].size == (5, 3)
-            assert row[field].format == "PNG"
-            np.testing.assert_array_equal(np.array(row[field]), pixels)
-            raw = dataset.with_format("raw")[index][field]
-            assert raw.startswith(b"\x89PNG\r\n\x1a\n")
-            array = dataset.with_format("numpy")[index][field]
-            assert array.dtype == np.uint8
-            np.testing.assert_array_equal(array, pixels)
-            channels = pixels[:, :, None] if pixels.ndim == 2 else pixels
-            tensor = dataset.with_format("torch")[index][field]
-            assert tensor.dtype == torch.float32
-            np.testing.assert_array_equal(tensor.numpy(), channels.transpose(2, 0, 1).astype(np.float32) / 255)
-    assert dataset[0]["mask"].mode == "L"
-    assert not set(np.unique(np.array(dataset[0]["mask"]))).issubset({0, 255})
-    rgb_mask = np.array(dataset[1]["mask"])
-    assert dataset[1]["mask"].mode == "RGB"
+        mode, pixels = expected[row["image_id"]]["image"]
+        assert isinstance(row["image"], PILImage.Image)
+        assert row["image"].mode == mode
+        assert row["image"].size == (5, 3)
+        assert row["image"].format == "PNG"
+        np.testing.assert_array_equal(np.array(row["image"]), pixels)
+        assert dataset.with_format("raw")[index]["image"].startswith(b"\x89PNG\r\n\x1a\n")
+        array = dataset.with_format("numpy")[index]["image"]
+        assert array.dtype == np.uint8
+        np.testing.assert_array_equal(array, pixels)
+        channels = pixels[:, :, None] if pixels.ndim == 2 else pixels
+        tensor = dataset.with_format("torch")[index]["image"]
+        assert tensor.dtype == torch.float32
+        np.testing.assert_array_equal(tensor.numpy(), channels.transpose(2, 0, 1).astype(np.float32) / 255)
+
+        _, mask_pixels = expected[row["image_id"]]["mask"]
+        assert isinstance(row["mask"], np.ndarray)
+        assert row["mask"].dtype == np.uint8
+        np.testing.assert_array_equal(row["mask"], mask_pixels)
+        assert dataset.with_format("raw")[index]["mask"].startswith(b"\x89PNG\r\n\x1a\n")
+        np.testing.assert_array_equal(dataset.with_format("numpy")[index]["mask"], mask_pixels)
+        mask_tensor = dataset.with_format("torch")[index]["mask"]
+        assert mask_tensor.dtype == torch.uint8
+        np.testing.assert_array_equal(mask_tensor.numpy(), mask_pixels)
+
+    assert dataset[0]["mask"].ndim == 2
+    assert not set(np.unique(dataset[0]["mask"])).issubset({0, 255})
+    rgb_mask = dataset[1]["mask"]
+    assert rgb_mask.ndim == 3 and rgb_mask.shape[2] == 3
     assert np.any(rgb_mask[..., 0] != rgb_mask[..., 1])
 
     cache_files = {
@@ -181,10 +189,11 @@ def test_native_cache_preserves_original_pixels_and_modes(monkeypatch, tmp_path,
         assert isinstance(warm, StableDataset)
         assert len(warm) == len(expected)
         for row in warm:
-            for field in ("image", "mask"):
-                mode, pixels = expected[row["image_id"]][field]
-                assert row[field].mode == mode
-                np.testing.assert_array_equal(np.array(row[field]), pixels)
+            mode, pixels = expected[row["image_id"]]["image"]
+            assert row["image"].mode == mode
+            np.testing.assert_array_equal(np.array(row["image"]), pixels)
+            _, mask_pixels = expected[row["image_id"]]["mask"]
+            np.testing.assert_array_equal(row["mask"], mask_pixels)
     assert cache_files == {p: (p.stat().st_mtime_ns, p.stat().st_size) for p in cache_files}
 
 
@@ -310,7 +319,7 @@ def test_grayscale_photo_converts_to_rgb_but_mask_stays_l(monkeypatch, tmp_path,
     _write_zip(archive_path, [(name, photo if name == "image/fabric/Same.jpg" else data) for name, data in entries])
     dataset = _load(monkeypatch, tmp_path, archive_path)
     assert dataset[0]["image"].mode == "RGB"
-    assert dataset[0]["mask"].mode == "L"
+    assert dataset[0]["mask"].ndim == 2
     np.testing.assert_array_equal(np.array(dataset[0]["image"]), np.repeat(pixels[:, :, None], 3, axis=2))
 
 
@@ -359,16 +368,17 @@ def test_fmd_public_release(monkeypatch, tmp_path):
             assert row["label"] == FMD_CLASS_NAMES.index(image_id.split("/")[0])
             assert isinstance(row["label"], int) and 0 <= row["label"] < 10
             assert row["image"].mode == "RGB"
-            assert row["image"].size == row["mask"].size == (512, 384)
-            for field, root in (("image", "image"), ("mask", "mask")):
-                assert isinstance(row[field], PILImage.Image)
-                with PILImage.open(io.BytesIO(archive.read(root + "/" + image_id))) as source:
-                    original = source.convert("RGB") if field == "image" else source
-                    assert row[field].mode == original.mode
-                    np.testing.assert_array_equal(np.array(row[field]), np.array(original))
-                assert dataset.with_format("raw")[index][field].startswith(b"\x89PNG\r\n\x1a\n")
-            mask = np.array(row["mask"])
-            modes[row["mask"].mode] += 1
+            assert row["image"].size == (512, 384)
+            assert row["mask"].shape[:2] == (384, 512)
+            assert isinstance(row["image"], PILImage.Image)
+            with PILImage.open(io.BytesIO(archive.read("image/" + image_id))) as source:
+                np.testing.assert_array_equal(np.array(row["image"]), np.array(source.convert("RGB")))
+            assert dataset.with_format("raw")[index]["image"].startswith(b"\x89PNG\r\n\x1a\n")
+            with PILImage.open(io.BytesIO(archive.read("mask/" + image_id))) as source:
+                np.testing.assert_array_equal(row["mask"], np.array(source))
+                modes[source.mode] += 1
+            assert dataset.with_format("raw")[index]["mask"].startswith(b"\x89PNG\r\n\x1a\n")
+            mask = row["mask"]
             nonbinary += int(np.any((mask != 0) & (mask != 255)))
             unequal_channels += int(mask.ndim == 3 and np.any(mask != mask[..., :1]))
         assert actual == photos

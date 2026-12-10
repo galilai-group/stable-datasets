@@ -198,7 +198,7 @@ def test_real_audio_archive_holds_every_listed_clip(split, real_metadata, remote
     archive = remote_file(FSDnoisy18k.SOURCE["assets"][f"{split}_audio"].url)
     builder = object.__new__(FSDnoisy18k)
     FSDnoisy18k.__init__(builder)
-    examples = builder._generate_examples(archive, real_metadata["meta"], real_metadata["doc"], split)
+    examples = builder._iter_examples(archive, real_metadata["meta"], real_metadata["doc"], split)
     # The generator first checks every metadata clip against the archive's listing.
     _, example = next(examples)
     series = np.asarray(example["series"])

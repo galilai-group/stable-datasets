@@ -59,15 +59,16 @@ def test_cifar10_2_reopens_cache_without_downloading(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(utils, "bulk_download", lambda *args, **kwargs: [train_path, test_path])
     cache_args = {"download_dir": tmp_path / "downloads", "processed_cache_dir": tmp_path / "processed"}
-    dataset = CIFAR10_2(split=split, **cache_args)
+    CIFAR10_2(split=None, **cache_args)  # a split-less load builds both splits; a single-split load builds only one
 
     def fail_download(*args, **kwargs):
         pytest.fail("Reopening the processed cache must not download again")
 
     monkeypatch.setattr(utils, "bulk_download", fail_download)
+    single = CIFAR10_2(split=split, **cache_args)
+    assert len(single) == (4 if split == "train" else 2)
     reopened = CIFAR10_2(split=None, **cache_args)
     assert set(reopened) == {Split.TRAIN, Split.TEST}
-    assert len(dataset) == (4 if split == "train" else 2)
     for name, images, labels in [("train", train_images, train_labels), ("test", test_images, test_labels)]:
         assert len(reopened[name]) == len(labels)
         for index, label in enumerate(labels):
@@ -84,7 +85,7 @@ def test_cifar10_2_rejects_missing_required_arrays(tmp_path: Path, missing: str)
 
     instance = object.__new__(CIFAR10_2)
     with pytest.raises(ValueError, match="must contain 'images' and 'labels'"):
-        list(instance._generate_examples(path, "test"))
+        list(instance._iter_examples(path, "test"))
 
 
 @pytest.mark.parametrize(
@@ -101,4 +102,4 @@ def test_cifar10_2_rejects_invalid_arrays(tmp_path: Path, images: np.ndarray, la
 
     instance = object.__new__(CIFAR10_2)
     with pytest.raises(ValueError, match=message):
-        list(instance._generate_examples(path, "test"))
+        list(instance._iter_examples(path, "test"))

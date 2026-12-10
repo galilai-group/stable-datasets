@@ -247,7 +247,7 @@ def test_caltech101_dataset():
     assert len(caltech_train.features["label"].names) == 101
 
     # Test 5: Every class has exactly 30 training images
-    train_counts = Counter(caltech_train.table.column("label").to_pylist())
+    train_counts = Counter(caltech_train.column("label"))
     assert train_counts == dict.fromkeys(range(101), TRAIN_IMAGES_PER_CLASS)
 
     # Test 6: Load and validate test split; every class keeps at least one test image
@@ -255,7 +255,7 @@ def test_caltech101_dataset():
     assert len(caltech_test) == EXPECTED_NUM_TEST, (
         f"Expected {EXPECTED_NUM_TEST} test samples, got {len(caltech_test)}."
     )
-    assert set(caltech_test.table.column("label").to_pylist()) == set(range(101))
+    assert set(caltech_test.column("label")) == set(range(101))
 
     # Test 7: Grayscale sources are converted, so every image decodes to RGB
     assert all(caltech_test[i]["image"].mode == "RGB" for i in range(0, len(caltech_test), 50))

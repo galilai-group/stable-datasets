@@ -46,7 +46,7 @@ def test_rendered_sst2_dataset(split, expected_num_samples, expected_counts):
     assert rendered_sst2.info.features["label"].names == expected_names
 
     # Test 6: Read the Arrow label column without decoding images
-    labels = rendered_sst2.table.column("label").to_numpy()
+    labels = rendered_sst2.column("label")
     assert np.all((labels >= 0) & (labels < 2)), "All labels should be 0 or 1."
     counts = np.bincount(labels, minlength=2).tolist()
     assert counts == expected_counts, f"Expected {split} class counts {expected_counts}, got {counts}."

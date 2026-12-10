@@ -1,9 +1,10 @@
 """Storage backend implementations and protocol exports."""
 
-from .arrow_shards import ArrowBackend
+from .columns import Columns
 from .lance_rows import LanceBackend
 from .lance_video_frames import LanceVideoFramesBackend
 from .protocol import StorageBackend
+from .table import TableBackend
 
 
-__all__ = ["ArrowBackend", "LanceBackend", "LanceVideoFramesBackend", "StorageBackend"]
+__all__ = ["Columns", "LanceBackend", "LanceVideoFramesBackend", "StorageBackend", "TableBackend"]

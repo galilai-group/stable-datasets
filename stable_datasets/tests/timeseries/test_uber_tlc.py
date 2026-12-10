@@ -25,7 +25,7 @@ def test_uber_tlc_dataset(downloads, tmp_path, config, settings, length):
     # Test 2: Check the sample fields and types.
     first = test[0]
     assert set(first) == {"series", "item_id", "start"}
-    assert test.table.schema.field("series").type == pa.list_(pa.float32())
+    assert test.features.to_arrow_schema().field("series").type == pa.list_(pa.float32())
     assert isinstance(first["series"], list)
     assert isinstance(first["item_id"], str)
     assert isinstance(first["start"], str)
@@ -35,8 +35,8 @@ def test_uber_tlc_dataset(downloads, tmp_path, config, settings, length):
     # Test 3: Check the forecasting settings and series lengths: test is the full series, train drops the horizon.
     assert UberTLC.SETTINGS[config] == settings
     horizon = settings[1]
-    test_series = [np.asarray(s, np.float64) for s in test.table.column("series").to_pylist()]
-    train_series = [np.asarray(s, np.float64) for s in train.table.column("series").to_pylist()]
+    test_series = [np.asarray(s, np.float64) for s in test.column("series")]
+    train_series = [np.asarray(s, np.float64) for s in train.column("series")]
     assert {len(s) for s in test_series} == {length}
     assert all(np.array_equal(a, b[:-horizon]) for a, b in zip(train_series, test_series))
 

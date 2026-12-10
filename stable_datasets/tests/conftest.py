@@ -19,6 +19,16 @@ if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_fallback_warnings():
+    """Each test sees every ``PerformanceWarning`` fallback as new (they are deduplicated per process)."""
+    from stable_datasets.fallbacks import reset_fallbacks
+
+    reset_fallbacks()
+    yield
+    reset_fallbacks()
+
+
 def _stable_datasets_cache_dirs():
     """Default cache dirs used by dataset builders (downloads + processed).
 

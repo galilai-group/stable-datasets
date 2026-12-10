@@ -155,9 +155,9 @@ def test_train_test_splits(synthetic_archives):
 
     builder = object.__new__(Chars74K)
 
-    train = list(builder._generate_examples(image_path, list_path, "train"))
+    train = list(builder._iter_examples(image_path, list_path, "train"))
 
-    test = list(builder._generate_examples(image_path, list_path, "test"))
+    test = list(builder._iter_examples(image_path, list_path, "test"))
 
     assert len(train) == 2
     assert len(test) == 2
@@ -178,7 +178,7 @@ def test_invalid_split(synthetic_archives):
     builder = object.__new__(Chars74K)
 
     with pytest.raises(ValueError, match="Unsupported split"):
-        list(builder._generate_examples(image_path, list_path, "validation"))
+        list(builder._iter_examples(image_path, list_path, "validation"))
 
 
 def test_invalid_class_path(tmp_path, synthetic_archives):
@@ -200,7 +200,7 @@ def test_invalid_class_path(tmp_path, synthetic_archives):
     builder = object.__new__(Chars74K)
 
     with pytest.raises(ValueError, match="Invalid class"):
-        list(builder._generate_examples(image_path, list_path, "train"))
+        list(builder._iter_examples(image_path, list_path, "train"))
 
 
 def test_missing_official_split_file(tmp_path):

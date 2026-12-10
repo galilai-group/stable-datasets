@@ -75,7 +75,7 @@ class Omniglot(BaseDatasetBuilder):
             license=self.SOURCE.license,
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split not in ("background", "evaluation"):
             raise ValueError(f"Unknown Omniglot split: {split!r}")
         root = f"images_{split}"

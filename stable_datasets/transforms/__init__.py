@@ -1,0 +1,133 @@
+"""Composable, dict-in/dict-out transforms that draw random parameters before disk decode.
+
+Built from small primitives:
+
+- ``Op`` (``draw``, ``regions``, ``apply``), ``Regions`` (multi-box CSR N-D boxes),
+- ``Compose``, ``MultiView``, ``RandomApply``, ``RandomChoice`` (all share the ``Node`` base: ``children()`` / ``walk()``),
+- ``PatchMask`` (sparse patch decoding via ``token_footprints``), ``FittedOp`` (``ZScoreScaler``,
+  ``PercentileScaler``).
+
+Modalities: 2D images, video, 3D volumes, audio (``audio``), 1D time series (``timeseries``) and text / pre-tokenized
+token streams (``text``).
+
+Plain callables work directly in pipelines. Recognized external ops (``torchvision.transforms[.v2]``,
+``torchaudio.transforms``) are lowered into native fusable ops by a zero-import translator registry
+(``register_translator``); any other callable runs as-is and emits a ``FusionBreakWarning`` (silence with
+``warn_fusion_breaks=False``). ``Compose(..., compile_custom_ops=True)`` opts those callables into
+``torch.compile`` / ``jax.jit`` with an eager fallback.
+
+Keys compile once at loader setup into integer slots via ``compile_pipeline()`` so the hot loop performs
+zero Python dict lookups. Static ``explain()`` reports decode pushdown, fusion sites, and fusion breaks.
+"""
+
+from .audio import FreqMask, LogMelSpectrogram, PolarityInvert, RandomGain, TimeMask
+from .compiler import CompiledPipeline, compile_pipeline
+from .compose import Compose
+from .explain import (
+    BranchExplain,
+    CompileFallbackWarning,
+    ExplainReport,
+    FusionBreak,
+    FusionBreakWarning,
+    OpExplain,
+    explain,
+)
+from .multiview import MultiView
+from .node import Node, walk
+from .ops import (
+    CenterCrop,
+    ColorJitter,
+    FittedOp,
+    Flip,
+    GaussianBlur,
+    Grayscale,
+    Normalize,
+    Op,
+    PatchMask,
+    PercentileScaler,
+    RandomCrop,
+    RandomResizedCrop,
+    Resize,
+    Solarize,
+    ZScoreScaler,
+)
+from .ops.photometric import MEAN, STD
+from .random import RandomApply, RandomChoice
+from .regions import Regions, cover_regions, token_footprints
+from .sources import feature_modality, resolve_sources
+from .text import PackSequences, SpanMask, Tokenize, TokenMask, TokenWindow, TruncatePad1D, causal_doc_mask
+from .timeseries import (
+    ChannelMask,
+    GaussianNoise,
+    InstanceNorm1D,
+    NanFill,
+    Pad1D,
+    PatchMask1D,
+    RandomCrop1D,
+    RandomScale,
+)
+from .translate import decline, register_translator, unregister_translator
+
+
+__all__ = [
+    "MEAN",
+    "STD",
+    "BranchExplain",
+    "CenterCrop",
+    "ChannelMask",
+    "ColorJitter",
+    "CompileFallbackWarning",
+    "CompiledPipeline",
+    "Compose",
+    "ExplainReport",
+    "FittedOp",
+    "Flip",
+    "FreqMask",
+    "FusionBreak",
+    "FusionBreakWarning",
+    "GaussianBlur",
+    "GaussianNoise",
+    "Grayscale",
+    "InstanceNorm1D",
+    "LogMelSpectrogram",
+    "MultiView",
+    "NanFill",
+    "Node",
+    "Normalize",
+    "Op",
+    "OpExplain",
+    "PackSequences",
+    "Pad1D",
+    "PatchMask",
+    "PatchMask1D",
+    "PercentileScaler",
+    "PolarityInvert",
+    "RandomApply",
+    "RandomChoice",
+    "RandomCrop",
+    "RandomCrop1D",
+    "RandomGain",
+    "RandomResizedCrop",
+    "RandomScale",
+    "Regions",
+    "Resize",
+    "Solarize",
+    "SpanMask",
+    "TimeMask",
+    "TokenMask",
+    "TokenWindow",
+    "Tokenize",
+    "TruncatePad1D",
+    "ZScoreScaler",
+    "causal_doc_mask",
+    "compile_pipeline",
+    "cover_regions",
+    "decline",
+    "explain",
+    "feature_modality",
+    "register_translator",
+    "resolve_sources",
+    "token_footprints",
+    "unregister_translator",
+    "walk",
+]

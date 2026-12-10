@@ -106,7 +106,7 @@ class FSDnoisy18k(BaseDatasetBuilder):
             SplitGenerator(name=Split.TEST, gen_kwargs={"audio_path": test_audio, "split": "test", **common}),
         ]
 
-    def _generate_examples(self, audio_path, meta_path, doc_path, split):
+    def _iter_examples(self, audio_path, meta_path, doc_path, split):
         rows = _load_ground_truth(meta_path, split)
         licenses = _load_clip_licenses(doc_path)
         label_ids = {name: idx for idx, (name, _) in enumerate(FSDNOISY18K_VOCABULARY)}

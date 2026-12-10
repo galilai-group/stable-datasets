@@ -1,92 +1,126 @@
-"""IRMAS predominant-instrument audio classification loader."""
+"""IRMAS predominant musical instrument recognition dataset."""
 
-import io
-import os
-import time
 import zipfile
+from pathlib import PurePosixPath
 
-import numpy as np
-from scipy.io.wavfile import read as wav_read
-from tqdm import tqdm
+from stable_datasets.schema import (
+    Audio,
+    ClassLabel,
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Sequence,
+    Value,
+    Version,
+)
+from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.utils import BaseDatasetBuilder, bulk_download
 
-from ..utils import download_dataset
+from ._audio_utils import wav_bytes_to_audio
 
 
-_urls = {
-    "https://zenodo.org/record/1290750/files/IRMAS-TrainingData.zip?download=1": "IRMAS-TrainingData.zip",
-    "https://zenodo.org/record/1290750/files/IRMAS-TestingData-Part1.zip?download=1": "IRMAS-TestingData-Part1.zip",
-    "https://zenodo.org/record/1290750/files/IRMAS-TestingData-Part2.zip?download=1": "IRMAS-TestingData-Part2.zip",
-    "https://zenodo.org/record/1290750/files/IRMAS-TestingData-Part3.zip?download=1": "IRMAS-TestingData-Part3.zip",
-}
+IRMAS_CLASSES = ["cel", "cla", "flu", "gac", "gel", "org", "pia", "sax", "tru", "vio", "voi"]
+_CLASS_TO_IDX = {name: i for i, name in enumerate(IRMAS_CLASSES)}
 
 
-def load(path=None):
-    """music instrument classification
+class IRMAS(BaseDatasetBuilder):
+    """IRMAS predominant musical instrument recognition dataset.
 
-    ref https://zenodo.org/record/1290750#.WzCwSRyxXMU
-
-    This dataset includes musical audio excerpts with annotations of the
-    predominant instrument(s) present. It was used for the evaluation in the
-    following article:
-
-    Bosch, J. J., Janer, J., Fuhrmann, F., & Herrera, P. “A Comparison of Sound
-    Segregation Techniques for Predominant Instrument Recognition in Musical
-    Audio Signals”, in Proc. ISMIR (pp. 559-564), 2012
-
-    Please Acknowledge IRMAS in Academic Research
-
-    IRMAS is intended to be used for training and testing methods for the
-    automatic recognition of predominant instruments in musical audio. The
-    instruments considered are: cello, clarinet, flute, acoustic guitar,
-    electric guitar, organ, piano, saxophone, trumpet, violin, and human singing
-    voice. This dataset is derived from the one compiled by Ferdinand Fuhrmann
-    in his PhD thesis, with the difference that we provide audio data in stereo
-    format, the annotations in the testing dataset are limited to specific
-    pitched instruments, and there is a different amount and length of excerpts.
+    Contains stereo musical audio excerpts annotated with predominant
+    instrument(s) across 11 classes: cello (``cel``), clarinet (``cla``),
+    flute (``flu``), acoustic guitar (``gac``), electric guitar (``gel``),
+    organ (``org``), piano (``pia``), saxophone (``sax``), trumpet (``tru``),
+    violin (``vio``), and human singing voice (``voi``).
     """
-    if path is None:
-        path = os.environ["DATASET_PATH"]
 
-    download_dataset(path, "irmas", _urls)
+    VERSION = Version("1.0.0")
+    SOURCE = DatasetSource(
+        homepage="https://zenodo.org/record/1290750",
+        assets={
+            "train": DownloadInfo(
+                url="https://zenodo.org/record/1290750/files/IRMAS-TrainingData.zip?download=1",
+                filename="IRMAS-TrainingData.zip",
+            ),
+            "test_part1": DownloadInfo(
+                url="https://zenodo.org/record/1290750/files/IRMAS-TestingData-Part1.zip?download=1",
+                filename="IRMAS-TestingData-Part1.zip",
+            ),
+            "test_part2": DownloadInfo(
+                url="https://zenodo.org/record/1290750/files/IRMAS-TestingData-Part2.zip?download=1",
+                filename="IRMAS-TestingData-Part2.zip",
+            ),
+            "test_part3": DownloadInfo(
+                url="https://zenodo.org/record/1290750/files/IRMAS-TestingData-Part3.zip?download=1",
+                filename="IRMAS-TestingData-Part3.zip",
+            ),
+        },
+        citation="""@inproceedings{bosch2012comparison,
+  title={A Comparison of Sound Segregation Techniques for Predominant Instrument Recognition in Musical Audio Signals},
+  author={Bosch, Juan J. and Janer, Jordi and Fuhrmann, Ferdinand and Herrera, Perfecto},
+  booktitle={Proceedings of the International Society for Music Information Retrieval Conference (ISMIR)},
+  pages={559--564},
+  year={2012}
+}""",
+    )
 
-    t0 = time.time()
+    def _info(self):
+        return DatasetInfo(
+            description="IRMAS: stereo musical excerpts annotated with 11 predominant instrument classes.",
+            features=Features(
+                {
+                    "audio": Audio(),
+                    "labels": Sequence(ClassLabel(names=IRMAS_CLASSES)),
+                    "filename": Value("string"),
+                }
+            ),
+            supervised_keys=("audio", "labels"),
+            homepage=self.SOURCE["homepage"],
+            citation=self.SOURCE["citation"],
+        )
 
-    train_wavs = []
-    train_labels = []
-    test_wavs = []
-    test_labels = []
+    def _split_generators(self):
+        assets = self._source()["assets"]
+        keys = ["train", "test_part1", "test_part2", "test_part3"]
+        paths = dict(zip(keys, bulk_download([assets[k] for k in keys], dest_folder=self._raw_download_dir)))
+        return [
+            SplitGenerator(
+                name=Split.TRAIN,
+                gen_kwargs={"zip_paths": [paths["train"]], "split": "train"},
+            ),
+            SplitGenerator(
+                name=Split.TEST,
+                gen_kwargs={
+                    "zip_paths": [paths["test_part1"], paths["test_part2"], paths["test_part3"]],
+                    "split": "test",
+                },
+            ),
+        ]
 
-    # loading the training set
-    f = zipfile.ZipFile(path + "irmas/IRMAS-TrainingData.zip")
-    namelist = f.namelist()
-    for filename in tqdm(namelist, ascii=True):
-        if ".wav" not in filename:
-            continue
-        wavfile = f.read(filename)
-        byt = io.BytesIO(wavfile)
-        train_wavs.append(wav_read(byt)[1].astype("float32"))
-        train_labels.append(filename.split("/")[-2])
-
-    base = "irmas/IRMAS-TestingData-Part{}.zip"
-    for part in ["1", "2", "3"]:
-        f = zipfile.ZipFile(path + base.format(part))
-        namelist = f.namelist()
-        for filename in tqdm(namelist, ascii=True, desc=f"Test data {part}/3"):
-            if ".wav" not in filename:
-                continue
-
-            byt = io.BytesIO(f.read(filename))
-            test_wavs.append(wav_read(byt)[1].astype("float32"))
-
-            byt = io.BytesIO(f.read(filename.replace(".wav", ".txt")))
-            test_labels.append(np.loadtxt(byt, dtype="str"))
-
-    data = {
-        "train_set/wavs": np.array(train_wavs),
-        "train_set/labels": train_labels,
-        "test_wavs": np.array(test_wavs),
-        "test_labels": test_labels,
-    }
-
-    print(f"Dataset IRMAS loaded in {time.time() - t0:.2f}s.")
-    return data
+    def _iter_examples(self, zip_paths, split):
+        idx = 0
+        for zip_path in zip_paths:
+            with zipfile.ZipFile(zip_path) as archive:
+                for member in sorted(archive.namelist()):
+                    if not member.lower().endswith(".wav"):
+                        continue
+                    path = PurePosixPath(member)
+                    if split == "train":
+                        labels = [_CLASS_TO_IDX[path.parent.name]]
+                    else:
+                        txt_member = member[:-4] + ".txt"
+                        codes = [
+                            line.strip()
+                            for line in archive.read(txt_member).decode("utf-8").splitlines()
+                            if line.strip()
+                        ]
+                        labels = [_CLASS_TO_IDX[code] for code in codes]
+                    yield (
+                        idx,
+                        {
+                            "audio": wav_bytes_to_audio(archive.read(member)),
+                            "labels": labels,
+                            "filename": path.name,
+                        },
+                    )
+                    idx += 1

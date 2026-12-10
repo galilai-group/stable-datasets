@@ -30,8 +30,8 @@ def test_patternnet_dataset():
     assert len(ds_train) == 24320, f"Expected 24320 train samples, got {len(ds_train)}."
     assert len(ds_test) == 6080, f"Expected 6080 test samples, got {len(ds_test)}."
 
-    train_counts = Counter(ds_train.table.column("label").to_pylist())
-    test_counts = Counter(ds_test.table.column("label").to_pylist())
+    train_counts = Counter(ds_train.column("label"))
+    test_counts = Counter(ds_test.column("label"))
     assert train_counts == dict.fromkeys(range(38), 640), f"Expected 640 train images per class, got {train_counts}."
     assert test_counts == dict.fromkeys(range(38), 160), f"Expected 160 test images per class, got {test_counts}."
 

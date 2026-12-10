@@ -60,7 +60,7 @@ def test_mnist_c_dataset(config_name):
     # Test 4: Validate label type and range over the full split
     label = ds_test[0]["label"]
     assert isinstance(label, int), f"Label should be an integer, got {type(label)}."
-    labels = ds_train.table.column("label").to_numpy()
+    labels = ds_train.column("label")
     assert labels.min() == 0 and labels.max() == 9, f"Labels should span 0-9, got {labels.min()}-{labels.max()}."
     assert len(np.unique(labels)) == 10, "Expected all 10 digit classes in the train split."
 
@@ -75,8 +75,8 @@ def test_mnist_c_corruptions_share_labels_but_differ_from_identity():
     clean = MNISTC(config_name="identity", split="test")
     corrupted = MNISTC(config_name="canny_edges", split="test")
 
-    clean_labels = clean.table.column("label").to_numpy()
-    corrupted_labels = corrupted.table.column("label").to_numpy()
+    clean_labels = clean.column("label")
+    corrupted_labels = corrupted.column("label")
     np.testing.assert_array_equal(clean_labels, corrupted_labels)
 
     clean_images = np.stack([np.array(clean[i]["image"]) for i in range(16)])

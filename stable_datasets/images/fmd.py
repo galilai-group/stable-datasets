@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Mask, Value, Version
 from stable_datasets.schema import Image as ImageFeature
 from stable_datasets.utils import BaseDatasetBuilder
 
@@ -127,7 +127,7 @@ class FMD(BaseDatasetBuilder):
                     "image": ImageFeature(encode_format="PNG"),
                     "label": ClassLabel(names=FMD_CLASS_NAMES),
                     "image_id": Value("string"),
-                    "mask": ImageFeature(encode_format="PNG"),
+                    "mask": Mask(),
                 }
             ),
             supervised_keys=("image", "label"),
@@ -136,7 +136,7 @@ class FMD(BaseDatasetBuilder):
             license=self.SOURCE.license,
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         with zipfile.ZipFile(data_path) as archive:
             photos, masks = _index_members(archive)
             for image_id in sorted(photos):

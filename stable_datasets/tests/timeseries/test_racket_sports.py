@@ -15,7 +15,7 @@ def test_racket_sports_dataset(tmp_path):
     # Test 2: Check the sample fields, types and class names.
     first = test[0]
     assert set(first) == {"series", "label"}
-    assert test.table.schema.field("series").type == pa.list_(pa.list_(pa.float32()))
+    assert test.features.to_arrow_schema().field("series").type == pa.list_(pa.list_(pa.float32()))
     assert isinstance(first["series"], list)
     assert isinstance(first["label"], int)
     assert test.features["label"].names == [
@@ -28,12 +28,12 @@ def test_racket_sports_dataset(tmp_path):
     # Test 3: Check the shapes and class balance: every series is 30 steps of 6 channels.
     shape = (RacketSports.SEQUENCE_LENGTH, RacketSports.NUM_CHANNELS)
     assert shape == (30, 6)
-    series = {name: np.asarray(split.table.column("series").to_pylist(), np.float64) for name, split in ds.items()}
+    series = {name: np.asarray(split.column("series"), np.float64) for name, split in ds.items()}
     assert series["train"].shape == (151, *shape)
     assert series["test"].shape == (152, *shape)
     assert all(np.isfinite(x).all() for x in series.values())
-    assert np.bincount(train.table.column("label").to_numpy()).tolist() == [43, 39, 34, 35]
-    assert np.bincount(test.table.column("label").to_numpy()).tolist() == [43, 40, 34, 35]
+    assert np.bincount(train.column("label")).tolist() == [43, 39, 34, 35]
+    assert np.bincount(test.column("label")).tolist() == [43, 40, 34, 35]
 
     # Test 4: Check the values parse correctly from the .ts file.
     np.testing.assert_allclose(

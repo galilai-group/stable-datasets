@@ -75,7 +75,7 @@ def test_eth80_end_to_end(eth80_archive, tmp_path, monkeypatch):
     monkeypatch.setattr("stable_datasets.utils.bulk_download", no_download)
     reopened = ETH80(**kwargs)
     for split in datasets:
-        assert reopened[split].with_format("raw").table.equals(datasets[split].with_format("raw").table)
+        assert list(reopened[split].with_format("raw")) == list(datasets[split].with_format("raw"))
 
     def resize(row):
         row["image"] = np.asarray(row["image"].resize((16, 16))).transpose(2, 0, 1).copy() / np.float32(255)
@@ -138,7 +138,7 @@ def test_eth80_real_dataset(tmp_path):
 
     reopened = ETH80(**kwargs)
     for split in datasets:
-        assert reopened[split].table.equals(datasets[split].table)
+        assert list(reopened[split].with_format("raw")) == list(datasets[split].with_format("raw"))
     batch = next(iter(DataLoader(reopened["train"].with_format("torch"), batch_size=8)))
     assert batch["image"].shape == (8, 3, 256, 256)
     assert batch["label"].shape == (8,)
@@ -160,4 +160,4 @@ def test_eth80_rejects_invalid_archives(tmp_path, names, error):
             add_bytes(archive, name, b"unused")
     builder = object.__new__(ETH80)
     with pytest.raises(ValueError, match=error):
-        list(builder._generate_examples(path, "train"))
+        list(builder._iter_examples(path, "train"))
