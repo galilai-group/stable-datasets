@@ -51,7 +51,7 @@ class _UnmarkedCallable(Op):
     def _runner(self, x: Any) -> Callable[[Any], Any]:
         if not self.compile_custom_ops:
             return self.fn
-        from ...fast.trailing import resolve_custom_callable
+        from ..kernels.trailing import resolve_custom_callable
 
         return resolve_custom_callable(self, x)
 

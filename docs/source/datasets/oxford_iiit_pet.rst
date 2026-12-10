@@ -1,14 +1,6 @@
 Oxford-IIIT Pet
 ================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Fine--Grained%20Classification-blue" alt="Task: Fine-Grained Classification">
-   <img src="https://img.shields.io/badge/Classes-37-green" alt="Classes: 37">
-   <img src="https://img.shields.io/badge/Size-Variable-orange" alt="Image Size: Variable">
-   </p>
-
 Overview
 --------
 
@@ -49,22 +41,9 @@ with the following keys:
      - Breed label (0-36), equal to the official class id minus 1
 
 Usage Example
---------------
+-------------
 
-.. code-block:: python
-
-    from stable_datasets.images.oxford_iiit_pet import OxfordIIITPet
-
-    ds = OxfordIIITPet(split="train")
-
-    sample = ds[0]
-    print(sample.keys())  # {"image", "label"}
-
-    class_names = ds.info.features["label"].names
-    print(class_names[sample["label"]])
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``OxfordIIITPet`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

@@ -5,6 +5,10 @@ import numpy as np
 import pytest
 
 from stable_datasets.images import QMNIST
+from stable_datasets.tests.images._contract import assert_cache_reopens_offline, offline_kwargs
+
+
+DOWNLOAD = "stable_datasets.images.q_mnist.download"
 
 
 def _idx_pair(tmp_path, count=3, prefix="tiny"):
@@ -56,10 +60,10 @@ def test_official_test_subset_boundary_and_order(tmp_path):
 @pytest.mark.parametrize(
     ("target", "offset", "replacement", "message"),
     [
-        ("images", 0, 0, "unsigned-byte"),
-        ("images", 8, 27, "shape"),
-        ("labels", 0, 2049, "eight columns"),
-        ("labels", 8, 1, "eight columns"),
+        ("images", 0, 0, "not an IDX file"),
+        ("images", 8, 27, "payload length"),
+        ("labels", 0, 2049, "payload length"),
+        ("labels", 8, 1, "payload length"),
         ("labels", 12, 10, "digit labels"),
     ],
 )
@@ -93,8 +97,8 @@ def test_public_api_and_cache_reopen(tmp_path, monkeypatch):
     train_ip, train_lp, _, _ = _idx_pair(tmp_path, count=3, prefix="train")
     test_ip, test_lp, _, _ = _idx_pair(tmp_path, count=10002, prefix="test")
     paths = dict(zip((asset.url for asset in QMNIST.SOURCE.assets.values()), [train_ip, train_lp, test_ip, test_lp]))
-    monkeypatch.setattr("stable_datasets.images.q_mnist.download", lambda asset, **kwargs: paths[asset.url])
-    kwargs = {"download_dir": tmp_path / "raw", "processed_cache_dir": tmp_path / "processed"}
+    monkeypatch.setattr(DOWNLOAD, lambda asset, **kwargs: paths[asset.url])
+    kwargs = offline_kwargs(tmp_path)
     datasets = QMNIST(**kwargs)
     assert {split: len(ds) for split, ds in datasets.items()} == {
         "train": 3,
@@ -103,17 +107,9 @@ def test_public_api_and_cache_reopen(tmp_path, monkeypatch):
         "test50k": 2,
     }
     assert datasets["train"][2]["image"].mode == "L"
-    assert datasets["train"].features["label"].names == [str(i) for i in range(10)]
-    tensor = datasets["train"].with_format("torch")[2]["image"]
-    assert tuple(tensor.shape) == (1, 28, 28)
-    assert float(tensor[0, 0, 0]) == pytest.approx(2 / 255)
-
-    def no_download(*args, **kwargs):
-        pytest.fail("Reopening a complete processed cache must not download")
-
-    monkeypatch.setattr("stable_datasets.images.q_mnist.download", no_download)
-    reopened = QMNIST(split="test50k", **kwargs)
-    assert reopened[0]["nist_global_index"] == 110000
+    assert_cache_reopens_offline(
+        QMNIST, kwargs, monkeypatch, splits=("train", "test", "test10k", "test50k"), forbid=[DOWNLOAD]
+    )
 
 
 def test_qmnist_real_download(tmp_path):

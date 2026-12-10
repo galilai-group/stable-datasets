@@ -6,18 +6,9 @@ import zipfile
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Value,
-    Version,
-)
-from stable_datasets.schema import (
-    Image as ImageFeature,
-)
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _LABELS = ("varroa", "pollen", "wasps", "cooling")
@@ -73,10 +64,6 @@ class BeeDataset(BaseDatasetBuilder):
                     **{label: Value("int32") for label in _LABELS},
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

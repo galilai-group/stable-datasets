@@ -2,7 +2,7 @@ import csv
 import io
 import zipfile
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -11,9 +11,9 @@ from stable_datasets.schema import (
     Features,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 # The authors' repository (labels.csv + the 15 official split CSVs) as one zip, pinned to the verified commit.
@@ -104,10 +104,7 @@ class DeepWeeds(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
             license="CC BY 4.0",
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -115,7 +112,7 @@ class DeepWeeds(BaseDatasetBuilder):
         assets = self._source()["assets"]
         names = list(assets)
         files = bulk_download(
-            [self._normalize_download_info(assets[name], asset_name=name) for name in names],
+            [assets[name] for name in names],
             dest_folder=self._raw_download_dir,
         )
         paths = dict(zip(names, files))  # e.g. paths["images"] = local path of the zip file

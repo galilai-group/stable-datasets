@@ -2,9 +2,9 @@ import os
 import zipfile
 from pathlib import Path
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class TinyImagenet(BaseDatasetBuilder):
@@ -32,16 +32,11 @@ class TinyImagenet(BaseDatasetBuilder):
     )
 
     def _info(self):
-        source = self._source()
         return DatasetInfo(
             description="""In Tiny ImageNet, there are 100,000 images divided up into 200 classes. Every image in the
             dataset is downsized to a 64×64 colored image. For every class, there are 500 training images, 50 validating
             images, and 50 test images.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._labels())}),
-            supervised_keys=("image", "label"),
-            homepage=source["homepage"],
-            citation=source["citation"],
-            license=source.get("license", None),
         )
 
     def _iter_examples(self, data_path, split):

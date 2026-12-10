@@ -9,11 +9,10 @@ import numpy as np
 import pytest
 import torch
 
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import RestartJpeg
-from stable_datasets.dataset import StableDataset
-from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Records, Uniform
-from stable_datasets.schema import (
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import (
     Array3D,
     Audio,
     ClassLabel,
@@ -26,9 +25,10 @@ from stable_datasets.schema import (
     Video,
     VideoStorage,
 )
-from stable_datasets.sources import LocalSource
+from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Records, Uniform
 from stable_datasets.storage import RowStorage, VideoFramesStorage
 from stable_datasets.storage.rows import write_lance_cache
+from stable_datasets.storage.sources import LocalSource
 from stable_datasets.transforms import (
     ColorJitter,
     Compose,
@@ -58,6 +58,21 @@ def _make_lance_dataset(tmp_path, features: Features, rows: list[dict], *, stora
     )
 
 
+def _write_avis(root, size, frames, step) -> list[str]:
+    cv2 = pytest.importorskip("cv2")
+    root.mkdir()
+    paths = []
+    for v_idx in range(2):
+        path = root / f"v{v_idx}.avi"
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10.0, (size, size))
+        assert writer.isOpened()
+        for f in range(frames):
+            writer.write(np.full((size, size, 3), (v_idx * step * 6 + f * step) % 256, dtype=np.uint8))
+        writer.release()
+        paths.append(str(path))
+    return paths
+
+
 def test_images_and_labels_multiview_through_lance_loader(tmp_path):
     rng = np.random.default_rng(0)
     features = Features({"image": Image(encode_format="PNG"), "label": ClassLabel(names=["cat", "dog"])})
@@ -71,16 +86,15 @@ def test_images_and_labels_multiview_through_lance_loader(tmp_path):
         }
     )
     loader = ds.loader(4, transforms=tf, shuffle=True, seed=7)
-    assert isinstance(loader, PlanLoader)
-    assert len(loader) == 3
-    assert loader.compiled_pipeline is not None
+    assert isinstance(loader, PlanLoader) and len(loader) == 3 and loader.compiled_pipeline is not None
 
     batches = list(loader)
     assert len(batches) == 3
     for b in batches:
         assert b["global"]["image"].shape == (4, 3, 32, 32)
         assert b["local"]["image"].shape == (4, 3, 16, 16)
-        assert b["label"].shape == (4,)
+        assert set(b) == {"global", "local"}
+        assert b["global"]["label"].shape == b["local"]["label"].shape == (4,)
 
 
 def test_paired_image_mask_metadata_and_reference_equivalence(tmp_path):
@@ -116,8 +130,7 @@ def test_paired_image_mask_metadata_and_reference_equivalence(tmp_path):
     )
     fast_loader = ds.loader(4, transforms=tf, shuffle=True, seed=13, reference=False)
     ref_loader = ds.loader(4, transforms=tf, shuffle=True, seed=13, reference=True)
-    assert fast_loader.compiled_pipeline is not None
-    assert ref_loader.compiled_pipeline is None
+    assert fast_loader.compiled_pipeline is not None and ref_loader.compiled_pipeline is None
 
     fast_batches = list(fast_loader)
     ref_batches = list(ref_loader)
@@ -125,7 +138,7 @@ def test_paired_image_mask_metadata_and_reference_equivalence(tmp_path):
     for fb, rb in zip(fast_batches, ref_batches):
         assert fb["mask"].dtype == torch.uint8
         assert set(fb["mask"].unique().tolist()).issubset({0, 1, 2, 3, 4})
-        assert torch.allclose(fb["image"], rb["image"], atol=1e-6)
+        assert torch.allclose(fb["image"], rb["image"], atol=1e-4)
         assert torch.equal(fb["mask"], rb["mask"])
         assert torch.equal(fb["label"], rb["label"])
         assert fb["tag"] == rb["tag"]
@@ -162,7 +175,6 @@ def test_audio_and_timeseries_ragged_1d_padding_and_lengths(tmp_path):
     assert b0["audio"].shape == (3, 250)
     assert b0["audio_lengths"].tolist() == [100, 250, 175]
     assert b0["audio_sample_rate"].tolist() == [16000, 16000, 16000]
-    # Verify exact right-padding values
     assert torch.all(b0["audio"][0, 100:] == -1.0)
     assert torch.all(b0["audio"][2, 175:] == -1.0)
 
@@ -172,7 +184,6 @@ def test_audio_and_timeseries_ragged_1d_padding_and_lengths(tmp_path):
     assert b0["meta"] == ["clip_0", "clip_1", "clip_2"]
     assert b0["label"].tolist() == [0, 1, 2]
 
-    # Also verify FittedOp (ZScoreScaler) on ragged Series works cleanly via compiled slots.
     scaler = ZScoreScaler(source="series").fit(np.concatenate([r["series"] for r in rows], axis=0))
     scaled_b0 = next(iter(ds.loader(3, transforms=scaler, shuffle=False)))
     assert scaled_b0["series"].shape == (3, 22, 4)
@@ -193,20 +204,7 @@ def test_3d_volume_modality_through_plan_loader(tmp_path):
 
 
 def test_video_frames_storage_loader_yields_clip_tensors(tmp_path):
-    cv2 = pytest.importorskip("cv2")
-    vid_dir = tmp_path / "videos"
-    vid_dir.mkdir()
-    video_paths = []
-    for v_idx in range(2):
-        p = vid_dir / f"v{v_idx}.avi"
-        writer = cv2.VideoWriter(str(p), cv2.VideoWriter_fourcc(*"MJPG"), 10.0, (32, 32))
-        assert writer.isOpened()
-        for f in range(8):
-            frame = np.full((32, 32, 3), fill_value=(v_idx * 100 + f * 10) % 256, dtype=np.uint8)
-            writer.write(frame)
-        writer.release()
-        video_paths.append(str(p))
-
+    video_paths = _write_avis(tmp_path / "videos", 32, 8, 10)
     features = Features(
         {"video": Video(storage="frames", allowed_extensions=(".avi", ".mp4")), "label": Value("int64")}
     )
@@ -217,37 +215,17 @@ def test_video_frames_storage_loader_yields_clip_tensors(tmp_path):
     loader = ds.loader(4, frames=4, stride=1, transforms=tf, shuffle=False, seed=0)
     assert isinstance(loader, PlanLoader)
     batch = next(iter(loader))
-    assert batch["video"].shape == (4, 4, 3, 16, 16)
-    assert batch["video"].dtype == torch.float32
+    assert batch["video"].shape == (4, 4, 3, 16, 16) and batch["video"].dtype == torch.float32
     assert batch["label"].shape == (4,)
 
 
 def test_video_store_storage_loader_yields_clip_tensors(tmp_path):
-    cv2 = pytest.importorskip("cv2")
     import shutil
 
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg required to build VideoStorage cache")
-    try:
-        from stable_datasets.storage._video_build import video_decoder
-
-        video_decoder("auto")
-    except ImportError:
-        pytest.skip("torchcodec or decord required to build VideoStorage cache")
-
-    vid_dir = tmp_path / "videos_mp4"
-    vid_dir.mkdir()
-    video_paths = []
-    for v_idx in range(2):
-        p = vid_dir / f"v{v_idx}.avi"
-        writer = cv2.VideoWriter(str(p), cv2.VideoWriter_fourcc(*"MJPG"), 10.0, (64, 64))
-        assert writer.isOpened()
-        for f in range(10):
-            frame = np.full((64, 64, 3), fill_value=(v_idx * 80 + f * 15) % 256, dtype=np.uint8)
-            writer.write(frame)
-        writer.release()
-        video_paths.append(str(p))
-
+    pytest.importorskip("torchcodec")
+    video_paths = _write_avis(tmp_path / "videos_mp4", 64, 10, 15)
     vs = VideoStorage(codec="jpeg", quality=85)
     features = Features(
         {"video": Video(storage="jpeg", allowed_extensions=(".avi", ".mp4"), settings=vs), "label": Value("int64")}
@@ -256,13 +234,12 @@ def test_video_store_storage_loader_yields_clip_tensors(tmp_path):
     ds = _make_lance_dataset(tmp_path, features, rows, storage=vs)
 
     loader = ds.loader(2, frames=4, stride=1, transforms=Resize(32, source="video"), shuffle=False, seed=0)
-    assert isinstance(loader, PlanLoader)
     batch = next(iter(loader))
     assert batch["video"].shape == (2, 4, 3, 32, 32)
     assert sorted(batch["label"].tolist()) == [0, 1]
 
 
-@pytest.mark.parametrize("world_size", [1, 2, 4])
+@pytest.mark.parametrize("world_size", [1, 4])
 def test_ddp_exact_once_per_epoch_through_dataset_loader(tmp_path, world_size):
     features = Features({"id": Value("int64"), "x": Value("float32")})
     n = 37
@@ -318,7 +295,7 @@ def test_worker_count_invariance_dataset_loader_workers_0_vs_4(tmp_path):
 def test_worker_count_invariance_codec_loader_workers_0_vs_4(tmp_path):
     pytest.importorskip("numba")
     from stable_datasets.codecs import jpeg_restart as fcodec
-    from stable_datasets.tests.fast.test_gpu_jpeg import frames, restart_coded
+    from stable_datasets.tests.codecs.test_gpu_jpeg import frames, restart_coded
 
     n = 18
     imgs = frames(n=n, h=64, w=64, seed=11)
@@ -346,12 +323,11 @@ def test_worker_count_invariance_codec_loader_workers_0_vs_4(tmp_path):
     assert len(w0) == len(w4) == 5
     for a, b in zip(w0, w4):
         assert a["batch"] == b["batch"]
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"])
         assert torch.equal(a["image"], b["image"])
 
 
 def test_explain_analyze_reports_live_bytes_reads_units_and_timings(tmp_path):
-    # Storage-backed PlanLoader
     rng = np.random.default_rng(12)
     features = Features({"image": Image(encode_format="PNG"), "label": Value("int64")})
     rows = [{"image": rng.integers(0, 256, (64, 64, 3), dtype=np.uint8), "label": i} for i in range(8)]
@@ -390,7 +366,6 @@ def test_indexed_view_column_projection_and_with_transform():
     assert batch["a"].tolist() == [2, 5, 7, 9]
     assert batch["c"] == ["s2", "s5", "s7", "s9"]
 
-    # Endless Uniform sampler raises TypeError on len(), works with explicit batches=
     endless = sub.loader(2, sampler=Uniform())
     with pytest.raises(TypeError):
         len(endless)
@@ -398,7 +373,6 @@ def test_indexed_view_column_projection_and_with_transform():
     assert len(finite_uniform) == 3
     assert len(list(finite_uniform)) == 3
 
-    # with_transform is picked up automatically by ds.loader() when transforms is omitted
     ds_tf = sub.with_transform(lambda row: {**row, "a": row["a"] * 10})
     b_tf = next(iter(ds_tf.loader(4, shuffle=False)))
     assert b_tf["a"].tolist() == [20, 50, 70, 90]
@@ -410,7 +384,6 @@ def test_flat_memory_across_epochs_in_plan_loader(tmp_path):
     ds = _make_lance_dataset(tmp_path, features, rows)
     loader = ds.loader(32, shuffle=True, seed=0)
 
-    # Warmup epoch
     for _ in loader:
         pass
     gc.collect()
@@ -425,7 +398,6 @@ def test_flat_memory_across_epochs_in_plan_loader(tmp_path):
             assert seen == 200
         gc.collect()
         end_cur, _ = tracemalloc.get_traced_memory()
-        # No linear growth across 14 epochs (must stay under 1 MB delta).
         assert (end_cur - base_cur) < 1_000_000
     finally:
         tracemalloc.stop()

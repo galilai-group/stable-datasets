@@ -7,19 +7,6 @@ core.*
 *.jpg
 !docs/source/datasets/teasers/*.jpg
 *.mp4
-figures/
-!benchmarks/figures/
-!benchmarks/figures/*.py
-!benchmarks/figures/*.tex
-!benchmarks/figures/*.csv
-!benchmarks/figures/dataset_samples/
-!benchmarks/figures/dataset_samples/*.tex
-!benchmarks/figures/dataset_samples/*.csv
-benchmarks/figures/dataset_samples/*.png
-benchmarks/analysis/*.csv
-benchmarks/analysis/*.tex
-old_experiments/
-toy_experiments/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -214,7 +201,6 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 
-
 node_modules/
 
 # custom
@@ -232,31 +218,10 @@ requirements_frozen*.txt
 # W&B result cache
 .result_cache/
 
-profiling/writeup/
-profiling/slurm/logs/
-profiling/slurm/**/*.out
-profiling/slurm/**/*.err
-
-benchmark_*.out
-benchmark_*.err
-
-
 .codex
-.git.broken.bak
 
 benchmarks/results/**
 
-benchmarks/analysis/*.sbatch
-benchmarks/analysis/*.csv
-benchmarks/analysis/*.md
-
-profiling/archive
-profiling/results
-profiling/slurm
-profiling/writeup
-profiling-old/
-intraclass_variation/
-
 # C helpers built in place (pip install -e)
 stable_datasets/codecs/_*.so
-stable_datasets/sources/_*.so
+stable_datasets/storage/sources/_*.so

@@ -106,8 +106,8 @@ def _min_scale_ratios_for_node(node: Any, params: Any, in_shapes: np.ndarray) ->
         crop_w = np.maximum(boxes[:, 3] - boxes[:, 1], 0.0)
         return np.minimum(crop_h / float(out_h), crop_w / float(out_w))
     if isinstance(node, Resize):
-        out_h, out_w = (node.size, node.size) if isinstance(node.size, int) else (node.size[0], node.size[1])
-        return np.minimum(in_shapes[:, 0] / float(out_h), in_shapes[:, 1] / float(out_w))
+        out = node.out_shape({}, np.rint(in_shapes).astype(np.int64))
+        return np.minimum(in_shapes[:, 0] / out[:, 0], in_shapes[:, 1] / out[:, 1])
     if isinstance(node, MultiView):
         branch_params = params["branches"]
         ratios = np.full(n, np.inf, dtype=np.float64)
@@ -179,7 +179,7 @@ class RestartJpeg:
         return hash((self.name, self.dct_scale))
 
     def decode_signature(self) -> tuple[str, str]:
-        """Exact Site-1 ``FAST`` signature for this codec configuration."""
+        """Exact decode-stage ``FAST`` signature for this codec configuration."""
         return ("regions", self.dct_scale)
 
     @property
@@ -232,8 +232,8 @@ class RestartJpeg:
         Honors ``dct_scale`` (or ``self.dct_scale`` when called on an instance). ``"auto"`` resolves to ``"1/1"``
         here because no target transform size is known at the raw unit-decode boundary.
         """
-        from ..fast.gpu_jpeg import color_np, decode_mcus_np, idct_np, pixels_scaled_np
-        from ..fast.gpu_jpeg import header as parse
+        from .gpu_jpeg import color_np, decode_mcus_np, idct_np, pixels_scaled_np
+        from .gpu_jpeg import header as parse
 
         eff = normalize_dct_scale(dct_scale if dct_scale is not None else (None if self is None else self.dct_scale))
         scale = DCT_SCALE_DENOM.get(eff, 1)
@@ -265,7 +265,7 @@ class RestartJpeg:
         raw = np.asarray(jpeg, np.uint8)
         if eff == "auto":
             if target_size is not None:
-                from ..fast.gpu_jpeg import header as parse
+                from .gpu_jpeg import header as parse
 
                 hdr = parse(raw)
                 eff = choose_dct_scale(hdr["size"], target_size)
@@ -313,9 +313,9 @@ class RestartJpeg:
         target_size: int | Sequence[int] | None = None,
     ) -> np.ndarray:
         """Only the MCUs under ``box = (y0, x0, y1, x1)``, decoded and cropped to it: the reference for partial
-        decoding (fast.gpu_jpeg's numpy path; libjpeg-turbo's pixels with plain chroma upsampling at ``1/1``,
+        decoding (codecs.gpu_jpeg's numpy path; libjpeg-turbo's pixels with plain chroma upsampling at ``1/1``,
         and reduced-size 4x4/2x2/1x1 IDCT at ``1/2``/``1/4``/``1/8``)."""
-        from ..fast.gpu_jpeg import color_np, decode_mcus_np, header, idct_np, mcu_offsets, pixels_scaled_np
+        from .gpu_jpeg import color_np, decode_mcus_np, header, idct_np, mcu_offsets, pixels_scaled_np
 
         data = np.asarray(jpeg, np.uint8)
         hdr = header(data)

@@ -7,13 +7,11 @@ from pathlib import PurePosixPath
 import numpy as np
 from scipy.io import arff
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Series, Value, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Series, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
-
-def _decode_label(raw) -> str:
-    return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+from ._arff import label_name
 
 
 class UCRUnivariate(BaseDatasetBuilder):
@@ -49,9 +47,6 @@ class UCRUnivariate(BaseDatasetBuilder):
                     "dataset": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -76,18 +71,15 @@ class UCRUnivariate(BaseDatasetBuilder):
                 if "__MACOSX" in path.parts or not path.name.endswith(arff_suffix):
                     continue
                 dataset_name = path.parent.name
-                try:
-                    text = io.StringIO(archive.read(member).decode("utf-8", errors="replace"))
-                    records, meta = arff.loadarff(text)
-                    fields = list(meta.names())
-                    arff_datasets.add(dataset_name)
-                    for row in records:
-                        vals = np.asarray([row[f] for f in fields[:-1]], dtype=np.float32)[:, None]
-                        label = _decode_label(row[fields[-1]])
-                        yield (idx, {"series": vals, "label": label, "dataset": dataset_name})
-                        idx += 1
-                except Exception:
-                    continue
+                text = io.StringIO(archive.read(member).decode("utf-8", errors="replace"))
+                records, meta = arff.loadarff(text)
+                fields = list(meta.names())
+                arff_datasets.add(dataset_name)
+                for row in records:
+                    vals = np.asarray([row[f] for f in fields[:-1]], dtype=np.float32)[:, None]
+                    label = label_name(row[fields[-1]])
+                    yield (idx, {"series": vals, "label": label, "dataset": dataset_name})
+                    idx += 1
 
             for member in names:
                 path = PurePosixPath(member)
@@ -96,19 +88,16 @@ class UCRUnivariate(BaseDatasetBuilder):
                 dataset_name = path.parent.name
                 if dataset_name in arff_datasets:
                     continue
-                try:
-                    arr = np.genfromtxt(io.BytesIO(archive.read(member)))
-                    if arr.ndim == 1:
-                        arr = arr[None, :]
-                    for row in arr:
-                        yield (
-                            idx,
-                            {
-                                "series": np.asarray(row[1:], dtype=np.float32)[:, None],
-                                "label": str(int(row[0])),
-                                "dataset": dataset_name,
-                            },
-                        )
-                        idx += 1
-                except Exception:
-                    continue
+                arr = np.genfromtxt(io.BytesIO(archive.read(member)))
+                if arr.ndim == 1:
+                    arr = arr[None, :]
+                for row in arr:
+                    yield (
+                        idx,
+                        {
+                            "series": np.asarray(row[1:], dtype=np.float32)[:, None],
+                            "label": str(int(row[0])),
+                            "dataset": dataset_name,
+                        },
+                    )
+                    idx += 1

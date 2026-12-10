@@ -1,43 +1,30 @@
-import io
-import tarfile
-
 import numpy as np
-from PIL import Image
 
-import stable_datasets.utils as utils
 from stable_datasets.images import CINIC10
-
-
-def _png_bytes(mode, color):
-    buf = io.BytesIO()
-    Image.new(mode, (32, 32), color).save(buf, format="PNG")
-    return buf.getvalue()
+from stable_datasets.tests.images._contract import image_bytes, offline_kwargs, patch_download, write_tar
 
 
 def _write_synthetic_archive(path):
     """Write a tiny archive with the CINIC-10 layout, including a top-level file the builder must skip."""
-    members = {
-        "README.md": b"not an image",
-        "train/airplane/cifar10-train-1.png": _png_bytes("RGB", (255, 0, 0)),
-        "train/airplane/n02691156_1.png": _png_bytes("RGB", (0, 255, 0)),
-        "train/truck/n04467665_2.png": _png_bytes("L", 128),  # grayscale ImageNet image
-        "valid/cat/cifar10-test-7.png": _png_bytes("RGB", (0, 0, 255)),
-        "test/ship/n04147183_3.png": _png_bytes("RGB", (9, 9, 9)),
-        "test/ship/cifar10-test-8.png": _png_bytes("RGB", (8, 8, 8)),
-    }
-    with tarfile.open(path, "w:gz") as tar:
-        for name, data in members.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
+    return write_tar(
+        path,
+        {
+            "README.md": b"not an image",
+            "train/airplane/cifar10-train-1.png": image_bytes("RGB", (32, 32), "PNG", color=(255, 0, 0)),
+            "train/airplane/n02691156_1.png": image_bytes("RGB", (32, 32), "PNG", color=(0, 255, 0)),
+            "train/truck/n04467665_2.png": image_bytes("L", (32, 32), "PNG", color=128),  # grayscale ImageNet image
+            "valid/cat/cifar10-test-7.png": image_bytes("RGB", (32, 32), "PNG", color=(0, 0, 255)),
+            "test/ship/n04147183_3.png": image_bytes("RGB", (32, 32), "PNG", color=(9, 9, 9)),
+            "test/ship/cifar10-test-8.png": image_bytes("RGB", (32, 32), "PNG", color=(8, 8, 8)),
+        },
+        "w:gz",
+    )
 
 
 def test_cinic10_parses_archive_layout(tmp_path, monkeypatch):
-    archive = tmp_path / "CINIC-10.tar.gz"
-    _write_synthetic_archive(archive)
-    monkeypatch.setattr(utils, "bulk_download", lambda infos, dest_folder: [archive for _ in infos])
+    patch_download(monkeypatch, _write_synthetic_archive(tmp_path / "CINIC-10.tar.gz"))
 
-    ds = CINIC10(processed_cache_dir=tmp_path / "processed", download_dir=tmp_path / "raw")
+    ds = CINIC10(**offline_kwargs(tmp_path))
     assert {name: len(split) for name, split in ds.items()} == {"train": 3, "validation": 1, "test": 2}
 
     train = ds["train"]
@@ -62,10 +49,7 @@ def test_cinic10_dataset():
 
     sample = train[0]
     assert set(sample.keys()) == {"image", "label", "origin"}
-    assert isinstance(sample["image"], Image.Image)
-    image_np = np.array(sample["image"])
-    assert image_np.shape == (32, 32, 3), f"Image should have shape (32, 32, 3), got {image_np.shape}."
-    assert image_np.dtype == np.uint8
+    assert np.array(sample["image"]).shape == (32, 32, 3)
     assert train.features["origin"].names == ["cifar10", "imagenet"]
 
     # Every split has 9,000 images per class, 20,000 from CIFAR-10 and 70,000 from ImageNet.
@@ -76,5 +60,3 @@ def test_cinic10_dataset():
         origins = ds.column("origin")
         assert np.bincount(labels, minlength=10).tolist() == [9000] * 10, split
         assert np.bincount(origins, minlength=2).tolist() == [20000, 70000], split
-
-    assert tuple(train.with_format("torch")[0]["image"].shape) == (3, 32, 32)

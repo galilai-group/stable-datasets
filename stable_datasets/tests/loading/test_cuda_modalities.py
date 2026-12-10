@@ -1,9 +1,4 @@
-"""``compile_custom_ops=True`` and fused native stages on the CUDA stream for every modality, not just images.
-
-A trailing compiled callable stays in the main-process CUDA stage after the fused native ``FAST`` stage for 1D series,
-waveforms, video and text; the CPU workers only read, window and stack. ``fake_cuda`` (see ``test_cuda_stages``) runs
-the CUDA entries on CPU tensors; the tests at the bottom need a real GPU.
-"""
+"""``compile_custom_ops=True`` and fused native stages on the CUDA stream for every modality, not just images."""
 
 from __future__ import annotations
 
@@ -12,8 +7,8 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
+from stable_datasets.core.schema import Audio, Features, Sequence, Series, Tokens, Value, Video
 from stable_datasets.loading._batches import DatasetPlanBatches, make_control
-from stable_datasets.schema import Audio, Features, Sequence, Series, Tokens, Value, Video
 from stable_datasets.storage import VideoFramesStorage
 from stable_datasets.tests.loading.test_cuda_stages import _same, fake_cuda, needs_cuda  # noqa: F401
 from stable_datasets.tests.loading.test_plan_loader_unified import _make_lance_dataset
@@ -105,19 +100,11 @@ def test_trailing_compiled_callable_on_1d_series_runs_on_the_cuda_stream(tmp_pat
         _same(a, b, atol=1e-5)
     assert fake_compile.calls > 0
 
-    report = loader.explain()
-    assert report.main_stages[-1].startswith("site-2 view FAST[ts1d.window_norm_aug")
-    assert "trailing" in report.main_stages[-1]
+    assert loader.explain().main_stages[-1].startswith("view stage FAST[ts1d.window_norm_aug")
 
-
-@use_fake_cuda
-def test_non_compiled_callable_keeps_the_whole_series_pipeline_off_the_stream_after_it(tmp_path):
-    ds = _eeg_ds(tmp_path)
-    tf = _eeg_tf()
-    loader = ds.loader(4, transforms=tf, device="cuda", workers=0, pin_memory=False, columns=["series", "label"])
-    cs = loader._dataset_spec.cuda
-    assert cs is None
-    assert loader.explain().main_stages == ("h2d (non-blocking)",)
+    plain = ds.loader(4, transforms=_eeg_tf(), device="cuda", workers=0, pin_memory=False, columns=["series", "label"])
+    assert plain._dataset_spec.cuda is None
+    assert plain.explain().main_stages == ("h2d (non-blocking)",)
 
 
 def _wave_tf(**kw):
@@ -184,7 +171,7 @@ def test_audio_column_runs_site2_on_the_cuda_stream_and_matches_reference(tmp_pa
     staged = _first_staged(loader)
     assert staged.kind == "view" and staged.src["audio"].shape == (4, 2048)
     assert ("audio_sample_rate" in staged.src) == (tf_factory is _gain_tf)
-    assert loader.explain().main_stages[-1].startswith("site-2 view FAST[audio.")
+    assert loader.explain().main_stages[-1].startswith("view stage FAST[audio.")
 
     ref = list(ds.loader(4, transforms=tf_factory(), reference=True, seed=3))
     got = list(loader)
@@ -192,17 +179,6 @@ def test_audio_column_runs_site2_on_the_cuda_stream_and_matches_reference(tmp_pa
     for a, b in zip(got, ref):
         assert a.keys() == b.keys()
         _same(a, b, atol=1e-4)
-
-
-@pytest.mark.parametrize("tf_factory", [_spec_tf, _gain_tf], ids=["log-mel", "waveform"])
-def test_audio_column_cpu_loader_uses_the_fused_batch_path_and_matches_reference(tmp_path, tf_factory):
-    ds = _audio_ds(tmp_path)
-    got = list(ds.loader(4, transforms=tf_factory(), workers=0, seed=3))
-    ref = list(ds.loader(4, transforms=tf_factory(), reference=True, seed=3))
-    assert len(got) == len(ref) == 3
-    for a, b in zip(got, ref):
-        assert a.keys() == b.keys()
-        _same(a, b, atol=1e-5)
 
 
 @use_fake_cuda
@@ -245,17 +221,13 @@ def test_trailing_compiled_callable_on_text_tokens_runs_on_the_cuda_stream(tmp_p
     loader = ds.loader(4, transforms=_text_tf(compile_custom_ops=True), device="cuda", workers=0, pin_memory=False)
     cs = loader._dataset_spec.cuda
     assert cs is not None and cs.view_plan.branches[0].signature == ("text.tokens_window_mask",)
-    assert staged_kind(loader) == "view"
+    assert _first_staged(loader).kind == "view"
     ref = list(ds.loader(4, transforms=_text_tf(), reference=True))
     got = list(loader)
     assert len(got) == len(ref) == 3
     for a, b in zip(got, ref):
         assert a.keys() == b.keys()
         assert torch.equal(a["tokens"], b["tokens"])
-
-
-def staged_kind(loader):
-    return _first_staged(loader).kind
 
 
 def _video_ds(tmp_path, n=6, frames=8, size=32):

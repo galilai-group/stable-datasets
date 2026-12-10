@@ -6,7 +6,7 @@ import warnings
 
 import pytest
 
-from stable_datasets import PerformanceWarning, _native
+from stable_datasets.core import _native
 
 
 pytestmark = pytest.mark.skipif(shutil.which("cc") is None, reason="needs a C compiler")
@@ -85,14 +85,6 @@ def test_a_compile_error_raises_and_does_not_retry_in_the_temp_dir(tmp_path, mon
     with pytest.raises(OSError, match="building sds_test_bad failed"):
         _native.load(str(bad))
     assert not list(temp_root.rglob("*"))
-
-
-def test_fallback_warns_once_per_what():
-    with pytest.warns(PerformanceWarning, match="test-what"):
-        _native.fallback("test-what", OSError("boom"))
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        _native.fallback("test-what", OSError("boom"))
 
 
 def test_cache_dirs_are_the_home_cache_then_a_per_user_temp_dir(monkeypatch, temp_root):

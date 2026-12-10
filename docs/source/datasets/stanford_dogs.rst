@@ -1,14 +1,6 @@
 Stanford Dogs
 =============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-120-green" alt="Classes: 120">
-   <img src="https://img.shields.io/badge/Size-HxWx3-orange" alt="Image Size: HxWx3">
-   </p>
-
 Overview
 --------
 
@@ -52,33 +44,7 @@ Notes
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.stanford_dogs import StanfordDogs
-
-    # First run will download + prepare cache, then return the split as a HF Dataset
-    ds = StanfordDogs(split="train")
-
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = StanfordDogs(split=None)
-
-    sample = ds[0]
-    print(sample.keys())  # {"image", "label"}
-
-    # Map a label back to its breed name
-    print(ds.info.features["label"].names[sample["label"]])
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
-
-Related Datasets
-----------------
-
-- **CUB-200**: Fine-grained bird species classification
-- **FGVC Aircraft**: Fine-grained aircraft model classification
-- **Cars196**: Fine-grained car model classification
+``StanfordDogs`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

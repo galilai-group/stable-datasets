@@ -1,15 +1,6 @@
 ImageNetV2
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-1000-green" alt="Classes: 1000">
-   <img src="https://img.shields.io/badge/Size-3%20%C3%97%2010%2C000-orange" alt="Size: 3 × 10,000">
-   <img src="https://img.shields.io/badge/Variants-3-red" alt="Variants: 3">
-   </p>
-
 Overview
 --------
 
@@ -120,14 +111,6 @@ Usage Example
             correct += (predictions == batch["label"]).sum().item()
 
     print(f"Top-1 accuracy: {correct / len(ds):.2%}")
-
-Related Datasets
-----------------
-
-- :doc:`imagenet_sketch`: Sketches of the 1,000 ImageNet-1K classes, in the same label space
-- :doc:`tiny_imagenet`: A 200-class, 64×64 subset of ImageNet
-- :doc:`tiny_imagenet_c`: Common corruptions applied to Tiny ImageNet
-- :doc:`cifar10_c`: Common corruptions applied to CIFAR-10
 
 References
 ----------

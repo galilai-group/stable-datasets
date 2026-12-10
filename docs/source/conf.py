@@ -75,7 +75,6 @@ autodoc_mock_imports = [
     "obstore",
     "hydra",
     "omegaconf",
-    "psutil",
     "stable_pretraining",
 ]
 
@@ -91,15 +90,17 @@ def _allow_union_annotations():
 
 _allow_union_annotations()
 
+# A bare ``bytes`` / ``path`` in a type annotation is looked up by suffix, and ``VideoRef.bytes`` / ``Staged.bytes`` (or
+# several ``path`` fields) all match it. Those are attributes, not the builtin the annotation names, so the ambiguity
+# is not a documentation error.
+suppress_warnings = ["ref.python"]
+
 napoleon_google_docstring = True
 napoleon_numpy_docstring = True
 napoleon_include_init_with_doc = True
 napoleon_use_param = True
 napoleon_use_ivar = True
 
-copybutton_exclude = ".linenos, .gp"
-
-templates_path = ["_templates"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
 # how to define macros: https://docs.mathjax.org/en/latest/input/tex/macros.html
@@ -112,9 +113,6 @@ numfig_secnum_depth = 3
 
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
-
-# pygments_style = "tango"
-# pygments_dark_style = "monokai"
 
 pygments_style = "tango"
 pygments_style_dark = "github-dark"
@@ -131,8 +129,6 @@ html_title = "stable-datasets"
 html_theme = "sphinxawesome_theme"
 
 html_theme_options = {
-    # "logo_light": "_static/img/logo-light.svg",
-    # "logo_dark": "_static/img/logo-dark.svg",
     "awesome_external_links": True,
     "show_scrolltop": True,
     "extra_header_link_icons": {

@@ -3,7 +3,7 @@
 import zipfile
 from pathlib import PurePosixPath
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     Audio,
     ClassLabel,
     DatasetInfo,
@@ -14,8 +14,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 from ._audio_utils import wav_bytes_to_audio
 
@@ -74,9 +74,6 @@ class IRMAS(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=("audio", "labels"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

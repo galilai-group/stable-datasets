@@ -1,15 +1,6 @@
 PatchCamelyon
 =============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Binary%20Classification-blue" alt="Task: Binary Classification">
-   <img src="https://img.shields.io/badge/Classes-2-green" alt="Classes: 2">
-   <img src="https://img.shields.io/badge/Size-96x96-orange" alt="Image Size: 96x96">
-   <img src="https://img.shields.io/badge/License-CC0%201.0-lightgrey" alt="License: CC0 1.0">
-   </p>
-
 Overview
 --------
 
@@ -62,15 +53,7 @@ next to the download (about 7.3 GB for ``train``) and removed afterwards.
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import PatchCamelyon
-
-    ds_train = PatchCamelyon(split="train")
-    ds_test = PatchCamelyon(split="test")
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label", "wsi", "coord_x", "coord_y", "tumor_patch"}
+``PatchCamelyon`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

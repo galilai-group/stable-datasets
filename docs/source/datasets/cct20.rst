@@ -1,14 +1,6 @@
 Caltech Camera Traps (CCT20)
 ============================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Wildlife%20Classification-blue" alt="Task: Wildlife Classification">
-   <img src="https://img.shields.io/badge/Classes-15-green" alt="Classes: 15">
-   <img src="https://img.shields.io/badge/Domain-Camera%20Traps-orange" alt="Domain: Camera Traps">
-   </p>
-
 Overview
 --------
 

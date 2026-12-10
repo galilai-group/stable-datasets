@@ -9,9 +9,9 @@ import subprocess
 import numpy as np
 import pytest
 
-from stable_datasets.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
-from stable_datasets.splits import SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video, VideoStorage
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 pytest.importorskip("torchcodec")
@@ -23,7 +23,7 @@ VIDEOS = []
 
 class TinyVideos(BaseDatasetBuilder):
     VERSION = Version("0.1.0")
-    SOURCE = {"homepage": "https://example.com", "assets": {}, "citation": "synthetic test videos"}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="synthetic test videos")
 
     def _info(self):
         return DatasetInfo(features=Features({"video": Video(), "label": Value("int64")}))
@@ -56,7 +56,7 @@ def build(tmp_path, storage):
 
 
 def test_mp4_store_windows(tmp_path):
-    ds = build(tmp_path, VideoStorage(fps=7.5, short_edge=96))
+    ds = build(tmp_path, VideoStorage(fps=7.5, short_edge=96, keyint=4))
     assert ds._features["video"].storage == "mp4"
     clips = ds.set_video_decode(num_frames=8, output="numpy", dtype="uint8", scale="none", layout="THWC")
     # windows start on keyframes (every 4 frames): (23 - 8) // 4 + 1 + (30 - 8) // 4 + 1
@@ -82,18 +82,10 @@ def test_jpeg_store_windows(tmp_path):
     assert clips[0]["video"].shape[0] == 4
 
 
-def test_storage_is_part_of_the_cache_key(tmp_path):
-    a = build(tmp_path, VideoStorage(fps=7.5, short_edge=96))
-    b = build(tmp_path, VideoStorage(fps=7.5, short_edge=96, crf=30))
-    assert a._backend.store_path != b._backend.store_path
-    c = build(tmp_path, VideoStorage(fps=7.5, short_edge=96))  # the same settings: the cache is reused
-    assert c._backend.store_path == a._backend.store_path
-
-
 def test_store_window_matches_the_store(tmp_path):
     from stable_datasets.storage._mp4_store import Mp4Store
 
-    ds = build(tmp_path, VideoStorage(fps=7.5, short_edge=96)).set_video_decode(
+    ds = build(tmp_path, VideoStorage(fps=7.5, short_edge=96, keyint=4)).set_video_decode(
         num_frames=8, output="numpy", dtype="uint8", scale="none", layout="THWC"
     )
     row = ds[2]

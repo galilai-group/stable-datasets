@@ -1,9 +1,9 @@
 import zipfile
 from pathlib import Path
 
-from stable_datasets.schema import BuilderConfig, DatasetInfo, DatasetSource, DownloadInfo, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
+from stable_datasets.core.schema import BuilderConfig, DatasetInfo, DatasetSource, DownloadInfo, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 from ._multi_domain import (
     ensure_rgb,
@@ -95,17 +95,13 @@ class OfficeHome(BaseDatasetBuilder):
                 f"art, clipart, product and real world. Config '{self.config.name}': {self.config.description}"
             ),
             features=multi_domain_features(self.CLASS_NAMES, self.DOMAINS),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list[str]:
         return [Split.TRAIN, Split.TEST]
 
     def _split_generators(self):
-        info = self._normalize_download_info(self._source()["assets"]["archive"], asset_name="archive")
+        info = self._source()["assets"]["archive"]
         download_dir = getattr(self, "_raw_download_dir", None) or _default_dest_folder()
         archive_path = Path(bulk_download([info], dest_folder=download_dir)[0])
         return [

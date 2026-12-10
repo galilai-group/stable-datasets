@@ -11,9 +11,9 @@ from pathlib import Path
 import numpy as np
 from loguru import logger as logging
 
-from .. import _uri
-from ..cache import _CACHE_FORMAT_VERSION, _METADATA_FILE, LanceCacheMeta, _features_fingerprint, _writer_lock
-from ..schema import Features, Video
+from ..core import _uri
+from ..core.cache import _CACHE_FORMAT_VERSION, _METADATA_FILE, LanceCacheMeta, _features_fingerprint, _writer_lock
+from ..core.schema import Features, Video
 from .video_frames import _video_input_to_path
 
 
@@ -63,11 +63,14 @@ def write_video_store_cache(
         if not paths:
             raise ValueError("Cannot build a video store cache from an empty generator.")
         with _writer_lock(cache_dir):
+            if vs.format == "mp4":
+                logging.info(f"VideoStorage resolved: {vs.describe()}")
             if local.exists() and not (local / _METADATA_FILE).exists():
                 shutil.rmtree(local)  # a build interrupted before its metadata: start over
             stats = build_store(
                 paths, cache_dir, short_edge=vs.short_edge, fps=vs.fps, quality=vs.quality, format=vs.format,
-                crf=vs.crf, keyint=vs.keyint, canvas=vs.canvas, cpu=cpu, log=logging.info,
+                preset=vs.preset, crf=vs.crf, keyint=vs.keyint, profile=vs.profile, canvas=vs.canvas, cpu=cpu,
+                log=logging.info,
             )  # fmt: skip
             if stats["failed"] and not skip_corrupt:
                 raise RuntimeError(f"failed on {stats['failed'][0][0]}: {stats['failed'][0][1]}")
@@ -93,7 +96,8 @@ def write_video_store_cache(
                 "schema_fingerprint": _features_fingerprint(features),
                 "store_format": vs.format,
                 "settings": {
-                    k: getattr(vs, k) for k in ("codec", "fps", "short_edge", "crf", "keyint", "canvas", "quality")
+                    k: getattr(vs, k)
+                    for k in ("codec", "preset", "fps", "short_edge", "crf", "keyint", "profile", "canvas", "quality")
                 },
                 "video_column": video_column,
                 "n_videos": len(videos),

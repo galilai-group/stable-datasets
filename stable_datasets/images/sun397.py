@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -14,9 +14,9 @@ from stable_datasets.schema import (
     Features,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 
 class SUN397(BaseDatasetBuilder):
@@ -113,10 +113,6 @@ class SUN397(BaseDatasetBuilder):
                 }
             ),
             description="SUN-397 is a large scene understanding dataset with 397 categories, totaling 108,754 images.",
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _split_generators(self):

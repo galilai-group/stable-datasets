@@ -98,18 +98,22 @@ def test_compiled_pipeline_apply_batch_vision_ops_parity_and_passthrough():
     _assert_matches_per_sample(out_compose, ref_items, atol=1e-5)
 
 
-def test_apply_batch_auto_draws_params_with_rng():
-    torch.manual_seed(1)
-    batch = {"image": torch.rand(6, 3, 48, 48), "label": torch.arange(6)}
-    tf = Compose(RandomResizedCrop(24), Flip(p=0.5), Normalize())
-    compiled = tf.compile()
+def test_uint8_random_resized_crop_on_cpu_resamples_in_one_pass_and_matches_the_float_path(monkeypatch):
+    pytest.importorskip("numba")
+    from stable_datasets.transforms.kernels.views import cpu
 
-    out_a = compiled.apply_batch(batch, rng=np.random.default_rng(123))
-    out_b = compiled.apply_batch(batch, rng=np.random.default_rng(123))
-    out_c = compiled.apply_batch(batch, rng=np.random.default_rng(999))
-    assert torch.equal(out_a["image"], out_b["image"])
-    assert not torch.equal(out_a["image"], out_c["image"])
-    assert torch.equal(out_a["label"], batch["label"])
+    calls = []
+    dense_views = cpu.dense_views
+    monkeypatch.setattr(cpu, "dense_views", lambda *a, **k: calls.append(1) or dense_views(*a, **k))
+    x = torch.randint(0, 256, (6, 3, 96, 80), dtype=torch.uint8, generator=torch.Generator().manual_seed(0))
+    for size, scale in [(32, (0.3, 1.0)), (160, (0.5, 1.0))]:  # shrinks the crops, then enlarges them
+        op = RandomResizedCrop(size, scale=scale)
+        params = {**op.draw(np.random.default_rng(3), np.tile([96, 80], (6, 1))), "_in": np.tile([96, 80], (6, 1))}
+        got = op.apply_batch_tensor(x, params)
+        want = op.apply_batch_tensor(x.float() / 255.0, params)
+        assert got.dtype == torch.float32 and tuple(got.shape) == (6, 3, size, size)
+        torch.testing.assert_close(got, want, atol=1e-4, rtol=0)
+    assert len(calls) == 2
 
 
 def test_apply_batch_patch_mask_and_multiview_and_combinators():
@@ -135,7 +139,8 @@ def test_apply_batch_patch_mask_and_multiview_and_combinators():
     mv_out = mv_named.apply_batch(batch, mv_params)
     assert mv_out["g"]["image"].shape == (6, 3, 32, 32)
     assert mv_out["l"]["image"].shape == (6, 3, 16, 16)
-    assert torch.equal(mv_out["label"], batch["label"])
+    assert set(mv_out) == {"g", "l"}
+    assert torch.equal(mv_out["g"]["label"], batch["label"]) and torch.equal(mv_out["l"]["label"], batch["label"])
     _assert_matches_per_sample(mv_out, _reference_per_sample(mv_named, batch, mv_params), atol=1e-5)
 
     # RandomApply & RandomChoice

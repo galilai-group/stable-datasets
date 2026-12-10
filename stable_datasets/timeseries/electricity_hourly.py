@@ -2,8 +2,8 @@ import zipfile
 
 import numpy as np
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _URL = "https://zenodo.org/records/4656140/files/electricity_hourly_dataset.zip?download=1"
@@ -48,9 +48,6 @@ class ElectricityHourly(BaseDatasetBuilder):
                     "start": Value("string"),
                 }
             ),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

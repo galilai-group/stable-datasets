@@ -1,14 +1,6 @@
 Fruits-360
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-274-green" alt="Classes: 274">
-   <img src="https://img.shields.io/badge/Size-100x100-orange" alt="Image Size: 100x100">
-   </p>
-
 Overview
 --------
 
@@ -48,25 +40,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.fruits360 import Fruits360
-
-    # First run will download + prepare cache, then return the split as a HF Dataset
-    ds_train = Fruits360(split="train")
-    ds_test = Fruits360(split="test")
-
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = Fruits360(split=None)
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label"}
-    print(ds_train.info.features["label"].int2str(sample["label"]))  # e.g. "Almonds 1"
-
-    # Optional: make it PyTorch-friendly
-    ds_train_torch = ds_train.with_format("torch")
+``Fruits360`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

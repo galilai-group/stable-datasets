@@ -1,9 +1,4 @@
-"""CUDA scenarios: multi-epoch loops, early-break teardown, preemption resume, ``MultiView`` and ``PatchMask``.
-
-Skipped on hosts without a CUDA GPU; ``pytest -m gpu`` runs them where there is one. The CPU loader (``workers=0``)
-is the oracle: its sampling and augmentation draws are the CUDA loader's (they are made per sample on the CPU), so the
-ids and masks must match exactly and the GPU-fused views to within the fused kernels' rounding.
-"""
+"""CUDA scenarios: multi-epoch loops, early-break teardown, preemption resume, ``MultiView`` and ``PatchMask``."""
 
 from __future__ import annotations
 
@@ -52,7 +47,6 @@ def _compare_epoch(got, want, what):
     S.assert_samples_close(S.samples(got), S.samples(want), atol=ATOL, what=what)
 
 
-# -- multi-epoch training --------------------------------------------------------------------------------------------
 def test_cuda_multi_epoch_training_loop_matches_the_cpu_oracle(image_ds, make_loader):
     loader = make_loader(image_ds, BS, transforms=S.aug_tf(16), device="cuda", workers=2, **_kw())
     oracle = make_loader(image_ds, BS, transforms=S.aug_tf(16), workers=0, **_kw())
@@ -74,7 +68,6 @@ def test_cuda_multi_epoch_training_loop_matches_the_cpu_oracle(image_ds, make_lo
     assert reserved[-1] <= reserved[1] * 1.05 + (1 << 20), f"reserved CUDA memory grows with epochs: {reserved}"
 
 
-# -- early break --------------------------------------------------------------------------------------------------------
 def test_cuda_early_break_teardown_is_repeatable_and_leaves_no_workers(image_ds, make_loader, capfd):
     for _ in range(3):
         loader = make_loader(image_ds, BS, transforms=S.aug_tf(16), device="cuda", workers=2, **_kw())
@@ -96,7 +89,6 @@ def test_cuda_early_break_teardown_is_repeatable_and_leaves_no_workers(image_ds,
     assert "terminate called" not in capfd.readouterr().err
 
 
-# -- preemption resume ---------------------------------------------------------------------------------------------------
 def test_cuda_preemption_resume_across_a_batch_size_and_worker_change(image_ds, make_loader):
     tf = S.aug_tf
     want = S.drain(make_loader(image_ds, BS, transforms=tf(16), workers=0, **_kw()))
@@ -126,13 +118,12 @@ def test_cuda_preemption_resume_across_a_batch_size_and_worker_change(image_ds, 
     assert S.batch_ids(again) != S.batch_ids(want), "epoch 1 has its own order"
 
 
-# -- MultiView and PatchMask ---------------------------------------------------------------------------------------------
 def test_cuda_dino_multiview_two_global_six_local(image_ds, make_loader):
     loader = make_loader(image_ds, BS, transforms=S.dino_tf(24, 12), device="cuda", workers=2, **_kw())
     got = []
     for batch in loader:
         assert _on_gpu(batch)
-        n = len(batch["id"])
+        n = len(S.ids_of(batch))
         shapes = [tuple(v["image"].shape) for v in batch["views"]]
         assert shapes == [(n, 3, 24, 24)] * 2 + [(n, 3, 12, 12)] * 6
         got.append(S.to_cpu(batch))

@@ -1,11 +1,7 @@
 import numpy as np
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import (
-    BaseDatasetBuilder,
-    _default_dest_folder,
-    bulk_download,
-)
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 
 class KMNIST(BaseDatasetBuilder):
@@ -59,9 +55,6 @@ class KMNIST(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):
@@ -70,7 +63,7 @@ class KMNIST(BaseDatasetBuilder):
         images = data["arr_0"]
 
         # Load labels from separate file
-        image_asset = self._normalize_download_info(self.SOURCE["assets"][split], asset_name=split)
+        image_asset = self.SOURCE["assets"][split]
         label_url = image_asset.url.replace("-imgs.npz", "-labels.npz")
         download_dir = getattr(self, "_raw_download_dir", None)
         if download_dir is None:

@@ -1,7 +1,7 @@
 import csv
 import zipfile
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -11,8 +11,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 from ._audio_utils import wav_bytes_to_series
 
@@ -52,17 +52,14 @@ class BirdVoxDCASE20k(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
         source = self._source()
         audio_path, metadata_path = bulk_download(
             [
-                self._normalize_download_info(source["assets"]["audio"], asset_name="audio"),
-                self._normalize_download_info(source["assets"]["metadata"], asset_name="metadata"),
+                source["assets"]["audio"],
+                source["assets"]["metadata"],
             ],
             dest_folder=self._raw_download_dir,
         )

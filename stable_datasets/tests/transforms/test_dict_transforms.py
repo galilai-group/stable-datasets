@@ -22,19 +22,6 @@ def _make_sample(seed=0, h=96, w=128):
     }
 
 
-def test_no_legacy_stable_pretraining_shims():
-    forbidden = [
-        "PILGaussianBlur",
-        "ControlledTransform",
-        "RoundRobinMultiViewTransform",
-        "RepeatedRandomSampler",
-        "ToImage",
-        "RGB",
-    ]
-    for name in forbidden:
-        assert not hasattr(T, name), f"Legacy shim {name} must not exist in stable_datasets.transforms"
-
-
 def test_dict_in_dict_out_flat_and_dotted_paths_do_not_mutate_input():
     sample = _make_sample()
     orig_img = sample["image"].clone()

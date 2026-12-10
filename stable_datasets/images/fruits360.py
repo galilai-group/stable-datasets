@@ -1,8 +1,8 @@
 import zipfile
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 # The upstream repository is updated in place, so pin a commit (README version 2026.10.18.2).
@@ -45,9 +45,6 @@ class Fruits360(BaseDatasetBuilder):
             description="""Fruits-360 contains 100x100 RGB images of fruits, vegetables, nuts, seeds and mushrooms
                 on a white background, across 274 classes where varieties of the same fruit are distinct classes.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._labels())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

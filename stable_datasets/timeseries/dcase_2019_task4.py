@@ -5,7 +5,7 @@ import io
 import zipfile
 from collections import defaultdict
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     Audio,
     DatasetInfo,
     DatasetSource,
@@ -15,8 +15,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 from ._audio_utils import wav_bytes_to_audio
 
@@ -57,9 +57,6 @@ class DCASE2019Task4(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=("audio", "event_labels"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

@@ -8,7 +8,7 @@
              (``RestartJpeg(dct_scale=...)``, ``ColorJitter(contrast_pivot="view")``).
 ``"approx"`` ``"exact"`` plus the two documented approximations: reduced-size JPEG DCT decode (``dct_scale="auto"``
              picks ``1/2``, ``1/4`` or ``1/8`` per sample) when the codec leaves ``dct_scale`` at ``"1/1"``, and the
-             C2 view-level contrast pivot (``ColorJitter(contrast_pivot="view")``) in front of a sparse
+             view-level contrast pivot (``ColorJitter(contrast_pivot="view")``) in front of a sparse
              ``PatchMask``.
 ``"off"``    the pure reference path (full-record decode, reference decode, ``Op.apply`` views): what
              ``reference=True`` means. ``dct_scale="auto"`` becomes ``"1/1"``; a fixed ``dct_scale`` is a decode
@@ -18,9 +18,9 @@
 Rules for ``disable`` (each applies on top of ``"exact"`` or ``"approx"``):
 
 * ``"dct_downscale"``: decode at full resolution (``dct_scale="1/1"``), even when the codec asks for less;
-* ``"sparse_c2_pivot"``: every ``ColorJitter`` uses the exact full-image contrast pivot (``contrast_pivot="image"``);
+* ``"sparse_contrast_pivot"``: every ``ColorJitter`` uses the exact full-image contrast pivot (``contrast_pivot="image"``);
 * ``"sparse_decode"``: plan whole base images instead of only the MCUs the views read (no partial decode);
-* ``"fused_views"``: run the transform chain through the reference ``Op.apply`` instead of fused Site-2 views (the
+* ``"fused_views"``: run the transform chain through the reference ``Op.apply`` instead of fused views (the
   decode stays on its fast path; on CUDA the whole batch is then produced by the CPU workers).
 
 ``reference=True`` is the same as ``optimize="off"``.
@@ -36,7 +36,7 @@ from typing import Any, Literal
 
 OptimizeMode = Literal["exact", "approx", "off"]
 MODES: tuple[str, ...] = ("exact", "approx", "off")
-RULES: tuple[str, ...] = ("dct_downscale", "sparse_c2_pivot", "sparse_decode", "fused_views")
+RULES: tuple[str, ...] = ("dct_downscale", "sparse_contrast_pivot", "sparse_decode", "fused_views")
 DEFAULT_MODE = "exact"
 
 
@@ -72,7 +72,7 @@ class Optimization:
         """The pivot of a ``ColorJitter`` with ``contrast > 0`` configured with ``pivot``."""
         if self.off:
             return pivot
-        if "sparse_c2_pivot" in self.disable:
+        if "sparse_contrast_pivot" in self.disable:
             return "image"
         if self.mode == "approx" and pivot == "image" and sparse_follows:
             return "view"
@@ -84,7 +84,7 @@ class Optimization:
 
         if not isinstance(chain, Node) or self.off:
             return chain
-        if self.mode == "exact" and "sparse_c2_pivot" not in self.disable:
+        if self.mode == "exact" and "sparse_contrast_pivot" not in self.disable:
             return chain
         return chain.rewrite(self._rewrite_compose)
 
@@ -101,7 +101,7 @@ class Optimization:
             sparse = False
             for nxt in ops[i + 1 :]:
                 if isinstance(nxt, PatchMask):
-                    sparse = not nxt.is_tubelet
+                    sparse = nxt.overwrites and not nxt.is_tubelet
                     break
                 if not (isinstance(nxt, Flip) or getattr(nxt, "pointwise", False)):
                     break

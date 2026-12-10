@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Literal
@@ -9,7 +10,7 @@ from typing import Any, Literal
 import numpy as np
 
 from ..regions import Regions
-from .base import Op, _broadcast_batch_param, _is_torch_tensor, _sizes, device_param
+from .base import Op, _broadcast_batch_param, _is_torch_tensor, _sizes, device_param, to_unit_float
 
 
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
@@ -80,7 +81,7 @@ class ColorJitter(Op):
     ``contrast_pivot`` controls how the Rec.601 luma contrast mean is computed:
 
     - ``"image"`` (default, exact): mean over each full image / frame ``(H, W)``.
-    - ``"view"`` (C2 approximation for sparse patches / multi-frame clips): mean over the visible view
+    - ``"view"`` (an approximation for sparse patches / multi-frame clips): mean over the visible view
       (kept patches when combined with ``PatchMask``, or all frames ``(T, H, W)`` for dense clips), enabling
       sparse partial MCU decoding even when ``contrast > 0``.
     """
@@ -122,7 +123,7 @@ class ColorJitter(Op):
         return out
 
     def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
-        # Zero-contrast jitter is strictly pointwise; C2 contrast_pivot="view" only reads kept patches.
+        # Zero-contrast jitter is strictly pointwise; contrast_pivot="view" only reads kept patches.
         if self.contrast == 0.0 or (self.contrast_pivot == "view" and downstream.kind == "sparse_patches"):
             return downstream.clip(shapes)
         return Regions.full(shapes)
@@ -275,9 +276,20 @@ class Grayscale(Op):
         return ("Grayscale", self.p)
 
 
+def _uint8_level(threshold: float) -> int:
+    """The smallest uint8 level whose ``level / 255`` is ``>= threshold``."""
+    return math.ceil(threshold * 255 - 1e-6)
+
+
 @dataclass(frozen=True)
 class Solarize(Op):
-    """Invert pixels ``>= threshold`` with probability ``p`` (``1 - x`` for float, ``255 - x`` for uint8)."""
+    """Invert pixels ``>= threshold`` with probability ``p`` (``1 - x`` for float, ``255 - x`` for uint8).
+
+    ``threshold`` is a fraction of the full range, in ``[0, 1]``, whatever the dtype: ``0.5`` inverts float pixels
+    ``>= 0.5`` and uint8 pixels ``>= 128``, and uint8 level ``t`` is ``t / 255``. Every path (reference, batched, fused
+    views on CPU / CUDA, JAX) reads it this way, so a threshold never turns into a no-op once an earlier op has
+    converted uint8 to float.
+    """
 
     threshold: float = 0.5
     p: float = 0.2
@@ -290,6 +302,11 @@ class Solarize(Op):
 
     def __post_init__(self) -> None:
         self._validate_keys()
+        if not 0.0 <= self.threshold <= 1.0:
+            raise ValueError(
+                f"Solarize threshold is a fraction of the full range in [0, 1], got {self.threshold!r}; "
+                "for a uint8 level such as 128 pass 128 / 255"
+            )
 
     def draw(self, rng: np.random.Generator, shapes: np.ndarray) -> dict[str, np.ndarray]:
         return {"solarize": rng.random(len(shapes)) < self.p}
@@ -301,22 +318,40 @@ class Solarize(Op):
             return x
         if x.is_floating_point():
             return torch.where(x >= self.threshold, 1.0 - x, x)
-        thresh = int(round(self.threshold * 255)) if self.threshold <= 1.0 else int(self.threshold)
-        return torch.where(x >= thresh, 255 - x, x)
+        return torch.where(x >= _uint8_level(self.threshold), 255 - x, x)
+
+    def apply_batch_jax(self, xs, params):
+        from ..kernels.jax import require_jax
+
+        _, jnp = require_jax()
+        sol = params["solarize"]
+        if not np.any(sol):
+            return xs
+        on = jnp.asarray(sol).reshape((-1,) + (1,) * (xs.ndim - 1))
+        if jnp.issubdtype(xs.dtype, jnp.floating):
+            return jnp.where(on & (xs >= self.threshold), 1.0 - xs, xs)
+        return jnp.where(on & (xs >= _uint8_level(self.threshold)), 255 - xs, xs)
 
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if not _is_torch_tensor(xs) or xs.shape[0] == 0:
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
+        from ..kernels.trailing import array_kind
+
+        if array_kind(xs) == "jax":
+            return self.apply_batch_jax(xs, params)
         import torch
 
         sol = params["solarize"]
         if not np.any(sol):
             return xs
+        if self.threshold == 0.0 and (xs.is_floating_point() or xs.dtype == torch.uint8):
+            from . import _pixel
+
+            return _pixel.invert(xs, sol, "solarize")
         mask = _broadcast_batch_param(sol, xs.ndim, device=xs.device, dtype=torch.bool, name="solarize")
         if xs.is_floating_point():
             return torch.where(mask & (xs >= self.threshold), 1.0 - xs, xs)
-        thresh = int(round(self.threshold * 255)) if self.threshold <= 1.0 else int(self.threshold)
-        return torch.where(mask & (xs >= thresh), 255 - xs, xs)
+        return torch.where(mask & (xs >= _uint8_level(self.threshold)), 255 - xs, xs)
 
     def signature(self) -> tuple:
         return ("Solarize", self.threshold, self.p)
@@ -408,6 +443,13 @@ class GaussianBlur(Op):
         c, h, w = xs.shape[-3:]
         t = xs.float() if xs.is_floating_point() else xs.float().div(255)
 
+        if xs.device.type == "cpu":
+            from ..kernels.views.cpu import gaussian_blur
+
+            y = gaussian_blur(t.reshape(-1, c, h, w), np.repeat(sigmas, frames_per_sample), (kh, kw))
+            if y is not None:
+                return y.reshape(xs.shape)
+
         all_active = bool(np.all(active))
         sig_all = device_param("sigma", sigmas, device=xs.device, dtype=t.dtype)
         if all_active:
@@ -452,7 +494,11 @@ class GaussianBlur(Op):
 
 @dataclass(frozen=True)
 class Normalize(Op):
-    """``(x - mean) / std`` per channel (or scalar across all elements for 1-channel/volumetric data)."""
+    """``(x - mean) / std`` per channel (or scalar across all elements for 1-channel/volumetric data).
+
+    ``uint8`` input is 8-bit image data and is scaled to ``[0, 1]`` first, as every resampling op and the fused view
+    kernels do, so ``Normalize(0.5, 0.5)`` maps a uint8 image to ``[-1, 1]``; other integer dtypes are cast unscaled.
+    """
 
     mean: tuple[float, ...] | float = field(default=MEAN)
     std: tuple[float, ...] | float = field(default=STD)
@@ -474,15 +520,14 @@ class Normalize(Op):
         object.__setattr__(self, "std", s)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-
-        t = x if x.is_floating_point() else x.float()
+        t = to_unit_float(x)
         if len(self.mean) == 1:
-            return (t - self.mean[0]) / self.std[0]
+            return (t - self.mean[0]).div_(self.std[0])
         shape = [1] * t.ndim
         ax = self.channel_axis % t.ndim
         shape[ax] = len(self.mean)
         m, s = _channel_constants(self.mean, self.std, t.dtype, t.device)
-        return (t - m.view(*shape)) / s.view(*shape)
+        return (t - m.view(*shape)).div_(s.view(*shape))
 
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if _is_torch_tensor(xs):

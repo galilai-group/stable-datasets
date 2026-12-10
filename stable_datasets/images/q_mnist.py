@@ -1,11 +1,8 @@
 """QMNIST reconstruction, with the original order and extended NIST labels."""
 
-import gzip
-import struct
-
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -15,8 +12,10 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
+
+from ._idx import read_idx
 
 
 _BASE_URL = "https://raw.githubusercontent.com/facebookresearch/qmnist/94061367ec2e099ea18c553c75727ecf849ddb9b/"
@@ -83,10 +82,6 @@ class QMNIST(BaseDatasetBuilder):
                     **{name: Value("int32") for name in _METADATA_FIELDS},
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):
@@ -113,30 +108,13 @@ class QMNIST(BaseDatasetBuilder):
     def _iter_examples(self, images_path, labels_path, split):
         if split not in self._candidate_splits():
             raise ValueError(f"Unknown QMNIST split: {split!r}")
-        with gzip.open(images_path, "rb") as handle:
-            header = handle.read(16)
-            if len(header) != 16:
-                raise ValueError("Truncated QMNIST image header")
-            magic, count, rows, cols = struct.unpack(">IIII", header)
-            if magic != 2051 or (rows, cols) != (28, 28):
-                raise ValueError("Expected QMNIST IDX unsigned-byte images of shape 28 x 28")
-            payload = handle.read()
-            if len(payload) != count * rows * cols:
-                raise ValueError("QMNIST image payload length does not match its header")
-            images = np.frombuffer(payload, dtype=np.uint8).reshape(count, rows, cols)
-
-        with gzip.open(labels_path, "rb") as handle:
-            header = handle.read(12)
-            if len(header) != 12:
-                raise ValueError("Truncated QMNIST label header")
-            magic, label_count, columns = struct.unpack(">III", header)
-            if magic != 3074 or columns != 8:
-                raise ValueError("Expected QMNIST IDX int32 labels with eight columns")
-            payload = handle.read()
-            if len(payload) != label_count * columns * 4:
-                raise ValueError("QMNIST label payload length does not match its header")
-            labels = np.frombuffer(payload, dtype=">i4").reshape(label_count, columns)
-        if count != label_count:
+        images, labels = read_idx(images_path), read_idx(labels_path)
+        if images.dtype != np.uint8 or images.ndim != 3 or images.shape[1:] != (28, 28):
+            raise ValueError("Expected QMNIST IDX unsigned-byte images of shape 28 x 28")
+        if labels.dtype != np.dtype(">i4") or labels.ndim != 2 or labels.shape[1] != 8:
+            raise ValueError("Expected QMNIST IDX int32 labels with eight columns")
+        count = len(images)
+        if count != len(labels):
             raise ValueError("QMNIST image and label counts differ")
         if np.any((labels[:, 0] < 0) | (labels[:, 0] > 9)):
             raise ValueError("QMNIST digit labels must be in [0, 9]")

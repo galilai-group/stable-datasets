@@ -1,14 +1,6 @@
 Caltech-101
 ===========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-101-green" alt="Classes: 101">
-   <img src="https://img.shields.io/badge/Size-HxWx3-orange" alt="Image Size: HxWx3">
-   </p>
-
 Overview
 --------
 Caltech-101 contains pictures of objects belonging to 101 categories, collected by Fei-Fei Li, Marco Andreetto, and Marc'Aurelio Ranzato in 2003. Most categories have about 40 to 800 images, and most images are roughly 300x200 pixels. It is widely used to evaluate transfer learning and pretrained representations.

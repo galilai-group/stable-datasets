@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-from .._paths import extract_sample_params, get_path, normalize_keys, set_path, spatial_shape_of
+from .._paths import extract_sample_params, get_path, normalize_keys, reject_batched_sample, set_path, spatial_shape_of
 from ..node import Node
 from ..regions import Regions
 
@@ -75,12 +75,16 @@ def staged_params(tensors: Mapping[str, Any] | None) -> Iterator[None]:
         _STAGED.reset(token)
 
 
+CPU_BLOCK_BYTES = 1 << 20
+"""Float32 bytes of the pixels an image op works on at a time on CPU: about one L2 cache (see ``_pixel.blocked``)."""
+
+
 def device_param(name: str | None, arr: Any, *, device: Any, dtype=None):
     """``arr`` as a tensor on ``device``: the pre-staged slice named ``name`` when a batch stager provided one, else a
     fresh ``torch.as_tensor`` upload.
 
     A staged batch ships every trailing op's numeric parameters in one buffer and one host-to-device copy
-    (:func:`stable_datasets.fast.trailing.stage_trailing`), so ops that look their parameters up here never upload them one
+    (:func:`stable_datasets.transforms.kernels.trailing.stage_trailing`), so ops that look their parameters up here never upload them one
     small array at a time. The staged value must be exactly what the op would upload: same name, same host array
     (:meth:`Op.device_arrays`).
     """
@@ -89,14 +93,35 @@ def device_param(name: str | None, arr: Any, *, device: Any, dtype=None):
     staged = _STAGED.get()
     t = None if staged is None or name is None else staged.get(name)
     if t is None or t.device != torch.device(device) or tuple(t.shape) != np.shape(arr):
-        return torch.as_tensor(arr, device=device, dtype=dtype)
+        return upload_param(arr, device, dtype)
     return t if dtype is None or t.dtype == dtype else t.to(dtype)
+
+
+def upload_param(arr: Any, device: Any, dtype=None):
+    """``arr`` as a tensor on ``device``. For CUDA the copy goes through pinned memory and is non-blocking: a plain
+    ``torch.as_tensor(arr, device="cuda")`` is a blocking copy from pageable memory, which synchronises the stream."""
+    import torch
+
+    dev = torch.device(device)
+    t = torch.as_tensor(arr, dtype=dtype)
+    if dev.type != "cuda" or t.device == dev:
+        return t.to(dev)
+    return (t if t.is_pinned() else t.pin_memory()).to(dev, non_blocking=True)
 
 
 def _broadcast_batch_param(arr: np.ndarray, ndim: int, *, device, dtype=None, name: str | None = None):
     """Convert a ``(B,)`` numpy array into a ``(B, 1, ..., 1)`` torch tensor matching ``ndim``."""
     t = device_param(name, arr, device=device, dtype=dtype)
     return t.view(t.shape[0], *([1] * (ndim - 1)))
+
+
+def to_unit_float(x):
+    """``x`` as floats for arithmetic: uint8 (8-bit image data) is scaled to ``[0, 1]``, other dtypes are cast as is."""
+    import torch
+
+    if x.is_floating_point():
+        return x
+    return x.float().div_(255) if x.dtype == torch.uint8 else x.float()
 
 
 def _is_torch_tensor(x: Any) -> bool:
@@ -282,7 +307,8 @@ class Op(Node):
     ) -> Any:
         """Apply this op to a batched tensor ``xs`` of shape ``(B, ...)`` on its current device (CPU or GPU).
 
-        Built-in ops override this with vectorized PyTorch kernels so GPU batches run without CPU round-trips.
+        Built-in ops override this with vectorized PyTorch kernels so GPU batches run without CPU round-trips. This
+        default applies ``apply`` per sample and stacks equal-shaped outputs; outputs of different shapes stay a list.
         """
         n = len(xs)
         items = [
@@ -298,12 +324,13 @@ class Op(Node):
         ]
         if not items:
             return xs
-        if _is_torch_tensor(items[0]):
-            import torch
+        if all(getattr(v, "shape", None) == getattr(items[0], "shape", 0) for v in items):
+            if _is_torch_tensor(items[0]):
+                import torch
 
-            return torch.stack(items, dim=0)
-        if isinstance(items[0], np.ndarray):
-            return np.stack(items, axis=0)
+                return torch.stack(items, dim=0)
+            if isinstance(items[0], np.ndarray):
+                return np.stack(items, axis=0)
         return items
 
     def apply_batch(
@@ -383,9 +410,10 @@ class Op(Node):
         rng: np.random.Generator | None = None,
         record_params: bool = False,
     ) -> Any:
-        """Single-sample execution on a plain Python dict (``Mapping``) or raw tensor."""
+        """Single-sample execution on a plain Python dict (``Mapping``) or raw tensor; a batch dict raises ``ValueError``."""
         rng = np.random.default_rng() if rng is None else rng
         if isinstance(sample, Mapping):
+            reject_batched_sample(self, sample, self.sources)
             first = get_path(sample, self.sources[0])
             shapes = self._sample_shape(first, key=self.sources[0])
             params = self.draw(rng, shapes)

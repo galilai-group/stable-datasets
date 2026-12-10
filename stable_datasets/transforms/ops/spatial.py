@@ -9,8 +9,29 @@ from typing import Any
 
 import numpy as np
 
+from .._optional import require_roi_align
 from ..regions import Regions
 from .base import _VALID_INTERP, Op, _broadcast_batch_param, _is_torch_tensor, _normalize_interpolation, _sizes
+
+
+def _crop_region(x, start: np.ndarray, size: np.ndarray, origin) -> Any:
+    """The crop ``[start, start + size)`` of the base volume cut from ``x``, a region of it starting at ``origin``.
+
+    Voxels of the crop outside ``x`` (past the base's end, or in a part of the crop that was never decoded because no
+    kept patch touches it) are zero."""
+    import torch.nn.functional as F
+
+    nd = len(size)
+    rel = np.asarray(start, dtype=np.int64) - (0 if origin is None else np.asarray(origin, dtype=np.int64))
+    spatial = np.array(x.shape[-nd:], dtype=np.int64)
+    lo = np.clip(rel, 0, spatial)
+    hi = np.maximum(np.minimum(rel + size, spatial), lo)
+    out = x[(..., *[slice(int(a), int(b)) for a, b in zip(lo, hi)])]
+    before = lo - rel
+    after = size - before - (hi - lo)
+    if before.any() or after.any():
+        out = F.pad(out, [p for b, a in zip(reversed(before.tolist()), reversed(after.tolist())) for p in (b, a)])
+    return out
 
 
 @dataclass(frozen=True)
@@ -49,18 +70,7 @@ class RandomCrop(Op):
         return downstream.translate(params["start"]).clip(shapes)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        import torch.nn.functional as F
-
-        nd = len(params["start"][i])
-        size = self._size(nd)
-        start = params["start"][i] - (0 if origin is None else np.asarray(origin, dtype=np.int64))
-        spatial = np.array(x.shape[-nd:], dtype=np.int64)
-        stop = np.minimum(start + size, spatial)
-        out = x[(..., *[slice(int(a), int(b)) for a, b in zip(start, stop)])]
-        pad = size - (stop - start)
-        if pad.any():
-            out = F.pad(out, [p for q in reversed(pad.tolist()) for p in (0, q)])
-        return out
+        return _crop_region(x, params["start"][i], self._size(len(params["start"][i])), origin)
 
     def signature(self) -> tuple:
         return ("RandomCrop", self.size)
@@ -101,18 +111,7 @@ class CenterCrop(Op):
         return downstream.translate(params["start"]).clip(shapes)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        import torch.nn.functional as F
-
-        nd = len(params["start"][i])
-        size = self._size(nd)
-        start = params["start"][i] - (0 if origin is None else np.asarray(origin, dtype=np.int64))
-        spatial = np.array(x.shape[-nd:], dtype=np.int64)
-        stop = np.minimum(start + size, spatial)
-        out = x[(..., *[slice(int(a), int(b)) for a, b in zip(start, stop)])]
-        pad = size - (stop - start)
-        if pad.any():
-            out = F.pad(out, [p for q in reversed(pad.tolist()) for p in (0, q)])
-        return out
+        return _crop_region(x, params["start"][i], self._size(len(params["start"][i])), origin)
 
     def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
         if _is_torch_tensor(xs) and origins is None and len(xs) > 0:
@@ -258,7 +257,7 @@ class RandomResizedCrop(Op):
             )
             return x[..., ys[:, None], xs[None, :]]
 
-        from torchvision.ops import roi_align
+        roi_align = require_roi_align()
 
         squeeze_ch = x.ndim == 2
         t = x[None] if squeeze_ch else x
@@ -309,13 +308,35 @@ class RandomResizedCrop(Op):
             ]
             return out.reshape(b, *lead_mid, out_h, out_w)
 
-        in_shapes = params["_in"]
-        ratios = np.unique(self.sampling_ratios(in_shapes))
+        sampling = self.sampling_ratios(params["_in"])
+        if xs.device.type == "cpu" and xs.dtype == torch.uint8 and xs.ndim == 4:
+            from ..kernels.views.cpu import dense_views
+
+            zeros = np.zeros(b, np.int64)
+            geometry = (zeros, zeros, np.full(b, xs.shape[2]), np.full(b, xs.shape[3]))
+            info = {
+                "out_h": out_h,
+                "out_w": out_w,
+                "boxes": boxes,
+                "flip": np.zeros(b, np.bool_),
+                "sr": sampling,
+                "jitter": None,
+                "hue": None,
+                "solarize": None,
+                "sol_thresh": None,
+                "apply_norm": False,
+                "mean": None,
+                "std": None,
+            }
+            out = dense_views(xs, geometry, False, info)
+            if out is not None:
+                return out
+        ratios = np.unique(sampling)
         if len(ratios) != 1:
             return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
         sampling_ratio = int(ratios[0])
 
-        from torchvision.ops import roi_align
+        roi_align = require_roi_align()
 
         squeeze_ch = xs.ndim == 3  # (B, H, W)
         t = xs.unsqueeze(1) if squeeze_ch else xs  # (B, ..., C, H, W)
@@ -338,10 +359,26 @@ class RandomResizedCrop(Op):
         return base if interp_sig == "bilinear" else (*base, interp_sig)
 
 
+def _resized_shapes(size: int | tuple[int, int], shapes: np.ndarray) -> np.ndarray:
+    """Output ``(height, width)`` per ``(N, 2)`` input shapes: ``size`` exactly, or the shorter edge set to ``size``.
+
+    An integer ``size`` keeps the aspect ratio and truncates the longer edge, as ``torchvision`` does.
+    """
+    shapes = np.asarray(shapes, dtype=np.int64)
+    if not isinstance(size, int):
+        return np.broadcast_to(np.array(size, dtype=np.int64), shapes.shape).copy()
+    height, width = shapes[:, 0], shapes[:, 1]
+    longer = (size * np.maximum(height, width) / np.minimum(height, width)).astype(np.int64)
+    return np.stack([np.where(width <= height, longer, size), np.where(width <= height, size, longer)], axis=1)
+
+
 @dataclass(frozen=True)
 class Resize(Op):
     """Resize to ``size`` with per-field interpolation (``"bilinear"``, ``"nearest"``, or ``"bicubic"``).
 
+    ``size=(h, w)`` gives exactly that shape. An integer ``size`` sets the *shorter* edge to ``size`` and scales the
+    longer one to keep the aspect ratio (``Resize(256)`` turns 480x640 into 256x341, and a batch of images with
+    different aspect ratios into outputs of different shapes, returned as a list), as ``torchvision``'s ``Resize`` does.
     Bilinear/bicubic converts uint8 input to float in [0, 1]; nearest preserves original dtype (for masks).
     """
 
@@ -354,8 +391,14 @@ class Resize(Op):
 
     def __post_init__(self) -> None:
         self._validate_keys()
-        if not isinstance(self.size, int):
-            object.__setattr__(self, "size", tuple(int(s) for s in self.size))
+        size = int(self.size) if isinstance(self.size, int) else tuple(int(s) for s in self.size)
+        if isinstance(size, tuple) and len(size) == 1:
+            size = size[0]
+        if not isinstance(size, int) and len(size) != 2:
+            raise ValueError(f"Resize size must be an int or (h, w), got {self.size!r}")
+        if min(size if isinstance(size, tuple) else (size,)) < 1:
+            raise ValueError(f"Resize size must be positive, got {self.size!r}")
+        object.__setattr__(self, "size", size)
         modes = _normalize_interpolation(self.interpolation, self.sources, allowed=_VALID_INTERP)
         object.__setattr__(self, "_interp_modes", modes)
 
@@ -368,14 +411,18 @@ class Resize(Op):
         return modes[idx] if idx < len(modes) else modes[0]
 
     def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
-        return np.broadcast_to(np.array(_sizes(self.size, shapes.shape[1]), dtype=np.int64), shapes.shape).copy()
+        return _resized_shapes(self.size, shapes)
+
+    def _target(self, h: int, w: int) -> tuple[int, int]:
+        out_h, out_w = _resized_shapes(self.size, np.array([[h, w]]))[0]
+        return int(out_h), int(out_w)
 
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
         import torch
         import torch.nn.functional as F
 
         mode = interpolation if interpolation is not None else self.interpolation_for(key)
-        out_h, out_w = _sizes(self.size, 2)
+        out_h, out_w = self._target(x.shape[-2], x.shape[-1])
 
         if mode == "nearest":
             h_in, w_in = x.shape[-2], x.shape[-1]
@@ -407,7 +454,7 @@ class Resize(Op):
         import torch.nn.functional as F
 
         mode = interpolation if interpolation is not None else self.interpolation_for(key)
-        out_h, out_w = _sizes(self.size, 2)
+        out_h, out_w = self._target(xs.shape[-2], xs.shape[-1])
         if mode == "nearest":
             h_in, w_in = xs.shape[-2], xs.shape[-1]
             ys = (
@@ -433,7 +480,7 @@ class Resize(Op):
 
     def signature(self) -> tuple:
         interp_sig = self._interp_modes[0] if len(set(self._interp_modes)) == 1 else self._interp_modes
-        base = ("Resize", _sizes(self.size, 2))
+        base = ("Resize", self.size)
         return base if interp_sig == "bilinear" else (*base, interp_sig)
 
 

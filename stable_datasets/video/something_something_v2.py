@@ -11,9 +11,9 @@ from pathlib import Path
 
 from loguru import logger as logging
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version, Video
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version, Video
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 
 _VIDEO_EXTENSIONS = (".webm", ".mp4", ".mkv", ".avi", ".mov")
@@ -87,10 +87,6 @@ class SomethingSomethingV2(BaseDatasetBuilder):
                     "split": Value("string"),
                 }
             ),
-            supervised_keys=("video", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self) -> list[SplitGenerator]:

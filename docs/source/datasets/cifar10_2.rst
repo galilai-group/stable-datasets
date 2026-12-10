@@ -1,14 +1,6 @@
 CIFAR-10.2
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-32x32x3-orange" alt="Image Size: 32x32x3">
-   </p>
-
 Overview
 --------
 
@@ -77,13 +69,6 @@ The `upstream repository <https://github.com/modestyachts/cifar-10.2>`_
 does not include a license file or specify a data license in its README.
 The builder reports ``license="Unknown"``. The images originate from Tiny
 Images, but that provenance does not establish a license for this release.
-
-Related Datasets
-----------------
-
-- :doc:`cifar10`: Original CIFAR-10 training and test data.
-- :doc:`cifar10_1`: A separate CIFAR-10 reproduction with a test split only.
-- :doc:`cifar10_c`: CIFAR-10 images with common synthetic corruptions.
 
 References
 ----------

@@ -2,14 +2,6 @@
 Horses vs. Humans
 =================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task">
-   <img src="https://img.shields.io/badge/Size-300x300-orange" alt="Size">
-   <img src="https://img.shields.io/badge/Color-RGB-green" alt="Color">
-   </p>
-
 Overview
 --------
 
@@ -87,61 +79,7 @@ consistent category indices.
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.horse_or_human import HorseOrHuman
-
-    def main():
-        train = HorseOrHuman(split="train")
-        test = HorseOrHuman(split="test")
-
-        print("Training examples:", len(train))
-        print("Test examples:", len(test))
-
-        sample = train[0]
-
-        print("Image size:", sample["image"].size)
-        print("Image mode:", sample["image"].mode)
-        print("Label:", sample["label"])
-
-        # Image size: (300, 300)
-        # Image mode: RGB
-
-        print("Number of classes:",
-              train.features["label"].num_classes)
-
-    if __name__ == "__main__":
-        main()
-
-**Loading All Splits**
-
-.. code-block:: python
-
-    from stable_datasets.images.horse_or_human import HorseOrHuman
-
-    datasets = HorseOrHuman(split=None)
-
-    train = datasets["train"]
-    test = datasets["test"]
-
-    print(len(train), len(test))
-
-**Displaying an Image**
-
-.. code-block:: python
-
-    import matplotlib.pyplot as plt
-    from stable_datasets.images.horse_or_human import HorseOrHuman
-
-    train = HorseOrHuman(split="train")
-    sample = train[0]
-
-    plt.imshow(sample["image"])
-    plt.title(f"Class: {sample['label']}")
-    plt.axis("off")
-    plt.show()
+``HorseOrHuman`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Implementation Details
 ----------------------
@@ -168,14 +106,6 @@ images to 224x224 pixels.
 
 The loader uses a fixed class mapping to ensure consistent
 labels across the training and test splits.
-
-Related Datasets
-----------------
-
-- **Cats vs. Dogs**: Binary animal image classification.
-- **Rock Paper Scissors**: Three-class image classification.
-- **CIFAR-10**: General-purpose RGB image classification.
-- **ImageNet**: Large-scale object recognition.
 
 References
 ----------

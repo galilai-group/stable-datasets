@@ -6,10 +6,10 @@ from pathlib import Path
 
 import numpy as np
 
-from stable_datasets.images._cifar10 import CIFAR10_LABELS, validate_cifar10_arrays
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.images._cifar import CIFAR10_LABELS, validate_cifar10_arrays
 
 
 class CIFAR10_1(BaseDatasetBuilder):
@@ -53,10 +53,6 @@ class CIFAR10_1(BaseDatasetBuilder):
                 "32x32 RGB images in the CIFAR-10 label space."
             ),
             features=Features({"image": Image(), "label": ClassLabel(names=CIFAR10_LABELS)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:

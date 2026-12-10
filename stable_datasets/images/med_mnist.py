@@ -1,6 +1,6 @@
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     Array3D,
     BuilderConfig,
     ClassLabel,
@@ -13,7 +13,7 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 MEDMNIST_VERSION = Version("1.0.0")
@@ -88,7 +88,6 @@ class MedMNIST(BaseDatasetBuilder):
 
     def _info(self):
         variant = self.config.name
-        source = self._source()
 
         if getattr(self.config, "multi_label", False):  # multi-label instead of multi-class
             label_feature = Sequence(Value("int8"))
@@ -105,10 +104,7 @@ class MedMNIST(BaseDatasetBuilder):
                     "label": label_feature,
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=source["homepage"],
             license="CC BY 4.0",
-            citation=source["citation"],
         )
 
     def _iter_examples(self, data_path, split):

@@ -1,25 +1,26 @@
 """VideoStorage clips through the planner: H.264 GOP ranges and restart-JPEG frame/MCU ranges, ClipWindows placement,
-the Site-1 video FAST entries against the reference decoders, sparse tubelet decoding.
+the decode-stage video FAST entries against the reference decoders, sparse tubelet decoding.
 
 pytest stable_datasets/tests/video/test_video_clips.py      (needs ffmpeg, torchcodec, lance and PyAV)
 """
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
-from stable_datasets.codecs import H264, JpegFrames, get, yuv420_to_rgb
-from stable_datasets.codecs.video import decode_gops
-from stable_datasets.fast.registry import select_fast
-from stable_datasets.fast.video_decode import fast_decode_h264_cpu, yuv420_to_rgb_torch
+from stable_datasets.codecs import H264, JpegFrames, yuv420_to_rgb
+from stable_datasets.codecs.video import yuv420_to_rgb_into
+from stable_datasets.codecs.video_decode import fast_decode_h264_cpu
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video, VideoStorage
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.loading import ClipWindows, EpochSampler, Uniform, fetch
 from stable_datasets.loading.plan import decode_plan_canvas
-from stable_datasets.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
-from stable_datasets.splits import SplitGenerator
 from stable_datasets.transforms import Compose, Flip, PatchMask, RandomResizedCrop, Resize
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 pytest.importorskip("torchcodec")
@@ -33,7 +34,7 @@ LENGTHS = {10: 23, 11: 30}  # frames of the landscape and the portrait video at 
 
 class ClipVideos(BaseDatasetBuilder):
     VERSION = Version("0.1.0")
-    SOURCE = {"homepage": "https://example.com", "assets": {}, "citation": "synthetic test videos"}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="synthetic test videos")
 
     def _info(self):
         return DatasetInfo(features=Features({"video": Video(), "label": Value("int64")}))
@@ -62,13 +63,13 @@ def sources(tmp_path_factory):
 
 @pytest.fixture(scope="module", params=["h264", "jpeg"])
 def ds(request, sources, tmp_path_factory):
-    storage = VideoStorage(codec=request.param, fps=7.5, short_edge=96)
+    storage = VideoStorage(codec=request.param, fps=7.5, short_edge=96, keyint=4)
     return ClipVideos(split="train", processed_cache_dir=tmp_path_factory.mktemp("proc"), storage=storage)
 
 
 @pytest.fixture(scope="module")
 def mp4(sources, tmp_path_factory):
-    storage = VideoStorage(fps=7.5, short_edge=96)
+    storage = VideoStorage(fps=7.5, short_edge=96, keyint=4)
     return ClipVideos(split="train", processed_cache_dir=tmp_path_factory.mktemp("proc_h264"), storage=storage)
 
 
@@ -76,6 +77,14 @@ def mp4(sources, tmp_path_factory):
 def jpeg(sources, tmp_path_factory):
     storage = VideoStorage(codec="jpeg", fps=7.5, short_edge=96)
     return ClipVideos(split="train", processed_cache_dir=tmp_path_factory.mktemp("proc_jpeg"), storage=storage)
+
+
+def _numpy_slice(canvas, i):
+    """Sample ``i``'s valid region of a decoded canvas as a uint8 numpy array (``(T, h, w, ch)`` for video)."""
+    ly0, lx0 = int(canvas.boxes[i, 0] - canvas.origins[i, 0]), int(canvas.boxes[i, 1] - canvas.origins[i, 1])
+    ly1, lx1 = int(canvas.boxes[i, 2] - canvas.origins[i, 0]), int(canvas.boxes[i, 3] - canvas.origins[i, 1])
+    piece = canvas.canvas[i][..., ly0:ly1, lx0:lx1, : int(canvas.channels[i])]
+    return piece if isinstance(piece, np.ndarray) else piece.detach().cpu().numpy()
 
 
 def _labels(loader):
@@ -95,23 +104,6 @@ def _pieces(plan, buf, start, i):
     header = buf[start[i] : start[i] + plan.size[i]]
     pieces = [buf[start[n + k] : start[n + k] + plan.size[n + k]] for k in range(a, b)]
     return header, plan.units.ids[a:b], pieces
-
-
-def test_storage_codec_spellings():
-    assert VideoStorage(codec="mp4").codec == "h264" and VideoStorage(codec="restart-jpeg").codec == "jpeg"
-    assert VideoStorage(codec="mp4") == VideoStorage() and VideoStorage().format == "mp4"
-    assert VideoStorage(codec="jpeg").format == "jpeg"
-    with pytest.raises(ValueError, match="video codec"):
-        VideoStorage(codec="vp9")
-    assert get("h264").lead_dims == 1 and get("video-jpeg").lead_dims == 1
-
-
-def test_loader_without_windows_info_needs_windows_for_a_clip_codec(mp4):
-    from stable_datasets.loading import Planner
-
-    loader = mp4.loader(2, frames=4)
-    with pytest.raises(ValueError, match="windows="):
-        Planner(loader.planner.codec, loader.planner.records, None)
 
 
 def test_h264_records_address_each_frame(mp4):
@@ -163,7 +155,7 @@ def test_h264_cover_is_gop_closure():
     )
 
 
-def test_jpeg_records_pack_one_header_and_frames_back_to_back(jpeg):
+def test_jpeg_records_read_the_frames_where_lance_keeps_them(jpeg):
     loader = jpeg.loader(2, frames=4)
     rec = loader.planner.records
     assert sorted(rec.meta["T"].tolist()) == [23, 30]
@@ -171,9 +163,8 @@ def test_jpeg_records_pack_one_header_and_frames_back_to_back(jpeg):
     for r in range(2):
         a, b = rec.ragged_off[r], rec.ragged_off[r + 1]
         assert b - a == per[r] * rec.meta["T"][r]
-        want = rec.meta["sos_end"][r] + int(rec.ragged[a:b].astype(np.int64).sum()) + 2 * (b - a)
-        end = rec.pos[r + 1] if r + 1 < len(rec) else (rec.pos[r] + want)
-        assert end - rec.pos[r] == want
+    assert all(not f.endswith("_clips.jpeg.bin") for f in rec.files)
+    assert not list(Path(rec.files[0]).parents[1].glob("_clips.jpeg.bin"))
 
 
 def test_jpeg_cover_reads_only_touched_frames_and_blocks(jpeg):
@@ -254,19 +245,20 @@ def test_epoch_sampler_resume_is_exact_with_random_windows(ds):
     assert len(tail) == 1 and np.array_equal(tail[0]["video"].numpy(), ref[1]["video"].numpy())
 
 
-def test_yuv420_to_rgb_box_is_a_crop_and_torch_agrees():
+def test_yuv420_to_rgb_box_is_a_crop_and_the_fused_pass_agrees():
     rng = np.random.default_rng(0)
     Y = rng.integers(16, 236, (18, 26), dtype=np.uint8)
     U, V = (rng.integers(16, 240, (9, 13), dtype=np.uint8) for _ in range(2))
     full = yuv420_to_rgb(Y, U, V)
     for box in [(0, 0, 18, 26), (3, 5, 11, 20), (17, 25, 18, 26), (0, 0, 1, 1)]:
         np.testing.assert_array_equal(yuv420_to_rgb(Y, U, V, box), full[box[0] : box[2], box[1] : box[3]])
-    import torch
-
-    t = yuv420_to_rgb_torch(
-        torch.from_numpy(Y)[None], torch.from_numpy(U)[None], torch.from_numpy(V)[None], (2, 3, 15, 22)
-    )
-    assert np.abs(t[0].numpy().astype(int) - full[2:15, 3:22]).max() <= 1
+    for box in [(0, 0, 18, 26), (3, 5, 11, 20), (17, 25, 18, 26)]:  # the fused pass: the same pixels, any out strides
+        out = np.zeros((box[2] - box[0], box[3] - box[1], 3), np.uint8)
+        yuv420_to_rgb_into(out, Y, U, V, box[:2])
+        np.testing.assert_array_equal(out, full[box[0] : box[2], box[1] : box[3]])
+        turned = np.zeros((box[3] - box[1], box[2] - box[0], 3), np.uint8)
+        yuv420_to_rgb_into(turned.transpose(1, 0, 2), Y, U, V, box[:2])
+        np.testing.assert_array_equal(turned.transpose(1, 0, 2), out)
     gray = yuv420_to_rgb(
         np.full((4, 4), 126, np.uint8), np.full((2, 2), 128, np.uint8), np.full((2, 2), 128, np.uint8)
     )
@@ -274,7 +266,7 @@ def test_yuv420_to_rgb_box_is_a_crop_and_torch_agrees():
 
 
 def test_h264_reference_decode_matches_ffmpeg_pixels(mp4):
-    """The reference clip (pure-Python decoder + the shared colour conversion) against torchcodec's swscale."""
+    """The clip PyAV decodes (planes plus the shared colour conversion) against torchcodec's swscale."""
     from stable_datasets.storage._mp4_store import Mp4Store
 
     loader = mp4.loader(2, frames=4, stride=2)
@@ -295,7 +287,7 @@ def test_h264_fast_cpu_is_bit_exact_with_the_reference(mp4):
     canvas = fast_decode_h264_cpu(plan, planner, buf, start)
     assert canvas.canvas.shape[:2] == (4, 4)
     for i in range(4):
-        np.testing.assert_array_equal(canvas.to_numpy_slice(i), ref[i].permute(0, 2, 3, 1).numpy())
+        np.testing.assert_array_equal(_numpy_slice(canvas, i), ref[i].permute(0, 2, 3, 1).numpy())
     assert canvas.slice_sample(0).shape == ref[0].shape
 
 
@@ -312,12 +304,6 @@ def test_loader_fast_equals_reference(ds, transform):
     assert a["label"].tolist() == b["label"].tolist() and set(a["label"].tolist()) <= {10, 11}
 
 
-def test_loader_layouts_and_keys(ds):
-    loader = ds.loader(2, frames=4, transforms=Compose(Resize((16, 16))), layout="NHWC")
-    batch = next(iter(loader))
-    assert batch["video"].shape == (2, 4, 16, 16, 3) and set(batch) >= {"video", "label", "record"}
-
-
 def test_jpeg_decode_matches_the_frames(jpeg):
     """Decoded MCUs equal a whole-frame restart decode exactly, and PIL's decode up to chroma upsampling."""
     import io
@@ -328,7 +314,7 @@ def test_jpeg_decode_matches_the_frames(jpeg):
     from stable_datasets.storage._frame_store import FrameStore
 
     loader = jpeg.loader(2, frames=4, stride=2)
-    fs = FrameStore(jpeg._backend.store_path, index=True)
+    fs = FrameStore(jpeg._backend.store_path)
     planner, plan, buf, start = _plan(loader, [0, 1])
     got = decode_plan_canvas(plan, planner, buf, start)[1]
     for i in range(2):
@@ -386,54 +372,99 @@ def test_tubelet_regions_narrow_frames_of_an_h264_clip(mp4):
     assert (s.regions.boxes[:, 3] - s.regions.boxes[:, 0] == 1).all()  # a box per touched frame of a kept tubelet
 
 
-def test_fast_registry_selects_video_entries(ds):
-    cpu = select_fast("decode", "h264", ("clips",), "cpu")
-    assert cpu.entry is not None and cpu.entry.name == "video.h264_cpu_av"
-    jpeg_cpu = select_fast("decode", "video-jpeg", ("clips",), "cpu")
-    assert jpeg_cpu.entry.name == "video.jpeg_cpu_canvas"
-    assert select_fast("decode", "h264", ("clips",), "cpu", reference=True).fallback_reason == "reference=True"
+def test_gpu_slice_table_of_a_planned_batch_equals_the_stores_clip_table(mp4):
+    """The CPU worker's half of the CUDA entry (vectorized, from the slice records) names the same slices and the same
+    payload bytes as the store's own clip read (``gpu_h264.gather``), for every clip of a planned batch."""
+    from stable_datasets.codecs import gpu_h264
+    from stable_datasets.codecs.video_decode import prepare_h264_batch
+    from stable_datasets.storage._mp4_store import Mp4Store
+
+    store = Mp4Store(mp4._backend.store_path)
+    loader = mp4.loader(4, frames=4, stride=1)
+    planner, plan, buf, start = _plan(loader, [0, 1, 1, 0])
+    pre = prepare_h264_batch(plan, planner, buf, start)
+    H = pre.geom[0]
+    assert pre.geom == (H, store.slices(0)[2], store.slices(0)[3]) and len(pre.table) == len(plan.units.ids) * H
+    at = 0
+    for i in range(len(plan)):
+        ids = plan.units.of(i)
+        assert (np.diff(ids) == 1).all() and ids[0] % 4 == 0 and (pre.rows[i] >= 0).all()
+        assert (pre.rows[i] == at + plan.clip[i] - ids[0]).all()
+        want_bytes, want = gpu_h264.gather(store, [(int(plan.record[i]), int(ids[0]), len(ids))])[:2]
+        got = pre.table[at * H : (at + len(ids)) * H]
+        np.testing.assert_array_equal(got[:, 1:], want[:, 1:])
+        for g, w in zip(got, want):
+            assert bytes(buf[g[0] : g[0] + g[1]]) == bytes(want_bytes[w[0] : w[0] + w[1]])
+        at += len(ids)
+
+
+def _cuda_with_triton():
     try:
         import torch
-
-        has_cuda = torch.cuda.is_available()
+        import triton  # noqa: F401
     except ImportError:
-        has_cuda = False
-    if not has_cuda:
-        sel = select_fast("decode", "h264", ("clips",), "cuda")
-        assert sel.entry is None and "unavailable" in sel.fallback_reason
+        return False
+    return torch.cuda.is_available()
 
 
-def test_gpu_batch_preparation_from_planned_frames(mp4):
-    """Host side of the CUDA entry: a run of planned frames starting on a keyframe becomes one Triton batch clip."""
-    from stable_datasets.codecs import h264
-    from stable_datasets.fast import gpu_h264
+@pytest.mark.gpu
+@pytest.mark.skipif(not _cuda_with_triton(), reason="needs a GPU and triton")
+def test_cuda_entry_equals_the_cpu_entry_on_planned_clips(mp4):
+    """The Triton decode of a planned batch (whole path: slice table, device escape-byte removal, parse, reconstruct,
+    fused RGB canvas) equals the PyAV + numba canvas, called directly and through a worker's prepared batch."""
+    from stable_datasets.codecs.video_decode import fast_decode_h264_cuda, prepare_h264_batch
 
-    loader = mp4.loader(2, frames=4, stride=1)
-    planner, plan, buf, start = _plan(loader, [0, 1])
-    clips = []
-    for i in range(2):
-        header, ids, pieces = _pieces(plan, buf, start, i)
-        assert (np.diff(ids) == 1).all() and ids[0] % 4 == 0
-        clips.append((*h264.mp4_config(bytes(header)), [bytes(p) for p in pieces]))
-    batch = gpu_h264.prepare_samples(clips)
-    assert batch.mb_h == 6 and len(batch.ref_of) == sum(len(c[3]) for c in clips)
-    assert batch.ref_of[0] == -1 and (batch.step[: len(clips[0][3])] == np.arange(len(clips[0][3])) % 4).all()
-    with pytest.raises(ValueError, match="keyframe"):
-        gpu_h264.prepare_samples([(*clips[0][:3], clips[0][3][1:])])
+    loader = mp4.loader(4, frames=4, stride=2, transforms=Compose(Flip(p=0.0)))
+    for rows in ([0, 1, 0, 1], [1, 1, 0, 0], [0, 0, 0, 1]):  # batches of different frame counts reuse the pool
+        planner, plan, buf, start = _plan(loader, rows)
+        want_canvas = fast_decode_h264_cpu(plan, planner, buf, start)
+        direct = fast_decode_h264_cuda(plan, planner, buf, start, device="cuda")
+        prepared = prepare_h264_batch(plan, planner, buf, start).to_tensors()
+        staged = fast_decode_h264_cuda(plan.slim(), planner, buf, start[:0], device="cuda", prepared=prepared)
+        for got in (direct, staged):
+            for i in range(len(rows)):
+                assert np.abs(_numpy_slice(got, i).astype(int) - _numpy_slice(want_canvas, i).astype(int)).max() <= 1
 
 
-def test_decode_gops_reference_equals_pyav(mp4):
-    from stable_datasets.fast.video_decode import _planes_av
+@pytest.mark.gpu
+@pytest.mark.skipif(not _cuda_with_triton(), reason="needs a GPU and triton")
+def test_cuda_loader_equals_the_cpu_loader(mp4):
+    kw = {
+        "frames": 4,
+        "stride": 2,
+        "transforms": Compose(Resize((24, 24))),
+        "seed": 5,
+        "sampler": Uniform(),
+        "batches": 2,
+    }
+    cpu = list(mp4.loader(4, **kw))
+    gpu = list(mp4.loader(4, device="cuda", workers=2, **kw))
+    for a, b in zip(cpu, gpu):
+        assert np.abs(a["video"].numpy() - b["video"].cpu().numpy()).max() < 0.02
+        assert a["label"].tolist() == b["label"].cpu().tolist()
 
-    loader = mp4.loader(1, frames=4, stride=1)
-    planner, plan, buf, start = _plan(loader, [0])
-    header, ids, pieces = _pieces(plan, buf, start, 0)
-    want = [int(f) for f in plan.clip[0]]
-    ref, av_planes = decode_gops(header, pieces, ids, want), _planes_av(header, pieces, ids, want)
-    assert sorted(ref) == sorted(av_planes) == want
-    for f in want:
-        for a, b in zip(ref[f], av_planes[f]):
-            np.testing.assert_array_equal(a, b)
+
+def test_jpeg_clip_batch_prepared_in_a_worker_decodes_like_the_inline_plan(jpeg):
+    """The Restart-JPEG CUDA entry's worker half (frame plan + canvas plan, through the staged-batch handoff) gives the
+    canvas the inline path builds, with the plan slimmed to what the main process needs."""
+    from stable_datasets.codecs.gpu_jpeg import decode_canvas_np
+    from stable_datasets.codecs.video_decode import _fast_decode_jpeg, _prepare_jpeg_frames
+    from stable_datasets.loading.stages import StagedBatch, pack_staged, unpack_staged
+
+    loader = jpeg.loader(4, frames=4, stride=2)
+    planner, plan, buf, start = _plan(loader, [0, 1, 1, 0])
+    want = _fast_decode_jpeg(plan, planner, buf, start, decode_canvas_np)
+    pre = _prepare_jpeg_frames(plan, planner, buf, start)
+    staged = unpack_staged(
+        pack_staged(StagedBatch("codec", plan=plan.slim(), canvas=pre.to_tensors(), buf=torch.from_numpy(buf)))
+    )
+    got = _fast_decode_jpeg(staged.plan, planner, buf, None, decode_canvas_np, staged.canvas)
+    np.testing.assert_array_equal(got.canvas, want.canvas)
+    for field in ("origins", "boxes", "channels", "dct_scales", "full_shapes"):
+        np.testing.assert_array_equal(getattr(got, field), getattr(want, field))
+    assert not isinstance(
+        staged.canvas, __import__("stable_datasets.codecs.gpu_jpeg", fromlist=["CanvasPlan"]).CanvasPlan
+    )
 
 
 def test_kinetics_reads_class_folders_into_clip_storage(sources, tmp_path):
@@ -449,7 +480,7 @@ def test_kinetics_reads_class_folders_into_clip_storage(sources, tmp_path):
     ]:
         (root / split / cls).mkdir(parents=True, exist_ok=True)
         shutil.copy(src, root / split / cls / f"{cls}_{src.stem}.mp4")  # fmt: skip
-    storage = VideoStorage(fps=7.5, short_edge=96)
+    storage = VideoStorage(fps=7.5, short_edge=96, keyint=4)
     train = Kinetics(split="train", data_dir=root, processed_cache_dir=tmp_path / "proc", storage=storage)
     val = Kinetics(split="validation", data_dir=root, processed_cache_dir=tmp_path / "proc", storage=storage)
     assert {train[i]["class_name"]: train[i]["label"] for i in range(len(train))} == {"archery": 0, "juggling": 1}

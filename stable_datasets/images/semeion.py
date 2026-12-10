@@ -1,16 +1,9 @@
 import numpy as np
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Version,
-)
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class Semeion(BaseDatasetBuilder):
@@ -58,10 +51,6 @@ class Semeion(BaseDatasetBuilder):
                     "label": ClassLabel(names=[str(i) for i in range(10)]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

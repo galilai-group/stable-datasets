@@ -1,14 +1,6 @@
 HASYv2
 ======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-369-green" alt="Classes: 369">
-   <img src="https://img.shields.io/badge/Size-32x32-orange" alt="Image Size: 32x32">
-   </p>
-
 Overview
 --------
 

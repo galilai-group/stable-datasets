@@ -3,9 +3,9 @@ import tarfile
 
 import numpy as np
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 from ._audio_utils import wav_bytes_to_series
 
@@ -60,17 +60,14 @@ class SONYCUST(BaseDatasetBuilder):
                     "metadata": Sequence(Value("string")),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
         source = self._source()
         audio_path, annotations_path = bulk_download(
             [
-                self._normalize_download_info(source["assets"]["audio"], asset_name="audio"),
-                self._normalize_download_info(source["assets"]["annotations"], asset_name="annotations"),
+                source["assets"]["audio"],
+                source["assets"]["annotations"],
             ],
             dest_folder=self._raw_download_dir,
         )

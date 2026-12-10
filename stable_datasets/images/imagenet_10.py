@@ -4,9 +4,9 @@ from pathlib import Path
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 
 _IN10_CLASSES = [
@@ -48,9 +48,6 @@ class Imagenette(BaseDatasetBuilder):
         return DatasetInfo(
             description="Imagenette with train/validation splits.",
             features=Features({"image": Image(encode_format="JPEG"), "label": ClassLabel(names=_IN10_CLASSES)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

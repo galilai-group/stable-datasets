@@ -1,0 +1,11 @@
+from stable_datasets.images import MNIST
+from stable_datasets.tests.images._contract import assert_image_classification
+
+
+def test_mnist_dataset():
+    assert_image_classification(
+        MNIST,
+        {"train": 60000, "test": 10000},
+        num_classes=10,
+        shape=(28, 28),
+    )

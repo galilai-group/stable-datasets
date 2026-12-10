@@ -1,14 +1,6 @@
 Grocery Store
 =============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Fine--Grained%20Classification-blue" alt="Task: Fine-Grained Classification">
-   <img src="https://img.shields.io/badge/Classes-81%20fine%20%2F%2043%20coarse-green" alt="Classes: 81 fine / 43 coarse">
-   <img src="https://img.shields.io/badge/Size-348x348-orange" alt="Image Size: 348x348">
-   </p>
-
 Overview
 --------
 

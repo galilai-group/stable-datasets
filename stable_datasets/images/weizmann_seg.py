@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 import numpy as np
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     DatasetInfo,
     DatasetSource,
     DownloadInfo,
@@ -16,7 +16,7 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _BASE_URL = "https://www.wisdom.weizmann.ac.il/~vision/Seg_Evaluation_DB"
@@ -77,10 +77,6 @@ class WeizmannSegmentation(BaseDatasetBuilder):
                     "segmentations": Sequence(Mask(dtype="uint8")),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

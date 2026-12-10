@@ -6,17 +6,9 @@ from zipfile import ZipFile
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Value,
-    Version,
-)
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class KatherColorectalHistology(BaseDatasetBuilder):
@@ -58,7 +50,6 @@ class KatherColorectalHistology(BaseDatasetBuilder):
     )
 
     def _info(self):
-        source = self._source()
         return DatasetInfo(
             description=(
                 "Kather Colorectal Histology: 5,000 H&E-stained 150x150 RGB tissue tiles, "
@@ -75,10 +66,6 @@ class KatherColorectalHistology(BaseDatasetBuilder):
                     "slide_id": Value("string"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=source.homepage,
-            citation=source.citation,
-            license=source.license,
         )
 
     def _iter_examples(self, data_path=None, **_kwargs):

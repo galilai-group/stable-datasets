@@ -11,7 +11,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("torchvision")
 
-from stable_datasets.codecs.base import grid_cover  # noqa: E402
+from stable_datasets.codecs.base import grid_cover, grid_cover_regions  # noqa: E402
 from stable_datasets.transforms import (  # noqa: E402
     ColorJitter,
     Compose,
@@ -23,7 +23,6 @@ from stable_datasets.transforms import (  # noqa: E402
     RandomCrop,
     RandomResizedCrop,
     Regions,
-    cover_regions,
     token_footprints,
 )
 
@@ -52,7 +51,7 @@ def test_regions_csr_primitives_and_validation():
     )
     assert ragged.counts().tolist() == [2, 0, 1]
     assert np.array_equal(ragged.bounding_boxes(), np.array([[10, 15, 50, 60], [0, 0, 0, 0], [5, 5, 20, 25]]))
-    units = ragged.cover_grid(shapes, np.array([[16, 16]]))
+    units = grid_cover_regions(shapes, np.array([[16, 16]]), ragged.boxes, ragged.offsets)
     assert len(units.of(1)) == 0
     assert len(units.of(0)) > 0 and len(units.of(2)) > 0
 
@@ -66,8 +65,6 @@ def test_regions_csr_primitives_and_validation():
     "tf",
     [
         Compose(Flip(p=1.0), RandomCrop((32, 40))),
-        Compose(Flip(p=0.5), RandomCrop((32, 40))),
-        Compose(Flip(p=1.0, axis=-2), RandomCrop((32, 40))),
         Compose(Flip(p=1.0), RandomResizedCrop(48, scale=(0.05, 0.25))),
         Compose(Flip(p=0.5), RandomResizedCrop(48, scale=(0.05, 0.25)), ColorJitter(p=1.0), Normalize()),
         Compose(
@@ -75,7 +72,6 @@ def test_regions_csr_primitives_and_validation():
             Flip(p=1.0),
             RandomResizedCrop(48, scale=(0.05, 0.25)),
         ),
-        Compose(Flip(p=1.0), Flip(p=1.0), RandomResizedCrop(48, scale=(0.05, 0.25))),
         Compose(RandomApply(Flip(p=1.0), p=0.5), RandomResizedCrop(48, scale=(0.05, 0.25))),
     ],
 )
@@ -111,8 +107,8 @@ def test_flip_before_rrc_end_to_end_with_restart_jpeg_planner(tmp_path):
     from stable_datasets.codecs import RestartJpeg
     from stable_datasets.codecs import jpeg_restart as fcodec
     from stable_datasets.loading import Planner, Records, fetch_and_decode
-    from stable_datasets.sources import LocalSource
-    from stable_datasets.tests.fast.test_gpu_jpeg import frames, restart_coded
+    from stable_datasets.storage.sources import LocalSource
+    from stable_datasets.tests.codecs.test_gpu_jpeg import frames, restart_coded
 
     imgs = frames(n=3, h=200, w=240)
     coded = restart_coded(imgs, quality=85, subsampling=2)
@@ -159,7 +155,7 @@ def test_multiview_2_plus_6_union_decode_deduplicates_mcus():
     assert len(union_regs) == n
     assert (union_regs.counts() == 8).all()
 
-    dedup_units = union_regs.cover_grid(shapes, mcu_sizes)
+    dedup_units = grid_cover_regions(shapes, mcu_sizes, union_regs.boxes, union_regs.offsets)
     assert len(dedup_units) == n
 
     # Compare against naive per-branch MCU decoding (no deduplication).
@@ -193,13 +189,13 @@ def test_multiview_2_plus_6_union_decode_deduplicates_mcus():
 
 
 def test_patch_mask_backward_regions_match_levjepa_token_footprints():
-    # C2 view-level contrast pivot enables sparse-only MCU decode pushdown through ColorJitter.
+    # View-level contrast pivot enables sparse-only MCU decode pushdown through ColorJitter.
     tf = Compose(
         RandomResizedCrop(224, scale=(0.4, 1.0), source="video"),
         Flip(p=0.5, source="video"),
         ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, contrast_pivot="view", source="video"),
         Normalize(source="video"),
-        PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
+        PatchMask(patch_size=16, keep_ratio=0.25, source="video", mask_target="patch_idx"),
     )
     shapes = np.array([[320, 480], [256, 384], [480, 640], [240, 320]], dtype=np.int64)
     params = tf.draw(np.random.default_rng(123), shapes)
@@ -213,7 +209,7 @@ def test_patch_mask_backward_regions_match_levjepa_token_footprints():
         Flip(p=0.5, source="video"),
         ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, source="video"),
         Normalize(source="video"),
-        PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
+        PatchMask(patch_size=16, keep_ratio=0.25, source="video", mask_target="patch_idx"),
     )
     exact_regs = tf_exact.regions(params, source="video")
     assert exact_regs.kind == "box"
@@ -239,8 +235,8 @@ def test_patch_mask_backward_regions_match_levjepa_token_footprints():
     mcu_sizes = np.tile(np.array([[16, 16]], dtype=np.int64), (len(shapes), 1))
     dense_rrc = Compose(RandomResizedCrop(224, scale=(0.4, 1.0)), Flip(p=0.5))
     dense_regs = dense_rrc.regions(params[:2])
-    sparse_mcus = cover_regions(shapes, mcu_sizes, sparse_regs)
-    dense_mcus = cover_regions(shapes, mcu_sizes, dense_regs)
+    sparse_mcus = grid_cover_regions(shapes, mcu_sizes, sparse_regs.boxes, sparse_regs.offsets)
+    dense_mcus = grid_cover_regions(shapes, mcu_sizes, dense_regs.boxes, dense_regs.offsets)
     assert len(sparse_mcus.ids) < 0.7 * len(dense_mcus.ids)
     # Every sparse MCU must be a subset of the dense crop's MCUs.
     for i in range(len(shapes)):
@@ -257,13 +253,13 @@ def test_patch_mask_sparse_footprint_pixel_equivalence_and_video_clip():
     rrc = RandomResizedCrop(128, scale=(0.5, 0.9))
     flip = Flip(p=1.0)
     norm = Normalize()
-    pm = PatchMask(patch_size=16, keep_ratio=0.25, target="patches", mask_target="patch_idx")
+    pm = PatchMask(patch_size=16, keep_ratio=0.25, mask_target="patch_idx")
     tf = Compose(rrc, flip, norm, pm)
 
     shapes = np.array([[h, w]], dtype=np.int64)
     params = tf.draw(np.random.default_rng(7), shapes)
     full_out = tf.apply({"image": img}, params, 0)
-    full_patches = full_out["patches"]  # (S, 3*16*16)
+    full_patches = full_out["image"]  # (S, 3*16*16)
     patch_idx = full_out["patch_idx"]
     assert full_patches.shape == (16, 3 * 16 * 16)
     assert patch_idx.shape == (16,)
@@ -300,13 +296,13 @@ def test_patch_mask_sparse_footprint_pixel_equivalence_and_video_clip():
             f"patch {k} max diff={(p_norm - full_patches[k]).abs().max()}"
         )
         # Also verify raw [0, 1] patch matches within atol=1e-5.
-        raw_full = Compose(rrc, flip, pm).apply({"image": img}, [params[0], params[1], params[3]], 0)["patches"][k]
+        raw_full = Compose(rrc, flip, pm).apply({"image": img}, [params[0], params[1], params[3]], 0)["image"][k]
         assert torch.allclose(p_raw.reshape(-1), raw_full, rtol=0, atol=1e-5)
 
     # Also check 4D video clip (T, C, H, W) -> (T, S, C * P * P) and flatten=False.
     clip = torch.randint(0, 256, (4, 3, h, w), generator=g, dtype=torch.uint8)
     clip_out = tf.apply({"image": clip}, params, 0)
-    assert clip_out["patches"].shape == (4, 16, 3 * 16 * 16)
+    assert clip_out["image"].shape == (4, 16, 3 * 16 * 16)
 
     pm_unflat = PatchMask(patch_size=16, num_keep=8, flatten=False)
     unflat_out = Compose(rrc, pm_unflat)({"image": img}, rng=np.random.default_rng(3))

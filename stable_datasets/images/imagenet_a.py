@@ -5,10 +5,10 @@ import tarfile
 
 from PIL import Image as PILImage
 
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.images._imagenet_wnids import WNID_TO_IDX
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 # The 200 ImageNet classes used by ImageNet-A as (WordNet ID, readable name) pairs, copied
@@ -265,10 +265,6 @@ class ImageNetA(BaseDatasetBuilder):
                     "label": ClassLabel(names=IMAGENET_A_CLASS_NAMES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

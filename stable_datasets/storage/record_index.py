@@ -10,6 +10,9 @@ Layout (a directory):
     <ragged>.bin          optional: a variable number of values per record, back to back (e.g. MCU segment lengths)
     <ragged>_off.npy      rows + 1 offsets into it
 
+A dataset staged on an object store keeps its index next to its files (``RecordIndex.upload`` / ``open_remote``):
+every node downloads it once and maps the local copy like any other.
+
 Where: $SDS_INDEX_DIR if set, else /dev/shm when the index takes at most half of both the
 free shared memory and the free memory (/dev/shm is RAM, and containers often mount only 64 MB of it), else local
 disk under ~/.cache/stable_datasets/index, where the page cache keeps what loaders read hot.
@@ -27,13 +30,17 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import time
+import uuid
 from collections.abc import Callable, Mapping
 
 import numpy as np
+from loguru import logger as logging
 
 
 VERSION = 2
+REMOTE_INDEX = "_index"
 SHM_BASE = "/dev/shm/sds_index"
 DISK_BASE = os.path.expanduser("~/.cache/stable_datasets/index")
 
@@ -52,10 +59,9 @@ def index_base(nbytes: int) -> str:
     if shm is not None and nbytes <= 0.5 * min(shm, memory_available()):
         return SHM_BASE
     if shm is not None:
-        print(
+        logging.warning(
             f"INDEX {gb(nbytes)} would take over half of the free shared memory ({gb(shm)}) or memory "
-            f"({gb(memory_available())}): building it on disk under {DISK_BASE}",
-            flush=True,
+            f"({gb(memory_available())}): building it on disk under {DISK_BASE}"
         )
     return DISK_BASE
 
@@ -155,6 +161,80 @@ class RecordIndex:
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def upload(
+        self,
+        dest: str,
+        *,
+        data: bool = True,
+        names: list[str] | None = None,
+        store=None,
+        storage_options: Mapping | None = None,
+        **options,
+    ):
+        """Stage this index (and, with ``data=True``, the files it addresses) on an object store at ``dest``: the
+        files as ``dest/<name>`` and the index under ``dest/_index/``, its ``meta.json`` last, so a reader that finds
+        it finds everything. ``names`` are the objects' names (default: the files' base names); ``data=False``
+        uploads the index only (the files are already there under ``names``). Returns
+        :class:`~stable_datasets.storage.sources.Staged`; ``options`` are :func:`~stable_datasets.storage.sources.stage_files`'.
+
+        Read it back with :meth:`open_remote`; the files' ``fid`` column keeps indexing ``files``.
+        """
+        from .sources.stage import stage_files
+
+        names = [os.path.basename(f) for f in self.files] if names is None else list(names)
+        if len(names) != len(self.files) or len(set(names)) != len(names):
+            raise ValueError(f"an index of {len(self.files)} files needs that many distinct names, got {names}")
+        items: dict[str, object] = dict(zip(names, self.files)) if data else {}
+        for k in self.meta["columns"]:
+            items[f"{REMOTE_INDEX}/{k}.npy"] = f"{self.root}/{k}.npy"
+        if self.ragged_name:
+            items[f"{REMOTE_INDEX}/{self.ragged_name}_off.npy"] = f"{self.root}/{self.ragged_name}_off.npy"
+            items[f"{REMOTE_INDEX}/{self.ragged_name}.bin"] = f"{self.root}/{self.ragged_name}.bin"
+        meta = {k: v for k, v in self.meta.items() if k not in ("owner", "build_s")}
+        meta.update(files=names, stage_id=uuid.uuid4().hex)
+        items[f"{REMOTE_INDEX}/meta.json"] = json.dumps(meta).encode()
+        options.setdefault("commit_last", (f"{REMOTE_INDEX}/meta.json",))
+        return stage_files(items, dest, store=store, storage_options=storage_options, **options)
+
+    @classmethod
+    def open_remote(
+        cls, dest: str, *, store=None, storage_options: Mapping | None = None, base: str | None = None
+    ) -> RecordIndex:
+        """The index :meth:`upload` staged at ``dest``, downloaded once per node (like :meth:`shared`: the first
+        process fetches it, the others wait and map it) with ``files`` rewritten to the staged objects' locations
+        (``dest/<name>``), ready for ``ObjectSource(index.files, store=...)`` or ``open_source``. Re-staging the
+        dataset makes a new index; the old one is removed."""
+        from .sources.stage import fetch_files, head_sizes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fetch_files(dest, [f"{REMOTE_INDEX}/meta.json"], tmp, store=store, storage_options=storage_options)
+            with open(f"{tmp}/{REMOTE_INDEX}/meta.json") as f:
+                meta = json.load(f)
+        if meta.get("version") != VERSION:
+            raise ValueError(f"the index staged at {dest} has format {meta.get('version')}, expected {VERSION}")
+        members = [f"{REMOTE_INDEX}/{k}.npy" for k in meta["columns"]]
+        if meta.get("ragged"):
+            members += [f"{REMOTE_INDEX}/{meta['ragged']}_off.npy", f"{REMOTE_INDEX}/{meta['ragged']}.bin"]
+        nbytes = sum(head_sizes(dest, members, store=store, storage_options=storage_options))
+        where = dest.rstrip("/")
+
+        def build(root: str) -> None:
+            tmp_root = f"{root}.tmp.{os.getpid()}"
+            try:
+                fetch_files(dest, members, tmp_root, store=store, storage_options=storage_options)
+                for member in members:
+                    os.replace(f"{tmp_root}/{member}", f"{tmp_root}/{os.path.basename(member)}")
+                shutil.rmtree(f"{tmp_root}/{REMOTE_INDEX}")
+                local = {**meta, "files": [f"{where}/{n}" for n in meta["files"]]}
+                with open(f"{tmp_root}/meta.json", "w") as f:
+                    json.dump(local, f)
+                os.rename(tmp_root, root)
+            finally:
+                shutil.rmtree(tmp_root, ignore_errors=True)
+
+        key = f"remote:{where}:{meta.get('stage_id')}"
+        return cls.shared(key, build, nbytes, base=base, owner=f"remote:{where}")
+
     @classmethod
     def shared(
         cls, key: str, build: Callable[[str], None], nbytes: int, *, base: str | None = None, owner: str | None = None
@@ -206,6 +286,15 @@ def _add_fields(root: str, **fields) -> None:
 
 def remove_stale(owner: str, keep: str) -> None:
     """Remove the node's other indexes of ``owner`` (older versions of it), which would otherwise fill /dev/shm."""
+    _remove(lambda o: o == owner, keep)
+
+
+def remove_owned(prefix: str) -> None:
+    """Remove every index of the node whose owner starts with ``prefix`` (e.g. a store's directory)."""
+    _remove(lambda o: isinstance(o, str) and o.startswith(prefix), "")
+
+
+def _remove(owned: Callable[[object], bool], keep: str) -> None:
     import glob
 
     for b in {env_base(), SHM_BASE, DISK_BASE} - {None}:
@@ -213,7 +302,7 @@ def remove_stale(owner: str, keep: str) -> None:
             root = os.path.dirname(meta)
             try:
                 with open(meta) as f:
-                    same = json.load(f).get("owner") == owner
+                    same = owned(json.load(f).get("owner"))
             except (OSError, ValueError):
                 continue
             if same and os.path.abspath(root) != os.path.abspath(keep):

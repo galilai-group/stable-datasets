@@ -5,7 +5,7 @@ import zipfile
 
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -15,7 +15,7 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class DailyAndSportsActivities(BaseDatasetBuilder):
@@ -47,7 +47,6 @@ class DailyAndSportsActivities(BaseDatasetBuilder):
 }""",
         license="CC BY 4.0",
     )
-    SAMPLE_RATE = 25
     SEQUENCE_LENGTH = 125
     CLASS_NAMES = (
         "sitting",
@@ -93,10 +92,6 @@ class DailyAndSportsActivities(BaseDatasetBuilder):
                     "segment_id": Value("int32"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _iter_examples(self, data_path, split):

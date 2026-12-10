@@ -4,9 +4,9 @@ import zipfile
 from PIL import Image as PILImage
 from PIL import ImageOps
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 # Pinned to a commit so the split folders and images can't change under us.
@@ -94,10 +94,6 @@ class PlantDoc(BaseDatasetBuilder):
                     "label": ClassLabel(names=_CLASSES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

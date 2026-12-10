@@ -5,7 +5,7 @@ import zipfile
 
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -15,14 +15,13 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class UCIHAR(BaseDatasetBuilder):
     """UCI HAR windows in (time, channel) order; labels are zero-based."""
 
     VERSION = Version("1.0.0")
-    SAMPLE_RATE = 50
     CHANNEL_NAMES = tuple(f"{signal}_{axis}" for signal in ("body_acc", "body_gyro", "total_acc") for axis in "xyz")
     SOURCE = DatasetSource(
         homepage="https://archive.ics.uci.edu/dataset/240/human+activity+recognition+using+smartphones",
@@ -61,10 +60,6 @@ class UCIHAR(BaseDatasetBuilder):
                     "subject_id": Value("int32"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

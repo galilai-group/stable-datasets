@@ -1,11 +1,7 @@
-import gzip
-import struct
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
-import numpy as np
-
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.splits import SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from ._idx import IDX_SPLITS, idx_split_generators, iter_idx_examples
 
 
 _BASE_URL = "https://raw.githubusercontent.com/vinayprabhu/Kannada_MNIST/master/data/output_tensors/MNIST_format/"
@@ -47,50 +43,15 @@ class KannadaMNIST(BaseDatasetBuilder):
         return DatasetInfo(
             description="70,000 28x28 grayscale images of handwritten Kannada digits.",
             features=Features({"image": Image(), "label": ClassLabel(names=[str(i) for i in range(10)])}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):
-        return ["train", "test"]
+        return IDX_SPLITS
 
     def _split_generators(self):
-        assets = self.SOURCE.assets
-        paths = dict(zip(assets, bulk_download(assets.values(), dest_folder=self._raw_download_dir)))
-        return [
-            SplitGenerator(
-                name=split,
-                gen_kwargs={
-                    "data_path": paths[f"{split}_images"],
-                    "labels_path": paths[f"{split}_labels"],
-                    "split": split,
-                },
-            )
-            for split in self._candidate_splits()
-        ]
+        return idx_split_generators(self)
 
-    def _iter_examples(self, data_path, labels_path, split):
+    def _iter_examples(self, images_path, labels_path, split):
         if split not in self._candidate_splits():
             raise ValueError(f"Unknown Kannada-MNIST split: {split!r}")
-        with gzip.open(data_path, "rb") as stream:
-            image_data = stream.read()
-        with gzip.open(labels_path, "rb") as stream:
-            label_data = stream.read()
-        if len(image_data) < 16 or len(label_data) < 8:
-            raise ValueError("Truncated Kannada-MNIST IDX header")
-        magic, count, rows, columns = struct.unpack(">IIII", image_data[:16])
-        label_magic, label_count = struct.unpack(">II", label_data[:8])
-        if magic != 2051 or label_magic != 2049 or (rows, columns) != (28, 28):
-            raise ValueError("Invalid Kannada-MNIST IDX magic number or image dimensions")
-        if count != label_count or count == 0:
-            raise ValueError("Kannada-MNIST image and label counts must match and be nonzero")
-        if len(image_data) != 16 + count * rows * columns or len(label_data) != 8 + label_count:
-            raise ValueError("Kannada-MNIST IDX payload length does not match its header")
-        images = np.frombuffer(image_data, dtype=np.uint8, offset=16).reshape(count, rows, columns)
-        labels = np.frombuffer(label_data, dtype=np.uint8, offset=8)
-        if np.any(labels > 9):
-            raise ValueError("Kannada-MNIST labels must be digits 0-9")
-        for index, (image, label) in enumerate(zip(images, labels)):
-            yield index, {"image": image, "label": int(label)}
+        return iter_idx_examples(images_path, labels_path)

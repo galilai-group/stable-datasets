@@ -3,7 +3,7 @@ import zipfile
 
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -12,8 +12,8 @@ from stable_datasets.schema import (
     Features,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _MNIST_C_URL = "https://zenodo.org/records/3239543/files/mnist_c.zip?download=1"
@@ -82,10 +82,6 @@ class MNISTC(BaseDatasetBuilder):
                     "label": ClassLabel(num_classes=10),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

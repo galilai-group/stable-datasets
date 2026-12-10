@@ -2,9 +2,9 @@ import csv
 import io
 import zipfile
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 from ._audio_utils import soundfile_bytes_to_series
 
@@ -48,14 +48,11 @@ class GrooveMIDI(BaseDatasetBuilder):
                     "midi_filename": Value("string"),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
         archive_path = bulk_download(
-            [self._normalize_download_info(self._source()["assets"]["archive"], asset_name="archive")],
+            [self._source()["assets"]["archive"]],
             dest_folder=self._raw_download_dir,
         )[0]
         return [

@@ -1,14 +1,6 @@
 LC25000
 =======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-5-green" alt="Classes: 5">
-   <img src="https://img.shields.io/badge/Size-768x768-orange" alt="Image Size: 768x768">
-   </p>
-
 Overview
 --------
 
@@ -70,15 +62,7 @@ Each example ``ds[i]`` is a dictionary with these keys:
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import LC25000
-
-    ds_train = LC25000(split="train")
-    ds_test = LC25000(split="test")
-
-    sample = ds_train[0]
-    print(sample["label"], sample["group_id"])
+``LC25000`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

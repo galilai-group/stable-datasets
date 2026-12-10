@@ -1,15 +1,6 @@
 NATOPS
 ======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Classification-blue" alt="Task: Classification">
-   <img src="https://img.shields.io/badge/Classes-6-green" alt="Classes: 6">
-   <img src="https://img.shields.io/badge/Channels-24-orange" alt="Channels: 24">
-   <img src="https://img.shields.io/badge/Length-51-purple" alt="Length: 51">
-   </p>
-
 Overview
 --------
 
@@ -52,15 +43,7 @@ Data Structure
 Usage Example
 -------------
 
-.. code-block:: python
-
-    import numpy as np
-    from stable_datasets.timeseries import NATOPS
-
-    train = NATOPS(split="train")
-    sample = train[0]
-    x = np.asarray(sample["series"])  # (51, 24)
-    print(x.shape, train.features["label"].names[sample["label"]])
+``NATOPS`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

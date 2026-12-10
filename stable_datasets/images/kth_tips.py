@@ -5,17 +5,9 @@ from pathlib import PurePosixPath
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Value,
-    Version,
-)
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class KTHTIPS(BaseDatasetBuilder):
@@ -64,10 +56,6 @@ class KTHTIPS(BaseDatasetBuilder):
                     "image_id": Value("int32"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

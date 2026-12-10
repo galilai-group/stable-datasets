@@ -5,18 +5,10 @@ import tarfile
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Value,
-    Version,
-)
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 # LILA hosts the dataset on Google Cloud Storage and Azure (identical files); Azure is the fallback mirror.
@@ -110,10 +102,6 @@ class CCT20(BaseDatasetBuilder):
                     "location": Value("int32"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -121,7 +109,7 @@ class CCT20(BaseDatasetBuilder):
         assets = self._source()["assets"]
         names = list(assets)
         files = bulk_download(
-            [self._normalize_download_info(assets[name], asset_name=name) for name in names],
+            [assets[name] for name in names],
             dest_folder=self._raw_download_dir,
         )
         paths = dict(zip(names, files))  # e.g. paths["images"] = local path of the images archive

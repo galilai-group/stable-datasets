@@ -1,14 +1,6 @@
 Uber TLC
 ========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Forecasting-blue" alt="Task: Forecasting">
-   <img src="https://img.shields.io/badge/Series-262-green" alt="Series: 262">
-   <img src="https://img.shields.io/badge/Domain-Transport-orange" alt="Domain: Transport">
-   </p>
-
 Overview
 --------
 

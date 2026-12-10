@@ -24,8 +24,10 @@ class MultiView(Combinator):
     - a ``Mapping`` of named branches (e.g. ``MultiView({"global": tf_g, "local": tf_l})``), returning
       ``{"global": out_g, "local": out_l, ...}``.
 
-    ``regions()`` computes the union of all branches' backward ``Regions`` so a codec decodes overlapping
-    MCUs / chunks at most once per sample.
+    Each view is a complete sample: with ``keep_unused=True`` (the default) it also carries every input key no branch
+    consumes (``label``, ``sample_idx``, metadata), so ``views[i]["label"]`` works and the output holds nothing but the
+    views; ``keep_unused=False`` leaves only what the branch produced. ``regions()`` computes the union of all branches'
+    backward ``Regions`` so a codec decodes overlapping MCUs / chunks at most once per sample.
     """
 
     fans_out = True
@@ -179,19 +181,11 @@ class MultiView(Combinator):
         return view
 
     def _assemble(self, x: Mapping[str, Any], view_of: Any, params: dict[str, Any]) -> dict[str, Any]:
-        """Kept inputs plus every view, where ``view_of(branch, branch_params)`` builds one view's dict."""
+        """Every view, each holding the kept inputs plus what ``view_of(branch, branch_params)`` builds for it."""
         consumed_roots = {s.split(".", 1)[0] for s in self.sources}
-        out: dict[str, Any] = {}
-        if self.keep_unused:
-            for k, v in x.items():
-                if k not in consumed_roots and k != "_params":
-                    out[k] = v
-        views = [view_of(b, bp) for b, bp in zip(self.branches, params["branches"])]
-        if self.is_named:
-            out.update(zip(self.names, views))
-        else:
-            out[self.target] = views
-        return out
+        kept = {k: v for k, v in x.items() if k not in consumed_roots and k != "_params"} if self.keep_unused else {}
+        views = [{**kept, **view_of(b, bp)} for b, bp in zip(self.branches, params["branches"])]
+        return dict(zip(self.names, views)) if self.is_named else {self.target: views}
 
     def apply(
         self,
@@ -229,3 +223,27 @@ class MultiView(Combinator):
     def _apply_batch_tensor(self, xs: Any, params: dict[str, Any]) -> Any:
         views = [b.apply_batch(xs, bp) for b, bp in zip(self.branches, params["branches"])]
         return dict(zip(self.names, views)) if self.is_named else views
+
+
+def direct_multiview(transform: Any) -> MultiView | None:
+    """The ``MultiView`` that ``transform`` is, or the one that is a direct op of its ``Compose`` (its inputs are consumed)."""
+    if isinstance(transform, MultiView):
+        return transform
+    if isinstance(transform, Compose):
+        return next((op for op in transform.ops if isinstance(op, MultiView)), None)
+    return None
+
+
+def carry_unused(out: dict[str, Any], unused: Mapping[str, Any], multiview: MultiView | None) -> dict[str, Any]:
+    """Add the ``unused`` input columns to ``out``: into every view when ``out`` holds a ``multiview``'s views, else to the
+    top level. A key a view already has is kept."""
+    if multiview is None:
+        holders = [out]
+    elif multiview.keep_unused:
+        holders = [out[n] for n in multiview.names] if multiview.is_named else out[multiview.target]
+    else:
+        return out
+    for holder in holders:
+        for k, v in unused.items():
+            holder.setdefault(k, v)
+    return out

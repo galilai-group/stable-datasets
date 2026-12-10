@@ -1,14 +1,6 @@
 Tiny ImageNet-C
 ===============
 
-.. raw:: html
-
-	 <p style="display: flex; gap: 10px;">
-	 <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-	 <img src="https://img.shields.io/badge/Classes-200-green" alt="Classes: 200">
-	 <img src="https://img.shields.io/badge/Corruptions-Multiple-orange" alt="Corruptions: Multiple">
-	 </p>
-
 Overview
 --------
 
@@ -59,12 +51,6 @@ Usage Example
 
 	sample = ds[0]
 	print(sample.keys())  # {"image", "label", "corruption_name", "corruption_level"}
-
-Related Datasets
-----------------
-
-- `tiny_imagenet` : The original (clean) Tiny ImageNet dataset
-- ImageNet-C: larger corruption benchmark for ImageNet (Hendrycks et al.)
 
 References
 ----------

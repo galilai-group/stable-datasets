@@ -1,10 +1,8 @@
 """Stateless per-sample transform randomness for ``PlanLoader``.
 
-A batch of transform parameters used to come from one generator keyed on ``(seed, epoch, batch_index)``, so a sample's
-augmentation depended on which batch it landed in. That ties the stream to ``batch_size`` and to how the epoch was
-sharded. :class:`SampleRngs` keys every random value on ``(seed, epoch, sample_pos, draw_counter, sub_index)`` instead,
-where ``sample_pos`` is the sample's position in the epoch permutation, ``draw_counter`` numbers the RNG calls a
-pipeline's ``draw`` makes and ``sub_index`` the column within one call. The stream no longer depends on
+A sample's augmentation must not depend on which batch it lands in. :class:`SampleRngs` keys every random value on
+``(seed, epoch, sample_pos, draw_counter, sub_index)``, where ``sample_pos`` is the sample's position in the epoch permutation, ``draw_counter`` numbers the RNG calls a
+pipeline's ``draw`` makes and ``sub_index`` the column within one call. The stream does not depend on
 ``num_workers``, ``batch_size``, ``world_size`` or where a run was resumed, so a resumed run reproduces the
 uninterrupted augmentation stream exactly.
 

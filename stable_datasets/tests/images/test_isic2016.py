@@ -11,19 +11,19 @@ import pytest
 from PIL import Image
 
 from stable_datasets.images import ISIC2016
+from stable_datasets.tests.images._contract import builder_instance, image_bytes, write_zip
 
 
 @pytest.fixture
 def original_assets(tmp_path):
     payloads = {}
     for prefix, ids in (("Training", (2, 1)), ("Test", (4, 3))):
-        with zipfile.ZipFile(tmp_path / f"ISBI2016_ISIC_Part3_{prefix}_Data.zip", "w") as archive:
-            for i in ids:
-                image_id = f"ISIC_{i:07d}"
-                buffer = io.BytesIO()
-                Image.new("RGB", (8, 6), (30 * i, 10, 90)).save(buffer, format="JPEG")
-                payloads[image_id] = buffer.getvalue()
-                archive.writestr(f"{prefix}/{image_id}.jpg", payloads[image_id])
+        entries = {}
+        for i in ids:
+            image_id = f"ISIC_{i:07d}"
+            payloads[image_id] = image_bytes("RGB", (8, 6), color=(30 * i, 10, 90))
+            entries[f"{prefix}/{image_id}.jpg"] = payloads[image_id]
+        write_zip(tmp_path / f"ISBI2016_ISIC_Part3_{prefix}_Data.zip", entries)
         csv_path = tmp_path / f"ISBI2016_ISIC_Part3_{prefix}_GroundTruth.csv"
         rows = (
             "ISIC_0000001,malignant\nISIC_0000002,benign\n"
@@ -57,7 +57,9 @@ def test_isic2016_rejects_image_label_mismatch(original_assets):
     labels = root / "labels.csv"
     labels.write_text("ISIC_0000001,benign\nISIC_9999999,malignant\n")
     with pytest.raises(ValueError, match="missing images=.*9999999.*unlabelled images=.*0000002"):
-        list(object.__new__(ISIC2016)._iter_examples(root / "ISBI2016_ISIC_Part3_Training_Data.zip", labels, "train"))
+        list(
+            builder_instance(ISIC2016)._iter_examples(root / "ISBI2016_ISIC_Part3_Training_Data.zip", labels, "train")
+        )
 
 
 @pytest.fixture(scope="module")
@@ -107,7 +109,11 @@ def test_isic2016_real_dataset(real_isic2016, split, size, counts, prefix):
             assert isinstance(sample["image"], Image.Image) and sample["image"].mode == "RGB"
             assert np.asarray(sample["image"]).dtype == np.uint8
             assert min(sample["image"].size) > 0
-            assert ds.with_format("raw")[index]["image"] == archive.read(members[sample["image_id"]])
+            # The default build re-codes baseline JPEGs with restart markers: other bytes, the same pixels.
+            original = np.asarray(Image.open(io.BytesIO(archive.read(members[sample["image_id"]]))).convert("RGB"))
+            np.testing.assert_array_equal(np.asarray(sample["image"]), original)
+            stored = np.asarray(Image.open(io.BytesIO(ds.with_format("raw")[index]["image"])).convert("RGB"))
+            np.testing.assert_array_equal(stored, original)
     assert not set(datasets["train"].column("image_id")) & set(datasets["test"].column("image_id"))
     reopened = ISIC2016(split=split, download_dir=root / "downloads", processed_cache_dir=root / "processed")
     assert reopened.with_format("raw")[0] == ds.with_format("raw")[0]

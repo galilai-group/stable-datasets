@@ -11,8 +11,7 @@ stable-datasets provides easy access to a wide variety of datasets for machine l
 - **Example Samples**: Visual examples or data snippets from the dataset
 - **Dataset Details**: Number of classes, target types, and data specifications
 - **Data Structure**: Keys and data types returned when accessing the dataset
-- **Usage Examples**: Code snippets showing how to load and use the dataset
-- **Related Datasets**: Links to similar or derived datasets
+- **Usage Example**: Code for options specific to the dataset (configs, variants, storage); loading itself is covered in Getting Started below
 - **Citation**: The original paper to cite when using the dataset
 
 Getting Started
@@ -24,10 +23,10 @@ All datasets can be loaded using the same consistent API:
 
     from stable_datasets.images.<dataset_module> import <DatasetClass>
 
-    # First run will download + prepare cache, then return the split as a HF Dataset
+    # First run will download + prepare cache, then return the split as a StableDataset
     ds = <DatasetClass>(split="train")
 
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
+    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
     ds_all = <DatasetClass>(split=None)
 
     # Access individual examples
@@ -64,6 +63,7 @@ Available Datasets
    dtd
    not_mnist
    fashion_mnist
+   mnist
    fer2013
    kitti_distance
    oracle_mnist

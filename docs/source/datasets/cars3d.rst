@@ -1,14 +1,6 @@
 Cars3D
 ======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disentangled%20Representation-blue" alt="Task: Disentangled Representation Learning">
-   <img src="https://img.shields.io/badge/Factors-3-green" alt="Latent Factors: 3">
-   <img src="https://img.shields.io/badge/Size-128x128-orange" alt="Image Size: 128x128x3">
-   </p>
-
 Overview
 --------
 
@@ -75,23 +67,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.cars3d import Cars3D
-
-    ds = Cars3D(split="train")
-
-    sample = ds[0]
-    print(sample.keys())
-
-    image = sample["image"]
-    label = sample["label"]
-
-    car_type, elevation, azimuth = label
-
-    ds_torch = ds.with_format("torch")
+``Cars3D`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Why No Train/Test Split?
 ------------------------
@@ -104,13 +80,6 @@ It is designed for **representation learning and disentanglement research**, whe
 - Controlled generalization across latent variables
 
 Since the dataset enumerates all combinations of car identity and viewpoints, common protocols rely on post-hoc evaluation rather than predefined semantic splits.
-
-Related Datasets
-----------------
-
-- **Shapes3D**: 3D shapes with color, scale, and orientation factors
-- **MPI3D**: Real and simulated robotic scenes with known generative factors
-- **dSprites**: 2D shape-based disentanglement benchmark
 
 References
 ----------

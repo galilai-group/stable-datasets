@@ -3,13 +3,9 @@ import tarfile
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import (
-    BaseDatasetBuilder,
-    _default_dest_folder,
-    bulk_download,
-)
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 
 # Breed names in label-index order. Official labels are 1-based and follow the
@@ -93,9 +89,6 @@ class StanfordDogs(BaseDatasetBuilder):
                     "label": ClassLabel(names=_STANFORD_DOGS_CLASS_NAMES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _load_split_labels(self, split):

@@ -5,7 +5,7 @@ import zipfile
 import numpy as np
 from scipy.io.wavfile import read as wav_read
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -15,8 +15,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 class FSDKaggle2018(BaseDatasetBuilder):
@@ -63,9 +63,6 @@ class FSDKaggle2018(BaseDatasetBuilder):
                     "usage": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -76,9 +73,9 @@ class FSDKaggle2018(BaseDatasetBuilder):
 
         train_audio, test_audio, meta = bulk_download(
             [
-                self._normalize_download_info(source["assets"]["train_audio"], asset_name="train_audio"),
-                self._normalize_download_info(source["assets"]["test_audio"], asset_name="test_audio"),
-                self._normalize_download_info(source["assets"]["meta"], asset_name="meta"),
+                source["assets"]["train_audio"],
+                source["assets"]["test_audio"],
+                source["assets"]["meta"],
             ],
             dest_folder=download_dir,
         )

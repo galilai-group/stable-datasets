@@ -47,12 +47,4 @@ repos:
       - id: pyupgrade
         args: [--py310-plus]
 
-  # Prettier for markdown, yaml, json
-  # - repo: https://github.com/pre-commit/mirrors-prettier
-  #   rev: v4.0.0-alpha.8
-  #   hooks:
-  #     - id: prettier
-  #       types_or: [markdown, yaml, json]
-  #       exclude: ^docs/
-
   # Docstrings are checked by ruff (D101/D102/D103 in pyproject.toml).

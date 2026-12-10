@@ -143,6 +143,36 @@ def spatial_shape_of(x: Any, ndim: int) -> np.ndarray:
     return np.array([shape[-ndim:]], dtype=np.int64)
 
 
+ROW_KEYS = ("label", "sample_idx")
+
+
+def reject_batched_sample(owner: Any, sample: Mapping[str, Any], sources: Sequence[str]) -> None:
+    """Raise when ``sample`` is a collated batch handed to a single-sample ``__call__``.
+
+    A tensor's rank cannot tell one 4D video clip from a batch of images, so this reads the dict: ``label`` and
+    ``sample_idx`` are scalars on one sample and ``(B,)`` vectors on a batch. A source of rank 2 or more whose leading
+    length equals that ``B > 1`` means one random draw would be shared by every row, so it is an error
+    (``apply_batch`` draws per sample). A single sample whose ``label`` is a vector exactly as long as its source's
+    first dimension is read as a batch too: keep such a vector under another key.
+    """
+    for src in sources:
+        if not has_path(sample, src):
+            continue
+        x = get_path(sample, src)
+        shape = getattr(x, "shape", None)
+        if shape is None or len(shape) < 2:
+            continue
+        for key in ROW_KEYS:
+            row = sample.get(key)
+            row_shape = getattr(row, "shape", None)
+            if row_shape is not None and len(row_shape) == 1 and row_shape[0] > 1 and row_shape[0] == shape[0]:
+                raise ValueError(
+                    f"{type(owner).__name__}(...) takes one sample, but {src!r} {tuple(shape)} and {key!r} "
+                    f"{tuple(row_shape)} look like a batch of {row_shape[0]}: one call would draw a single random "
+                    f"parameter for every row. Call .apply_batch(batch) for per-sample draws (or loop over the rows)."
+                )
+
+
 def extract_sample_params(
     op_name: str, params: dict[str, Any], i: int, sources: tuple[str, ...], targets: tuple[str, ...]
 ) -> dict[str, Any]:

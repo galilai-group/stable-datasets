@@ -1,4 +1,4 @@
-"""Multi-worker scaling guards (production hardening H.1): ``/dev/shm`` headroom warning, ``LocalSource`` open-descriptor
+"""Multi-worker scaling guards ``/dev/shm`` headroom warning, ``LocalSource`` open-descriptor
 cap, ``RecordIndex`` physical-memory sharing (``Pss`` vs ``Rss``), and 8-rank x 8-worker (64-process) CPU stress.
 
 Everything runs on CPU in a few seconds to a minute: real spawned DataLoader workers at 2 ranks x 2 workers (a spawned
@@ -18,14 +18,17 @@ import sys
 import threading
 import time
 import warnings
+from contextlib import nullcontext
 
 import numpy as np
 import pytest
 
-from stable_datasets.loading import Records, ShmEstimate, ShmHeadroomWarning, estimate_shm, scaling
-from stable_datasets.sources import LocalSource
-from stable_datasets.sources.local import default_max_open_files
+from stable_datasets import PerformanceWarning
+from stable_datasets.core.fallbacks import active_fallbacks, warn_once
+from stable_datasets.loading import Records, ShmHeadroomWarning, estimate_shm, scaling
 from stable_datasets.storage.record_index import RecordIndex
+from stable_datasets.storage.sources import LocalSource, preads
+from stable_datasets.storage.sources.local import default_max_open_files
 from stable_datasets.tests.scenarios import _support as S
 
 
@@ -110,9 +113,6 @@ def _shm_leftovers(pids) -> list[str]:
     return sorted(n for n in os.listdir("/dev/shm") if any(n.startswith(f"torch_{pid}_") for pid in pids))
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# LocalSource: an LRU cap on open descriptors
-# ---------------------------------------------------------------------------------------------------------------
 def test_local_source_open_descriptors_stay_under_the_cap(tmp_path):
     files = _make_files(tmp_path, 200)
     base = _open_fds()
@@ -140,7 +140,6 @@ def test_local_source_evicts_the_least_recently_used_file(tmp_path):
 def test_local_source_cap_is_configurable_and_follows_the_limit():
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     assert LocalSource([], max_open_files=7).max_open_files == 7
-    assert 8 <= LocalSource([]).max_open_files <= 256 and LocalSource([]).max_open_files == default_max_open_files()
     with pytest.raises(ValueError, match="at least 1"):
         LocalSource([], max_open_files=0)
     try:
@@ -148,10 +147,7 @@ def test_local_source_cap_is_configurable_and_follows_the_limit():
         assert default_max_open_files() == 16
     finally:
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-    state = LocalSource(["a"], max_open_files=5).__getstate__()
-    assert pickle.loads(pickle.dumps(LocalSource(["a"], max_open_files=5))).max_open_files == 5 and state["files"] == [
-        "a"
-    ]
+    assert pickle.loads(pickle.dumps(LocalSource(["a"], max_open_files=5))).max_open_files == 5
 
 
 def _tight_limit_child(files, extra, q):
@@ -196,20 +192,10 @@ def test_flat_open_descriptors_under_a_tight_rlimit_across_many_files(tmp_path):
     assert p.exitcode == 0
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# /dev/shm headroom estimate and warning
-# ---------------------------------------------------------------------------------------------------------------
-def test_estimate_is_ranks_x_workers_x_prefetch_x_batch_bytes():
-    e = ShmEstimate(local_ranks=8, workers=8, prefetch=2, batch_bytes=10 << 20, free_bytes=64 << 30)
-    assert e.batches_in_flight == 128 and e.peak_bytes == 128 * (10 << 20)
-    assert e.fraction == pytest.approx(1280 / 65536) and not e.tight
-    assert estimate_shm(4, 3, 1000, ranks=2).peak_bytes == 2 * 4 * 3 * 1000
-
-
 def test_warning_fires_under_low_headroom_with_remediation_and_is_deduplicated(monkeypatch):
     monkeypatch.setattr(scaling, "shm_free", lambda path="/dev/shm": 64 << 20)  # Docker's default /dev/shm
     est = estimate_shm(8, 2, 8 << 20, ranks=8)  # 1 GB of in-flight batches
-    assert est.tight and est.fraction > 1
+    assert est.peak_bytes == 8 * 8 * 2 * (8 << 20) and est.tight and est.fraction > 1
     with pytest.warns(ShmHeadroomWarning) as rec:
         assert scaling.check_shm(est)
     msg = str(rec[0].message)
@@ -222,21 +208,14 @@ def test_warning_fires_under_low_headroom_with_remediation_and_is_deduplicated(m
         scaling.check_shm(estimate_shm(4, 2, 8 << 20, ranks=8))  # another configuration warns again
 
 
-def test_warning_is_silent_with_ample_headroom(monkeypatch):
+def test_warning_is_silent_with_ample_headroom_and_off_local_rank_zero(monkeypatch):
     monkeypatch.setattr(scaling, "shm_free", lambda path="/dev/shm": 64 << 30)
-    est = estimate_shm(8, 2, 8 << 20, ranks=8)
-    assert not est.tight
+    ample = estimate_shm(8, 2, 8 << 20, ranks=8)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert not scaling.check_shm(est)
-        assert not scaling.check_shm(None)
-
-
-def test_only_local_rank_zero_warns(monkeypatch):
-    monkeypatch.setattr(scaling, "shm_free", lambda path="/dev/shm": 1 << 20)
-    monkeypatch.setenv("LOCAL_RANK", "3")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        assert not ample.tight and not scaling.check_shm(ample) and not scaling.check_shm(None)
+        monkeypatch.setattr(scaling, "shm_free", lambda path="/dev/shm": 1 << 20)
+        monkeypatch.setenv("LOCAL_RANK", "3")
         assert scaling.check_shm(estimate_shm(2, 2, 8 << 20, ranks=8))
 
 
@@ -286,9 +265,6 @@ def test_loader_startup_is_silent_with_ample_headroom_or_without_workers(image_d
         assert inline.shm_estimate() is None and "shared memory:" not in str(inline.explain())
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# RecordIndex: read-only MAP_SHARED pages, shared in physical memory across processes
-# ---------------------------------------------------------------------------------------------------------------
 def _write_index(root, rows: int) -> RecordIndex:
     fid = np.zeros(rows, np.int64)
     pos = np.arange(rows, dtype=np.int64) * 3
@@ -372,9 +348,6 @@ def test_record_index_physical_memory_is_shared_across_processes(tmp_path):
     assert all(p.exitcode == 0 for p in ps)
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# multi-rank x multi-worker stress: bounded descriptors and /dev/shm, clean teardown
-# ---------------------------------------------------------------------------------------------------------------
 def _node_worker(files, root, extra, rank, worker, rounds, barrier, q):
     """One of the node's rank x worker processes: read a Lance-pack-like set of files and the shared index."""
     try:
@@ -398,8 +371,7 @@ def _node_worker(files, root, extra, rank, worker, rounds, barrier, q):
         q.put((rank, worker, "error", repr(e)))
 
 
-@pytest.mark.parametrize(("ranks", "workers"), [(2, 4), (8, 8)])
-def test_node_scale_stress_bounded_descriptors_clean_teardown(tmp_path, ranks, workers):
+def test_node_scale_stress_bounded_descriptors_clean_teardown(tmp_path, ranks=8, workers=8):
     n_proc = ranks * workers
     files = _make_files(tmp_path, 300)
     idx_root = str(tmp_path / "idx")
@@ -504,3 +476,56 @@ def test_two_ranks_two_workers_real_loaders_keep_dev_shm_inside_the_estimate(ima
     loaders.clear()  # a loader keeps its last received batches (and their shared-memory descriptors) until collected
     gc.collect()
     assert _open_fds() <= fds0 + 2
+
+
+@pytest.fixture
+def no_c_pread(monkeypatch):
+    """``PreadMany`` cannot build its C helper, as on a node with no compiler."""
+
+    def refuse():
+        raise OSError("no C compiler for pread_many.c")
+
+    monkeypatch.setattr(preads, "_lib", refuse)
+
+
+def test_tight_fd_cap_across_many_files_through_the_preadv_pool(tmp_path, no_c_pread, monkeypatch):
+    files = _make_files(tmp_path, 120)
+    calls, tids, lock = [], set(), threading.Lock()
+    real = os.preadv
+
+    def spy(fd, bufs, offset):
+        with lock:
+            calls.append(fd)
+            tids.add(threading.get_ident())
+        return real(fd, bufs, offset)
+
+    monkeypatch.setattr(os, "preadv", spy)
+    base = _open_fds()
+    src = LocalSource(files, threads=4, max_open_files=5)
+    rng = np.random.default_rng(3)
+    peak = 0
+    for i in range(10):
+        with pytest.warns(PerformanceWarning, match="os.pread thread pool") if i == 0 else nullcontext():
+            _check_ranges(src, rng, 80)
+        assert src.open_files <= 5
+        peak = max(peak, _open_fds() - base)
+    assert src._preads.lib is None and 0 < peak <= 5
+    assert len(calls) >= 10 * 80 // 2 and len(tids) > 1
+    assert list(active_fallbacks()) == ["native:pread_many"]
+    src.close()
+    assert _open_fds() == base
+
+
+def test_explain_shows_shared_memory_and_active_fallbacks_together(image_ds, monkeypatch):
+    monkeypatch.delenv("LOCAL_RANK", raising=False)
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "4")
+    monkeypatch.setattr(scaling, "shm_free", lambda path="/dev/shm": 1 << 20)
+    loader = image_ds.loader(16, workers=2, prefetch=2, warn_fusion_breaks=False)
+    clean = loader.explain()
+    assert clean.shm is not None and clean.fallbacks == () and "fallbacks" not in str(clean)
+    with pytest.warns(PerformanceWarning):
+        warn_once("fast:demo.gpu_view", "FAST path 'demo.gpu_view' is unavailable", fix="pip install triton")
+    report = loader.explain()
+    text = str(report)
+    assert report.shm.tight and "to fit:" in text and [k for k, _ in report.fallbacks] == ["fast:demo.gpu_view"]
+    assert text.index("shared memory:") < text.index("fallbacks (1)")

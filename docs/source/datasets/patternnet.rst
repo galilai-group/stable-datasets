@@ -1,14 +1,6 @@
 PatternNet
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Remote%20Sensing%20Scene%20Classification-blue" alt="Task: Remote Sensing Scene Classification">
-   <img src="https://img.shields.io/badge/Classes-38-green" alt="Classes: 38">
-   <img src="https://img.shields.io/badge/Domain-Earth%20Observation-orange" alt="Domain: Earth Observation">
-   </p>
-
 Overview
 --------
 
@@ -56,23 +48,7 @@ The dataset contains 38 distinct land-use categories:
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import PatternNet
-
-    # Load test split
-    ds = PatternNet(split="test")
-    sample = ds[0]
-
-    print(sample.keys())          # dict_keys(["image", "label"])
-    print(type(sample["image"]))  # PIL.Image.Image
-    print(sample["image"].size)   # (256, 256)
-    print(sample["label"])        # integer class index (0-37)
-
-    # Load as PyTorch tensors
-    ds_torch = ds.with_format("torch")
-    torch_sample = ds_torch[0]
-    print(torch_sample["image"].shape)  # torch.Size([3, 256, 256])
+``PatternNet`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Citation
 --------

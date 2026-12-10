@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     Audio,
     ClassLabel,
     DatasetInfo,
@@ -12,8 +12,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 _UNIT_IDS = ("01", "02", "03", "05", "07", "10")
@@ -57,9 +57,6 @@ class BirdVox70k(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=("audio", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

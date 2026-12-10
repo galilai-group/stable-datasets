@@ -54,7 +54,8 @@ def download_dir(tmp_path):
 
 def _build(download_dir, tmp_path, **kw):
     storage = TileStorage(tile=64, levels=(0, 1), min_tissue=0.1)
-    return CAMELYON16(download_dir=download_dir, processed_cache_dir=tmp_path / "processed", storage=storage, **kw)
+    ds = CAMELYON16(download_dir=download_dir, processed_cache_dir=tmp_path / "processed", storage=storage, **kw)
+    return ds.download()
 
 
 def test_builds_tiles_with_labels_masks_and_tissue(download_dir, tmp_path):

@@ -3,8 +3,10 @@ import tarfile
 
 import numpy as np
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
+
+from ._cifar import CIFAR10_LABELS
 
 
 class CIFAR10(BaseDatasetBuilder):
@@ -43,25 +45,9 @@ class CIFAR10(BaseDatasetBuilder):
             features=Features(
                 {
                     "image": Image(),
-                    "label": ClassLabel(
-                        names=[
-                            "airplane",
-                            "automobile",
-                            "bird",
-                            "cat",
-                            "deer",
-                            "dog",
-                            "frog",
-                            "horse",
-                            "ship",
-                            "truck",
-                        ]
-                    ),
+                    "label": ClassLabel(names=CIFAR10_LABELS),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):

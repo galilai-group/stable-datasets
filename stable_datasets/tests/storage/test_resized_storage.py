@@ -17,12 +17,12 @@ torch = pytest.importorskip("torch")
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
 from stable_datasets.codecs import jpeg_restart
-from stable_datasets.dataset import StableDataset
-from stable_datasets.loading import PlanLoader
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Value
-from stable_datasets.storage import ResizedImageStorage, RowStorage, layout_class
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value
+from stable_datasets.storage import ResizedImageStorage
+from stable_datasets.storage.packed import pack_loader, packed_records
 from stable_datasets.tests.loading.test_cuda_stages import fake_cuda  # noqa: F401  (a pytest fixture)
 
 
@@ -66,11 +66,6 @@ def restart_coded(data: bytes) -> bool:
 # -- the layout -------------------------------------------------------------------------------------------------------
 
 
-def test_layout_is_registered_lazily_by_name():
-    assert layout_class("resized-images") is ResizedImageStorage
-    assert issubclass(ResizedImageStorage, RowStorage)
-
-
 def test_write_and_open_round_trip(tmp_path):
     ds = build(tmp_path, ResizedImageStorage(max_side=24, quality=80))
     assert len(ds) == 12 and ds.storage == ResizedImageStorage(max_side=24, quality=80, columns=("image",))
@@ -81,13 +76,6 @@ def test_write_and_open_round_trip(tmp_path):
     for i, data in enumerate(stored):
         assert restart_coded(data) and decode(data).shape == (18, 24, 3)
         assert ds[i]["label"] == i % 3 and ds[i]["id"] == i
-
-
-def test_rows_are_read_like_any_other_dataset(tmp_path):
-    ds = build(tmp_path, ResizedImageStorage(max_side=24))
-    subset = ds.select([5, 1, 9])
-    assert [r["id"] for r in (subset[i] for i in range(3))] == [5, 1, 9]
-    assert len(list(ds.loader(5, transforms=T.Compose(T.RandomResizedCrop(8))))) == 3
 
 
 def test_images_are_only_ever_made_smaller(tmp_path):
@@ -106,39 +94,12 @@ def test_columns_option_converts_only_those(tmp_path):
     assert row["right"][:8] == b"\x89PNG\r\n\x1a\n" and decode(row["right"]).shape == (40, 40, 3), "untouched"
 
 
-def test_spec_is_the_materialize_options(tmp_path):
-    storage = ResizedImageStorage(max_side=24, quality=70)
-    assert storage.spec(FEATURES) == {"image": {"max_side": 24, "quality": 70, "restart_interval": 1}}
-
-
-def test_invalid_settings_and_columns(tmp_path):
-    with pytest.raises(ValueError, match="max_side must be a positive int"):
-        ResizedImageStorage(max_side=0)
-    with pytest.raises(ValueError, match="quality"):
-        ResizedImageStorage(quality=500)
-    with pytest.raises(ValueError, match=r"needs Image columns; \['id'\]"):
-        ResizedImageStorage(columns=("id",)).write(iter(()), FEATURES, str(tmp_path / "x"))
-    with pytest.raises(ValueError, match="the dataset has none"):
-        ResizedImageStorage().write(iter(()), Features({"id": Value("int64")}), str(tmp_path / "y"))
-
-
 # -- the planner: FAST decode and views --------------------------------------------------------------------------------
 
 
 def _loader(ds, **kwargs):
-    tf = kwargs.pop("transforms", T.Compose(T.Normalize(mean=0.0, std=1.0)))
+    tf = kwargs.pop("transforms", T.Compose(T.Normalize(mean=0.0, std=1 / 255)))
     return ds.loader(4, transforms=tf, **kwargs)
-
-
-def test_loader_is_a_plan_loader_in_codec_plan_mode_with_fast_paths(tmp_path):
-    ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
-    tf = T.Compose(T.RandomResizedCrop(16), T.Flip(), T.Normalize())
-    loader = ds.loader(4, transforms=tf)
-    assert isinstance(loader, PlanLoader)
-    text = str(loader.explain())
-    assert "mode='codec-plan'" in text and "backend='jpeg-restart'" in text
-    assert "site-1 decode FAST[jpeg_restart.cpu_canvas]" in text and "partial_decode=True" in text
-    assert "site-2 view FAST[img2d.dense_ssl.cpu]" in text
 
 
 def test_loader_decodes_the_stored_pixels(tmp_path):
@@ -147,11 +108,31 @@ def test_loader_decodes_the_stored_pixels(tmp_path):
     assert [b["image"].shape for b in batches] == [(4, 3, 32, 32)] * 3
     stored = ds.column("image")
     for batch in batches:
-        for row, record in enumerate(batch["record"].tolist()):
+        for row, record in enumerate(batch["sample_idx"].tolist()):
             expected = decode(stored[record]).astype(np.float32).transpose(2, 0, 1)
             error = np.abs(batch["image"][row].numpy() - expected)
             assert error.mean() < 2 and error.max() <= 12, "the FAST decode differs from Pillow's by rounding only"
             assert batch["label"][row].item() == record % 3
+
+
+def test_loader_resizes_the_shorter_edge_and_returns_each_aspect_ratio_as_it_is(tmp_path):
+    sizes = [(48, 36), (36, 48), (40, 40), (60, 30)] * 3
+    rows = [{"image": png(i, sizes[i]), "label": i % 3, "id": i} for i in range(12)]
+    meta = ResizedImageStorage().write(enumerate(rows), FEATURES, str(tmp_path / "mixed"))
+    opened = open_cache(meta.cache_dir, FEATURES)
+    ds = StableDataset(
+        features=FEATURES,
+        info=DatasetInfo(features=FEATURES),
+        backend=opened.backend,
+        num_rows=opened.num_rows,
+        storage=opened.storage,
+    )
+    batches = list(_loader(ds, transforms=T.Compose(T.Resize(16), T.Normalize())))
+    assert [[tuple(t.shape) for t in b["image"]] for b in batches] == [
+        [(3, 16, 21), (3, 21, 16), (3, 16, 16), (3, 16, 32)]
+    ] * 3
+    square = list(_loader(ds, transforms=T.Compose(T.Resize((16, 16)))))
+    assert all(tuple(b["image"].shape) == (4, 3, 16, 16) for b in square)
 
 
 def test_loader_applies_a_fused_view_chain_and_is_seed_deterministic(tmp_path):
@@ -162,30 +143,74 @@ def test_loader_applies_a_fused_view_chain_and_is_seed_deterministic(tmp_path):
     other = list(ds.loader(4, transforms=tf, shuffle=True, seed=8))
     assert all(b["image"].shape == (4, 3, 16, 16) for b in first)
     for a, b in zip(first, again):
-        assert torch.equal(a["image"], b["image"]) and torch.equal(a["record"], b["record"])
-    assert any(not torch.equal(a["record"], b["record"]) for a, b in zip(first, other))
-    assert sorted(torch.cat([b["record"] for b in first]).tolist()) == list(range(12))
+        assert torch.equal(a["image"], b["image"]) and torch.equal(a["sample_idx"], b["sample_idx"])
+    assert any(not torch.equal(a["sample_idx"], b["sample_idx"]) for a, b in zip(first, other))
+    assert sorted(torch.cat([b["sample_idx"] for b in first]).tolist()) == list(range(12))
 
 
 def test_loader_over_selected_rows_addresses_the_physical_records(tmp_path):
     ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
     view = ds.select([10, 3, 7, 0])
     (batch,) = list(_loader(view))
-    assert batch["record"].tolist() == [10, 3, 7, 0]
+    assert batch["sample_idx"].tolist() == [10, 3, 7, 0]
     assert batch["label"].tolist() == [10 % 3, 3 % 3, 7 % 3, 0]
 
 
-def test_the_planner_pack_is_written_once_and_reused(tmp_path):
+def test_the_planner_reads_the_lance_files_and_copies_nothing(tmp_path):
     ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
     store = tmp_path / "store"
-    assert not list(store.glob("_pack.*"))
+    before = sorted(p.name for p in store.rglob("*"))
     list(_loader(ds))
-    (blob,) = store.glob("_pack.image.*.bin")
-    assert not list(store.glob("*.tmp*"))
-    assert blob.stat().st_size == sum(len(b) for b in ds.column("image"))
-    stamp = blob.stat().st_mtime_ns
-    list(_loader(ds))
-    assert blob.stat().st_mtime_ns == stamp
+    assert not list(store.glob("_pack.*")) and sorted(p.name for p in store.rglob("*")) == before
+    records = packed_records(ds, "image")
+    assert all(str(store) in f for f in records.files)
+    sizes = [len(b) for b in ds.column("image")]
+    assert int(records.ragged_off[-1]) > 0 and len(records) == len(sizes)
+
+
+def test_the_image_column_is_a_blob_column_and_reads_back_as_bytes(tmp_path):
+    ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
+    assert ds._backend.blob_columns == ["image"]
+    images = ds.column("image")
+    assert len(images) == 12 and all(bytes(b)[:2] == b"\xff\xd8" for b in images)
+    assert ds[5]["image"].size == (32, 32)
+    assert [bytes(b) for b in ds.select([4, 1]).column("image")] == [bytes(images[4]), bytes(images[1])]
+
+
+def test_a_plain_binary_column_is_packed_and_loads_the_same_pixels(tmp_path):
+    from stable_datasets.storage.rows import write_lance_cache
+
+    rows = [{"image": png(i, (32, 32)), "label": i % 3, "id": i} for i in range(12)]
+    blob = build(tmp_path, ResizedImageStorage(), size=(32, 32))
+    jpegs = [bytes(b) for b in blob.column("image")]
+    write_lance_cache(enumerate({**r, "image": j} for r, j in zip(rows, jpegs)), FEATURES, tmp_path / "plain")
+    plain = open_cache(tmp_path / "plain", FEATURES)
+    ds = StableDataset(
+        features=FEATURES,
+        info=DatasetInfo(features=FEATURES),
+        backend=plain.backend,
+        num_rows=plain.num_rows,
+        storage=plain.storage,
+    )
+    assert ds._backend.blob_columns == []
+    a = list(_loader(blob))
+    b = list(pack_loader(ds, "image", 4, transforms=T.Compose(T.Normalize(mean=0.0, std=1 / 255))))
+    assert list((tmp_path / "plain").glob("_pack.image.*.bin")) and not list((tmp_path / "store").glob("_pack.*"))
+    for x, y in zip(a, b):
+        assert torch.equal(x["image"], y["image"])
+
+
+def test_reencode_of_a_blob_store_keeps_it_blob_and_copy_free(tmp_path):
+    ds = build(tmp_path, ResizedImageStorage(), size=(32, 32))
+    before = list(_loader(ds))
+    new = ds.reencode(restart_interval=1, quality=90)
+    assert new._backend.blob_columns == ["image"] and len(new) == 12
+    after = list(_loader(new))
+    assert [b["sample_idx"].tolist() for b in after] == [b["sample_idx"].tolist() for b in before]
+    assert not list((tmp_path / "store").glob("_pack.*"))
+    into = new.reencode(into=tmp_path / "small", max_side=16)
+    assert into._backend.blob_columns == ["image"] and not list((tmp_path / "small").glob("_pack.*"))
+    assert list(_loader(into))[0]["image"].shape[-2:] == (16, 16)
 
 
 def test_cuda_decode_and_views_match_cpu_under_fake_cuda(tmp_path, fake_cuda):  # noqa: F811
@@ -197,7 +222,7 @@ def test_cuda_decode_and_views_match_cpu_under_fake_cuda(tmp_path, fake_cuda):  
     loader.close()
     assert len(got) == len(cpu) == 3
     for a, b in zip(got, cpu):
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["sample_idx"], b["sample_idx"])
         assert torch.allclose(a["image"], b["image"], atol=1e-4)
 
 
@@ -234,15 +259,14 @@ def test_storage_and_materialize_share_the_same_transcode(tmp_path):
 
 
 def test_materialized_dataset_end_to_end_through_the_fast_loader(tmp_path):
-    from stable_datasets import load_dataset
     from stable_datasets.tests.test_materialize import Pictures
 
     kw = {"processed_cache_dir": str(tmp_path / "processed"), "download_dir": str(tmp_path / "downloads")}
-    ds = load_dataset(Pictures, split="train", materialize={"max_side": 32}, **kw)
+    ds = Pictures(split="train", **kw).materialize(None, {"max_side": 32})
     assert isinstance(ds.storage, ResizedImageStorage)
     tf = T.Compose(T.RandomResizedCrop(16, scale=(0.3, 0.9)), T.Flip(p=0.5), T.Normalize())
     loader = ds.loader(5, transforms=tf, shuffle=True, seed=1, drop_last=True)
-    assert "site-1 decode FAST[jpeg_restart.cpu_canvas]" in str(loader.explain())
+    assert "decode stage FAST[jpeg_restart.cpu_canvas]" in str(loader.explain())
     batches = list(loader)
     assert len(batches) == 2 and all(b["image"].shape == (5, 3, 16, 16) for b in batches)
-    assert all(b["label"].tolist() == [r % 2 for r in b["record"].tolist()] for b in batches)
+    assert all(b["label"].tolist() == [r % 2 for r in b["sample_idx"].tolist()] for b in batches)

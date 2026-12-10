@@ -9,10 +9,10 @@ from pathlib import Path
 
 import numpy as np
 
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Mask
 from stable_datasets.loading import Tissue
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Mask
 from stable_datasets.storage import TileStorage
 from stable_datasets.transforms import Compose, Flip, Normalize, RandomCrop, RandomResizedCrop
 
@@ -63,7 +63,7 @@ def main() -> None:
         batches=4,
     )
     batch = next(iter(loader))
-    print("image batch:", tuple(batch["image"].shape), "from tile rows", batch["record"][:6].tolist())
+    print("image batch:", tuple(batch["image"].shape), "from tile rows", batch["sample_idx"][:6].tolist())
     print(loader.explain(analyze=True))
 
     # 3) the same tiles with their masks: one spatial crop of both, nearest for the mask

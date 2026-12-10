@@ -9,9 +9,7 @@ results are directly comparable.
 
 Logs are emitted to W&B with ``model="offline_probe"`` and
 ``backbone=<spec.name>`` so they live in the same project as the
-in-domain runs without colliding with the ``vit_small_patch16_224``
-runs that ``render_latex.py`` already collects. A persistent record is
-also appended to ``benchmarks/results/transfer_results.csv``.
+in-domain runs. A persistent record is also appended to ``benchmarks/results/transfer_results.csv``.
 """
 
 from __future__ import annotations
@@ -42,8 +40,9 @@ log = logging.getLogger(__name__)
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 RESULTS_CSV = RESULTS_DIR / "transfer_results.csv"
 
-# Features land on scratch to stay off the 125 GB home quota.
-_DEFAULT_FEATURE_CACHE = Path.home() / "scratch" / ".stable-datasets" / "probe_features"
+# Set STABLE_DATASETS_ROOT to relocate the datasets and the pre-extracted features (for example onto scratch storage).
+_DEFAULT_DATA_DIR = os.environ.get("STABLE_DATASETS_ROOT", str(Path.home() / ".stable-datasets"))
+_DEFAULT_FEATURE_CACHE = Path(_DEFAULT_DATA_DIR) / "probe_features"
 
 # spt's CSVLogger can receive None as a metric key (e.g. from OnlineProbe on
 # certain datasets), which then crashes _rewrite_with_new_header. Patch it out
@@ -75,39 +74,6 @@ def _resize_for_eval(spec: BackboneSpec) -> transforms.Compose:
         transforms.CenterCrop((h, w)),
         transforms.ToImage(mean=list(spec.mean), std=list(spec.std)),
     )
-
-
-def _train_transform(spec: BackboneSpec) -> transforms.Compose:
-    h, w = spec.image_size
-    return transforms.Compose(
-        transforms.RGB(),
-        transforms.RandomResizedCrop((h, w), scale=(0.08, 1.0)),
-        transforms.RandomHorizontalFlip(p=0.5),
-        transforms.ToImage(mean=list(spec.mean), std=list(spec.std)),
-    )
-
-
-# Forward — frozen-encoder feature extraction.
-
-
-def _frozen_forward(self, batch, stage):
-    """Run the frozen backbone and surface features for OnlineProbe.
-
-    The backbone is forced to eval() (BN/dropout deterministic) and run
-    under ``no_grad``. We do not produce a loss: ``OnlineProbe`` adds its
-    own CE loss to ``outputs["loss"]`` via ``wrap_forward``, which ends
-    up being the only term the optimizer steps on. The dummy main
-    optimizer (lr=0 over frozen params) is a no-op.
-    """
-    self.backbone.eval()
-    with torch.no_grad():
-        emb = self.backbone(batch["image"])
-    if isinstance(emb, (tuple, list)):
-        emb = emb[0]
-    out = {"embedding": emb}
-    if "label" in batch:
-        out["label"] = batch["label"]
-    return out
 
 
 # Feature pre-extraction (cached offline probe path)
@@ -437,11 +403,11 @@ def _parse_args() -> argparse.Namespace:
     # main optimizer over the frozen backbone never sees a grad, so GradScaler
     # crashes. bf16 has no scaler.
     parser.add_argument("--precision", default="bf16-mixed")
-    parser.add_argument("--data-dir", default="/oscar/home/sboughan/scratch/.stable-datasets")
+    parser.add_argument("--data-dir", default=_DEFAULT_DATA_DIR)
     parser.add_argument(
         "--feature-cache-dir",
         default=None,
-        help="Directory for pre-extracted backbone features (default: ~/scratch/.stable-datasets/probe_features).",
+        help="Directory for pre-extracted backbone features (default: <data dir>/probe_features).",
     )
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--no-wandb", action="store_true")

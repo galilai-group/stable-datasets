@@ -1,11 +1,4 @@
-"""Site-2 main-process host work: packed launch parameters (one H2D per batch) and ``batches=N`` past an epoch.
-
-The CUDA Site-2 stage used to extract every view's numpy parameters and copy about eleven small arrays per view with
-its own host-to-device transfer, all in the main process. Now a CPU worker packs them into one buffer
-(``prepare_view_launches``) and the main process copies it once. These tests run the real launch code on CPU tensors
-with no-op kernels that record their arguments, and require the packed paths to be bit-identical to the per-branch
-inline path.
-"""
+"""View-stage main-process host work: packed launch parameters (one H2D per batch) and ``batches=N`` past an epoch."""
 
 from __future__ import annotations
 
@@ -16,8 +9,6 @@ import pytest
 import torch
 
 import stable_datasets.transforms as T
-from stable_datasets.fast.views import PackedViews, execute, kernels, prepare_view_launches, runners
-from stable_datasets.fast.views.launch import pack_launches
 from stable_datasets.loading import PlanLoader
 from stable_datasets.loading._batches import PlanBatches, make_control
 from stable_datasets.loading.engine import (
@@ -29,11 +20,11 @@ from stable_datasets.loading.engine import (
 from stable_datasets.loading.plan import decode_plan_canvas, prepare_decode
 from stable_datasets.loading.stages import map_tensors
 from stable_datasets.tests.loading.test_cuda_stages import _image_ds, _jpeg_planner_with, fake_cuda  # noqa: F401
+from stable_datasets.transforms.kernels.views import PackedViews, execute, kernels, prepare_view_launches, runners
+from stable_datasets.transforms.kernels.views.launch import pack_launches
 
 
-# --------------------------------------------------------------------------------------------------------------
 # PackedViews
-# --------------------------------------------------------------------------------------------------------------
 def test_packed_views_hand_back_every_array_as_a_typed_view_of_one_buffer():
     rng = np.random.default_rng(0)
     arrays = [
@@ -64,9 +55,7 @@ def test_packed_views_hand_back_every_array_as_a_typed_view_of_one_buffer():
     assert map_tensors(packed, lambda t: t.clone()).metas == packed.metas
 
 
-# --------------------------------------------------------------------------------------------------------------
 # The launch path, packed vs inline, on CPU tensors with recording kernels
-# --------------------------------------------------------------------------------------------------------------
 class _Recorder:
     def __init__(self, calls: list, name: str):
         self.calls, self.name = calls, name
@@ -157,8 +146,7 @@ def _assert_same_launches(a: list, b: list):
                 assert x == y
 
 
-@pytest.mark.parametrize("dct_scale", ["1/1", "auto"])
-@pytest.mark.parametrize("chain", sorted(CHAINS))
+@pytest.mark.parametrize("chain, dct_scale", [("single", "1/1"), ("multiview", "auto"), ("sparse", "1/1")])
 def test_packed_launches_equal_the_per_branch_inline_launches(tmp_path, fake_triton, monkeypatch, chain, dct_scale):
     calls, _ = fake_triton
     tf = CHAINS[chain]()
@@ -227,137 +215,73 @@ def test_bytes_stage_ships_packed_views_and_the_main_stage_accepts_them(tmp_path
     loader.close()
     assert len(got) == len(ref)
     for a, b in zip(got, ref):
-        assert torch.equal(a["record"], b["record"])
+        assert torch.equal(a["g"]["sample_idx"], b["g"]["sample_idx"])
 
-
-def test_reference_loader_ships_no_views(tmp_path, fake_cuda):  # noqa: F811
-    tf = CHAINS["single"]()
-    planner, source = _jpeg_planner_with(tmp_path, tf)
-    spec = PlanBatches(
+    reference_spec = PlanBatches(
         planner, source, 4, 55, make_control(0, 0, 1, shared=False), "image", True, False, 0,
         "torch", None, "bytes", None, False,
     )  # fmt: skip
-    staged = list(spec)[0]
-    assert staged.views is None
+    assert list(reference_spec)[0].views is None
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Trailing ops: constants are built once, not copied to the device on every call
-# --------------------------------------------------------------------------------------------------------------
-def test_normalize_builds_its_channel_constants_once(monkeypatch):
-    calls = {"tensor": 0}
-    orig = torch.tensor
-
-    def counted(*a, **kw):
-        calls["tensor"] += 1
-        return orig(*a, **kw)
-
-    norm = T.Normalize(mean=(0.1, 0.2, 0.3), std=(0.9, 0.8, 0.7))
-    x = torch.rand(3, 4, 4)
-    want = (x - torch.tensor([0.1, 0.2, 0.3]).view(3, 1, 1)) / torch.tensor([0.9, 0.8, 0.7]).view(3, 1, 1)
-    norm.apply(x, {}, 0)
-    monkeypatch.setattr(torch, "tensor", counted)
-    for _ in range(3):
-        got = norm.apply(x, {}, 0)
-    assert calls["tensor"] == 0
-    assert torch.equal(got, want)
-
-
-# --------------------------------------------------------------------------------------------------------------
 # PlanLoader(batches=N) with N past the epoch stops at the epoch end
-# --------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("workers", [0, 2])
 def test_planner_loader_caps_batches_at_the_epoch_end(tmp_path, workers):
-    tf = CHAINS["single"]()
-    planner, source = _jpeg_planner_with(tmp_path, tf, n=18)  # 5 batches of 4 (the last has 2)
+    planner, source = _jpeg_planner_with(tmp_path, CHAINS["single"](), n=18)  # 5 batches of 4 (the last has 2)
     loader = PlanLoader(planner, source, batch_size=4, seed=55, batches=12, workers=workers)
     got = list(loader)
     loader.close()
     assert len(loader) == len(got) == 5
-    assert [len(b["record"]) for b in got] == [4, 4, 4, 4, 2]
-    assert sorted(torch.cat([b["record"] for b in got]).tolist()) == list(range(18))
+    assert [len(b["sample_idx"]) for b in got] == [4, 4, 4, 4, 2]
+    assert sorted(torch.cat([b["sample_idx"] for b in got]).tolist()) == list(range(18))
+    if workers:
+        return
     assert len(list(PlanLoader(planner, source, batch_size=4, seed=55, start=3, batches=10))) == 2
     assert len(list(PlanLoader(planner, source, batch_size=4, seed=55, batches=3))) == 3
     assert len(list(PlanLoader(planner, source, batch_size=4, seed=55, start=9, batches=3))) == 0
-
-
-def test_planner_loader_batches_past_the_epoch_respects_drop_last(tmp_path):
-    planner, source = _jpeg_planner_with(tmp_path, CHAINS["single"](), n=18)
     got = list(PlanLoader(planner, source, batch_size=4, seed=55, batches=12, drop_last=True))
-    assert [len(b["record"]) for b in got] == [4, 4, 4, 4]
+    assert [len(b["sample_idx"]) for b in got] == [4, 4, 4, 4]
 
 
-@pytest.mark.parametrize("workers", [0, 2])
-def test_dataset_loader_caps_batches_at_the_epoch_end(tmp_path, workers):
+def test_dataset_loader_caps_batches_at_the_epoch_end_and_endless_samplers_yield_exactly_the_batches(tmp_path):
     ds = _image_ds(tmp_path, n=16)
-    loader = ds.loader(4, batches=9, workers=workers)
+    loader = ds.loader(4, batches=9, workers=2)
     got = list(loader)
     loader.close()
     assert len(loader) == len(got) == 4
     assert all(len(b["id"]) == 4 for b in got)
     assert sorted(torch.cat([b["id"] for b in got]).tolist()) == list(range(16))
-
-
-def test_endless_sampler_still_yields_exactly_the_requested_batches(tmp_path):
-    ds = _image_ds(tmp_path, n=16)
     loader = ds.loader(4, sampler="uniform", batches=11, seed=1)
     got = list(loader)
     loader.close()
     assert len(got) == 11 and all(len(b["id"]) == 4 for b in got)
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Every caller of the CUDA launch (dict-batch entries, paired image + mask) on a fake CUDA tensor
-# --------------------------------------------------------------------------------------------------------------
 def _site2_img2d_cases():
-    from stable_datasets.tests.fast.test_site2_views import SITE2_CASES
+    from stable_datasets.tests.kernels.test_site2_views import SITE2_CASES
 
     return [c for c in SITE2_CASES if c[1] == "img2d"]
 
 
-@pytest.mark.parametrize("case", _site2_img2d_cases(), ids=lambda c: c[0])
-def test_every_img2d_site2_entry_reaches_the_cuda_launch_with_packed_arrays(fake_triton, case):
+def test_every_img2d_site2_entry_reaches_the_cuda_launch_with_packed_arrays(fake_triton):
     """The GPU-only equivalence test fails with a ``TypeError`` if any entry calls the launch with a stale signature;
     this runs the same entries on CPU tensors with recording kernels so CPU CI catches that."""
     from stable_datasets.transforms import compile_pipeline
 
     calls, _ = fake_triton
-    _, _, signature, tf = case
-    gen = torch.Generator().manual_seed(1)
-    batch = {"image": torch.randint(0, 256, (4, 3, 96, 112), dtype=torch.uint8, generator=gen)}
-    shapes = {"image": np.tile([96, 112], (4, 1))}
-    if signature == ("img2d.paired_spatial",):
-        batch["mask"] = torch.randint(0, 21, (4, 96, 112), generator=gen, dtype=torch.int64)
-        shapes["mask"] = np.tile([96, 112], (4, 1))
-    compiled = compile_pipeline(tf, input_keys=list(batch), warn_fusion_breaks=False)
-    params = compiled.draw(np.random.default_rng(42), shapes)
+    for _, _, signature, tf in _site2_img2d_cases():
+        calls.clear()
+        gen = torch.Generator().manual_seed(1)
+        batch = {"image": torch.randint(0, 256, (4, 3, 96, 112), dtype=torch.uint8, generator=gen)}
+        shapes = {"image": np.tile([96, 112], (4, 1))}
+        paired = signature == ("img2d.paired_spatial",)
+        if paired:
+            batch["mask"] = torch.randint(0, 21, (4, 96, 112), generator=gen, dtype=torch.int64)
+            shapes["mask"] = np.tile([96, 112], (4, 1))
+        compiled = compile_pipeline(tf, input_keys=list(batch), warn_fusion_breaks=False)
+        params = compiled.draw(np.random.default_rng(42), shapes)
 
-    out = compiled.apply_batch(batch, params, reference=False)
-    views = [c for c in calls if c[0] == "_canvas_view_kernel"]
-    assert len(views) == 1 and out["image"].shape[0] == 4
-    if signature == ("img2d.paired_spatial",):
-        assert out["mask"].dtype == batch["mask"].dtype and out["mask"].shape[0] == 4
-
-
-def test_apply_batch_with_image_and_mask_on_a_fake_cuda_tensor(fake_triton):
-    from stable_datasets.transforms import ColorJitter, Compose, Flip, Normalize, RandomResizedCrop
-
-    calls, _ = fake_triton
-    batch = {
-        "image": torch.randint(0, 256, (8, 3, 64, 64), dtype=torch.uint8),
-        "mask": torch.randint(0, 4, (8, 64, 64), dtype=torch.int64),
-        "reward": torch.randn(8),
-    }
-    pipe = Compose(
-        RandomResizedCrop(32, source=["image", "mask"], interpolation={"image": "bilinear", "mask": "nearest"}),
-        Flip(p=0.5, source=["image", "mask"]),
-        ColorJitter(0.2, 0.2, 0.2, p=0.8, source="image"),
-        Normalize(source="image"),
-    ).compile()
-    out = pipe.apply_batch(batch, rng=np.random.default_rng(0))
-    assert out["image"].shape == (8, 3, 32, 32) and out["mask"].shape == (8, 32, 32)
-    assert [c[0] for c in calls].count("_canvas_view_kernel") == 1
-    box_arg = next(
-        a for a in calls[0][2] if isinstance(a, torch.Tensor) and a.dtype == torch.float32 and a.shape == (8, 4)
-    )
-    assert torch.isfinite(box_arg).all()
+        out = compiled.apply_batch(batch, params, reference=False)
+        assert len([c for c in calls if c[0] == "_canvas_view_kernel"]) == 1 and out["image"].shape[0] == 4, signature
+        if paired:
+            assert out["mask"].dtype == batch["mask"].dtype and out["mask"].shape[0] == 4

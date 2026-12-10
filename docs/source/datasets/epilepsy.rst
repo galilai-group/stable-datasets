@@ -1,15 +1,6 @@
 Epilepsy
 ========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Classification-blue" alt="Task: Classification">
-   <img src="https://img.shields.io/badge/Classes-4-green" alt="Classes: 4">
-   <img src="https://img.shields.io/badge/Channels-3-orange" alt="Channels: 3">
-   <img src="https://img.shields.io/badge/Length-206-purple" alt="Length: 206">
-   </p>
-
 Overview
 --------
 
@@ -51,15 +42,7 @@ Data Structure
 Usage Example
 -------------
 
-.. code-block:: python
-
-    import numpy as np
-    from stable_datasets.timeseries import Epilepsy
-
-    train = Epilepsy(split="train")
-    sample = train[0]
-    x = np.asarray(sample["series"])  # (206, 3)
-    print(x.shape, train.features["label"].names[sample["label"]])
+``Epilepsy`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

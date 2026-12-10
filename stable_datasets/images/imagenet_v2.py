@@ -3,7 +3,7 @@
 import tarfile
 from pathlib import PurePosixPath
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -13,7 +13,7 @@ from stable_datasets.schema import (
     Image,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 from ._imagenet_rgb import to_rgb_bytes
 from ._imagenet_wnids import IN1K_CLASSES
@@ -79,14 +79,9 @@ class ImageNetV2(BaseDatasetBuilder):
         )
 
     def _info(self):
-        source = self._source()
         return DatasetInfo(
             description=f"{self.config.description}: 10,000 test images, 10 for each ImageNet-1K class.",
             features=Features({"image": Image(encode_format="JPEG"), "label": ClassLabel(names=IN1K_CLASSES)}),
-            supervised_keys=("image", "label"),
-            homepage=source["homepage"],
-            citation=source["citation"],
-            license=source["license"],
         )
 
     def _iter_examples(self, data_path, split):

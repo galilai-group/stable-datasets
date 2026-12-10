@@ -1,7 +1,7 @@
 from zipfile import ZipFile
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class Devanagari(BaseDatasetBuilder):
@@ -79,10 +79,6 @@ class Devanagari(BaseDatasetBuilder):
         return DatasetInfo(
             description="92,000 32x32 grayscale images of 36 Devanagari characters and 10 digits.",
             features=Features({"image": Image(), "label": ClassLabel(names=list(self.CLASS_NAMES))}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _iter_examples(self, data_path, split):

@@ -5,15 +5,9 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-from stable_datasets.schema import (
-    DatasetInfo,
-    DatasetSource,
-    Features,
-    Value,
-    Version,
-)
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 
 class SP500(BaseDatasetBuilder):
@@ -54,8 +48,6 @@ class SP500(BaseDatasetBuilder):
                     "volume": Value("int64"),
                 }
             ),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):

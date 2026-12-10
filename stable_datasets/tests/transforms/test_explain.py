@@ -43,7 +43,7 @@ def test_explain_clean_pipelines_emit_no_warnings():
     assert rep_c.partial_decode is True
     assert "Flip -> RandomResizedCrop" in rep_c.branches[0].decode_site
 
-    # 3. Sparse PatchMask LeVJEPA MultiView (C2 view-level contrast pivot enables sparse-only decode)
+    # 3. Sparse PatchMask LeVJEPA MultiView (the view-level contrast pivot enables sparse-only decode)
     levjepa = T.MultiView(
         {
             "global": T.Compose(
@@ -51,7 +51,7 @@ def test_explain_clean_pipelines_emit_no_warnings():
                 T.Flip(p=0.5, source="video"),
                 T.ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, contrast_pivot="view", source="video"),
                 T.Normalize(source="video"),
-                T.PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
+                T.PatchMask(patch_size=16, keep_ratio=0.25, source="video", mask_target="patch_idx"),
             ),
             "local": T.Compose(
                 T.RandomResizedCrop(96, scale=(0.08, 0.4), source="video"),
@@ -81,7 +81,7 @@ def test_explain_clean_pipelines_emit_no_warnings():
         T.Flip(p=0.5, source="video"),
         T.ColorJitter(0.4, 0.4, 0.2, 0.1, p=0.8, source="video"),
         T.Normalize(source="video"),
-        T.PatchMask(patch_size=16, keep_ratio=0.25, source="video", target="patches", mask_target="patch_idx"),
+        T.PatchMask(patch_size=16, keep_ratio=0.25, source="video", mask_target="patch_idx"),
     )
     rep_exact = exact_sparse.explain()
     assert rep_exact.sparse_patches is False

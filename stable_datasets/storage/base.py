@@ -1,6 +1,6 @@
 """The Storage interface and the registry of cache layouts.
 
-This module imports nothing from stable_datasets at import time: features/video.py imports VideoStorage, so
+This module imports nothing from stable_datasets at import time: core/features/video.py imports VideoStorage, so
 the storage modules must load before the schema does. A layout module loads when the registry first needs it.
 """
 
@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 
 if TYPE_CHECKING:
-    from ..cache import CacheOpenResult, LanceCacheMeta
-    from ..dataset import StableDataset
-    from ..schema import Features
+    from ..core.cache import CacheOpenResult, LanceCacheMeta
+    from ..core.dataset import StableDataset
+    from ..core.schema import Features
 
 
 _BUILTIN = {
@@ -88,9 +88,11 @@ class Storage:
         """Read one raw row by physical index from ``dataset``'s backend."""
         return dataset._backend.get_row(physical_idx)
 
-    def read_rows(self, dataset: StableDataset, physical_indices):
-        """Read a batch of raw rows by physical indices from ``dataset``'s backend."""
-        return dataset._backend.take(physical_indices)
+    def read_rows(self, dataset: StableDataset, physical_indices, columns=None):
+        """Read a batch of raw rows by physical indices from ``dataset``'s backend (only ``columns``, if given)."""
+        if columns is None:
+            return dataset._backend.take(physical_indices)
+        return dataset._backend.take(physical_indices, list(columns))
 
     def format_row(self, dataset: StableDataset, raw_row: dict, *, sample_index: int | None = None) -> dict:
         """Decode/format one raw row dict for ``dataset``."""
@@ -108,7 +110,7 @@ class Storage:
         """Decode/format a batch of backend ``Columns`` into per-sample dicts."""
         cols = raw_columns
         if columns is not None:
-            from ..backends.protocol import Columns
+            from .backends.protocol import Columns
 
             cols = Columns({k: raw_columns[k] for k in columns if k in raw_columns}, raw_columns.num_rows)
         rows = dataset._formatter.format_batch(cols)

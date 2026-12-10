@@ -1,22 +1,22 @@
 """Offline clip-storage example: encode two synthetic videos, store them as MP4 and restart-JPEG, load clips.
 
-Needs ``ffmpeg`` on PATH. Runs with no download and no GPU; FAST paths are picked per device.
+Needs ``ffmpeg`` on PATH. Runs with no download and no GPU; the fused fast paths are picked per device.
 """
 
 import subprocess
 import tempfile
 from pathlib import Path
 
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video, VideoStorage
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.loading import ClipWindows
-from stable_datasets.schema import DatasetInfo, Features, Value, Version, Video, VideoStorage
-from stable_datasets.splits import SplitGenerator
 from stable_datasets.transforms import Compose, PatchMask, RandomResizedCrop
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 class Toy(BaseDatasetBuilder):
     VERSION = Version("0.1.0")
-    SOURCE = {"homepage": "https://example.com", "assets": {}, "citation": "synthetic"}
+    SOURCE = DatasetSource(homepage="https://example.com", assets={}, citation="synthetic")
     PATHS: list[Path] = []
 
     def _info(self):

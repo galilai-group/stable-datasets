@@ -158,9 +158,11 @@ class OpenSlideSlide(Slide):
         self.slide.close()
 
 
-def open_slide(source, reader: str = "auto") -> Slide:
+def open_slide(source, reader: str = "auto", *, mask: bool = False) -> Slide:
     """A :class:`Slide` of a path (read by ``reader``: "openslide", "tifffile", "pil", or "auto"), a numpy array or PIL
-    image (one level), or a list of arrays (the levels, finest first)."""
+    image (one level), or a list of arrays (the levels, finest first). ``mask=True`` reads a label image: palette,
+    bilevel, grey and integer PIL modes keep their pixel values as class IDs (a colour mask is rejected, not
+    converted), where an image is always read as RGB."""
     if isinstance(source, Slide):
         return source
     if isinstance(source, list | tuple) and source and all(isinstance(a, np.ndarray) for a in source):
@@ -171,11 +173,11 @@ def open_slide(source, reader: str = "auto") -> Slide:
         from PIL import Image as PILImage
 
         if isinstance(source, PILImage.Image):
-            return ArraySlide([np.asarray(source.convert("RGB"))])
+            return ArraySlide([_pil_pixels(source, mask)])
         raise TypeError(f"cannot open a slide from {type(source).__name__}")
     path = Path(source)
     if reader == "pil":
-        return _pil_slide(path)
+        return _pil_slide(path, mask)
     if reader == "tifffile":
         return TiffSlide(path)
     if reader == "openslide":
@@ -190,7 +192,7 @@ def open_slide(source, reader: str = "auto") -> Slide:
         except Exception as e:  # not installed, or a format this reader does not know: try the next
             errors.append(e)
     if path.suffix.lower() in (*_TIFF_SUFFIXES, ".png", ".jpg", ".jpeg", ".bmp"):
-        return _pil_slide(path)
+        return _pil_slide(path, mask)
     if all(isinstance(e, ImportError) for e in errors):
         raise ImportError(
             f"reading {path.name} needs OpenSlide or tifffile: pip install openslide-python (plus the OpenSlide "
@@ -199,14 +201,28 @@ def open_slide(source, reader: str = "auto") -> Slide:
     raise ValueError(f"cannot read {path}: " + "; ".join(f"{type(e).__name__}: {e}" for e in errors)) from errors[-1]
 
 
-def _pil_slide(path: Path) -> ArraySlide:
+_LABEL_MODES = ("1", "P", "L", "I", "I;16", "I;16L", "I;16B")
+
+
+def _pil_pixels(im, mask: bool) -> np.ndarray:
+    """The pixels of a PIL image: RGB for an image, the single label plane of a mask (palette indices, not colours)."""
+    if not mask:
+        return np.asarray(im if im.mode in ("L", "I;16") else im.convert("RGB"))
+    if im.mode not in _LABEL_MODES:
+        raise ValueError(
+            f"a mask must hold one class ID per pixel (PIL mode one of {', '.join(_LABEL_MODES)}), got mode {im.mode!r}"
+        )
+    return np.asarray(im)
+
+
+def _pil_slide(path: Path, mask: bool = False) -> ArraySlide:
     from PIL import Image as PILImage
 
     pages = []
     with PILImage.open(path) as im:
         for k in range(getattr(im, "n_frames", 1)):
             im.seek(k)
-            pages.append(np.asarray(im if im.mode in ("L", "I;16") else im.convert("RGB")))
+            pages.append(_pil_pixels(im, mask))
     return ArraySlide(pages)
 
 

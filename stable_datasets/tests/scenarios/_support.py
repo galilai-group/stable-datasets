@@ -1,9 +1,4 @@
-"""Synthetic datasets, transforms and comparison helpers shared by the scenario tests.
-
-Every dataset is a real Lance cache written under a ``tmp_path`` (no downloads); every row carries an ``id`` column so
-a test can tell exactly which samples a loader yielded. Transform helpers are module-level so spawned workers can
-import them.
-"""
+"""Synthetic datasets (real Lance caches, an ``id`` column per row), transforms and batch comparisons for the scenarios."""
 
 from __future__ import annotations
 
@@ -14,14 +9,23 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-import pytest
 import torch
 from PIL import Image as PILImage
 
 import stable_datasets.transforms as T
-from stable_datasets.cache import open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import Audio, ClassLabel, DatasetInfo, Features, Image, Sequence, Series, Tokens, Value
+from stable_datasets.core.cache import open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import (
+    Audio,
+    ClassLabel,
+    DatasetInfo,
+    Features,
+    Image,
+    Sequence,
+    Series,
+    Tokens,
+    Value,
+)
 from stable_datasets.storage import RowStorage
 from stable_datasets.storage.rows import write_lance_cache
 
@@ -29,9 +33,7 @@ from stable_datasets.storage.rows import write_lance_cache
 SEED = 11
 
 
-# -- datasets ---------------------------------------------------------------------------------------------------
 def make_dataset(root, features: Features, rows: list[dict]) -> StableDataset:
-    """A Lance-backed ``StableDataset`` of ``rows`` under ``root`` (nothing is downloaded or mocked)."""
     meta = write_lance_cache(enumerate(rows), features, root / "cache", num_encode_workers=0)
     opened = open_cache(meta.cache_dir, features)
     return StableDataset(
@@ -90,7 +92,6 @@ def token_dataset(root, n: int = 12, vocab: int = 100) -> StableDataset:
 
 
 def smooth_png(i: int, size: tuple[int, int]) -> bytes:
-    """A smooth picture (so JPEG chroma and DCT-scale differences between decoders stay small) as PNG bytes."""
     yy, xx = np.mgrid[: size[1], : size[0]]
     arr = np.stack([xx * 3 + i * 8, yy * 4 + i * 6, (xx + yy) * 2 + i * 9], -1).clip(0, 255).astype(np.uint8)
     out = io.BytesIO()
@@ -99,7 +100,6 @@ def smooth_png(i: int, size: tuple[int, int]) -> bytes:
 
 
 def resized_jpeg_dataset(root, n: int = 24, size: tuple[int, int] = (96, 96)) -> StableDataset:
-    """A real ``ResizedImageStorage`` store (restart-coded JPEG rows) read through the planner's codec path."""
     from stable_datasets.storage import ResizedImageStorage
 
     features = Features({"image": Image(), "label": ClassLabel(names=["a", "b", "c"]), "id": Value("int64")})
@@ -115,9 +115,7 @@ def resized_jpeg_dataset(root, n: int = 24, size: tuple[int, int] = (96, 96)) ->
     )
 
 
-# -- transforms ---------------------------------------------------------------------------------------------------
 def aug_tf(size: int = 16) -> T.Compose:
-    """A four-op fused image chain with random crop, flip and colour jitter."""
     return T.Compose(
         T.RandomResizedCrop(size, scale=(0.3, 1.0)),
         T.Flip(p=0.5),
@@ -137,14 +135,12 @@ def ssl_view(size: int, scale: tuple[float, float]) -> T.Compose:
 
 
 def dino_tf(global_size: int = 24, local_size: int = 12) -> T.MultiView:
-    """DINO multi-crop: 2 global views and 6 local views."""
     return T.MultiView(
         [ssl_view(global_size, (0.4, 1.0)) for _ in range(2)] + [ssl_view(local_size, (0.05, 0.4)) for _ in range(6)]
     )
 
 
 def jepa_tf(size: int = 32, patch: int = 8, keep_ratio: float = 0.25) -> T.Compose:
-    """A JEPA context view: crop, flip, normalize, then keep a random subset of the patches."""
     return T.Compose(
         T.RandomResizedCrop(size, scale=(0.3, 1.0)),
         T.Flip(p=0.5),
@@ -154,7 +150,6 @@ def jepa_tf(size: int = 32, patch: int = 8, keep_ratio: float = 0.25) -> T.Compo
 
 
 def ijepa_tf(size: int = 32, patch: int = 8) -> T.MultiView:
-    """Context (sparse patches) and target (dense) views of one image."""
     return T.MultiView(
         {
             "context": jepa_tf(size, patch),
@@ -163,9 +158,7 @@ def ijepa_tf(size: int = 32, patch: int = 8) -> T.MultiView:
     )
 
 
-# -- batches ------------------------------------------------------------------------------------------------------
 def leaves(obj, path=()) -> Iterator[tuple[tuple, torch.Tensor]]:
-    """Every tensor of a (nested) batch with its key path, in a deterministic order."""
     if isinstance(obj, dict):
         for k in sorted(obj):
             yield from leaves(obj[k], (*path, k))
@@ -174,10 +167,6 @@ def leaves(obj, path=()) -> Iterator[tuple[tuple, torch.Tensor]]:
             yield from leaves(v, (*path, i))
     else:
         yield path, obj
-
-
-def to_numpy(x):
-    return x.detach().cpu().numpy() if isinstance(x, torch.Tensor) else np.asarray(x)
 
 
 def tensors_equal(a, b) -> bool:
@@ -213,21 +202,7 @@ def assert_batches_close(got, want, atol=1e-5, what="batch"):
                 assert torch.equal(x, y), f"{what} {i} {path}"
 
 
-def assert_samples_close(got: dict, want: dict, atol=1e-4, what="samples"):
-    assert got.keys() <= want.keys(), f"{what}: unknown ids {sorted(got.keys() - want.keys())}"
-    for sample_id, row in got.items():
-        assert row.keys() == want[sample_id].keys()
-        for path, value in row.items():
-            ref = want[sample_id][path]
-            assert value.dtype == ref.dtype and value.shape == ref.shape, f"{what}: sample {sample_id} {path}"
-            if value.dtype.is_floating_point:
-                assert torch.allclose(value, ref, atol=atol), f"{what}: sample {sample_id} {path}"
-            else:
-                assert torch.equal(value, ref), f"{what}: sample {sample_id} {path}"
-
-
 def to_cpu(obj):
-    """A batch with every tensor moved to the CPU."""
     if isinstance(obj, dict):
         return {k: to_cpu(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -235,39 +210,48 @@ def to_cpu(obj):
     return obj.cpu() if isinstance(obj, torch.Tensor) else obj
 
 
+def ids_of(batch, key="id"):
+    """The ``key`` column of a batch; a multi-view batch holds it in every view."""
+    if key in batch:
+        return batch[key]
+    views = batch["views"] if "views" in batch else list(batch.values())
+    return views[0][key]
+
+
 def batch_ids(batches, key="id") -> list[int]:
-    return [i for b in batches for i in b[key].tolist()]
+    return [i for b in batches for i in ids_of(b, key).tolist()]
 
 
 def samples(batches, id_key="id") -> dict[int, dict]:
-    """``{id: {key path: that row's tensor}}`` across batches; fails on a duplicated id."""
     out: dict[int, dict] = {}
     for b in batches:
         cols = [(p, t) for p, t in leaves(b) if p != (id_key,) and isinstance(t, torch.Tensor)]
-        for i, sample_id in enumerate(b[id_key].tolist()):
+        for i, sample_id in enumerate(ids_of(b, id_key).tolist()):
             assert sample_id not in out, f"sample {sample_id} was yielded twice"
             out[sample_id] = {p: t[i] for p, t in cols}
     return out
 
 
-def assert_samples_equal(got: dict, want: dict, what="samples"):
+def assert_samples_close(got: dict, want: dict, atol=1e-4, what="samples"):
+    """Per-sample comparison; ``atol=0`` is bit-exact (``assert_samples_equal``)."""
     assert got.keys() <= want.keys(), f"{what}: unknown ids {sorted(got.keys() - want.keys())}"
     for sample_id, row in got.items():
         assert row.keys() == want[sample_id].keys()
-        assert all(tensors_equal(v, want[sample_id][p]) for p, v in row.items()), f"{what}: sample {sample_id} differs"
+        for path, value in row.items():
+            ref = want[sample_id][path]
+            assert value.dtype == ref.dtype and value.shape == ref.shape, f"{what}: sample {sample_id} {path}"
+            if atol and value.dtype.is_floating_point:
+                assert torch.allclose(value, ref, atol=atol), f"{what}: sample {sample_id} {path}"
+            else:
+                assert torch.equal(value, ref), f"{what}: sample {sample_id} {path}"
+
+
+def assert_samples_equal(got: dict, want: dict, what="samples"):
+    assert_samples_close(got, want, atol=0, what=what)
 
 
 def drain(loader) -> list:
     return list(loader)
-
-
-def take(loader, k: int) -> list:
-    """The first ``k`` batches of an iteration; the iterator is closed like a killed job would drop it."""
-    it = iter(loader)
-    try:
-        return [next(it) for _ in range(k)]
-    finally:
-        it.close()
 
 
 def first_batches(iterators) -> list:
@@ -282,11 +266,9 @@ def first_batches(iterators) -> list:
 
 
 def json_roundtrip(state: dict) -> dict:
-    """A state as it would come back from a checkpoint file."""
     return json.loads(json.dumps(state))
 
 
-# -- simulated multi-rank jobs ------------------------------------------------------------------------------------
 class Job:
     """A set of per-rank loaders (one training process group) over one dataset."""
 
@@ -393,8 +375,3 @@ def live_children() -> list:
 
 def assert_no_children():
     assert live_children() == [], "worker processes were left running"
-
-
-def require_cuda():
-    if not torch.cuda.is_available():
-        pytest.skip("needs a CUDA GPU")

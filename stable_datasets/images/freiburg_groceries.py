@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -16,9 +16,9 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 class FreiburgGroceries(BaseDatasetBuilder):
@@ -91,10 +91,6 @@ class FreiburgGroceries(BaseDatasetBuilder):
             features=Features(
                 {"image": ImageFeature(), "label": ClassLabel(names=list(self.LABELS)), "image_id": Value("string")}
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):

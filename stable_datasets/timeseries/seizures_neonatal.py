@@ -2,9 +2,9 @@ from pathlib import Path
 
 import numpy as np
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Sequence, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 class SeizuresNeonatal(BaseDatasetBuilder):
@@ -42,16 +42,13 @@ class SeizuresNeonatal(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
         source = self._source()
         asset_names = ["annotations", *[f"eeg{i}" for i in range(1, 80)]]
         local_paths = bulk_download(
-            [self._normalize_download_info(source["assets"][name], asset_name=name) for name in asset_names],
+            [source["assets"][name] for name in asset_names],
             dest_folder=self._raw_download_dir,
         )
         annotations_path = local_paths[0]

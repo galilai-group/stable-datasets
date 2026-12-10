@@ -1,14 +1,6 @@
 CIFAR-100
 =========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-100-green" alt="Classes: 100">
-   <img src="https://img.shields.io/badge/Size-32x32-orange" alt="Image Size: 32x32">
-   </p>
-
 Overview
 --------
 
@@ -46,32 +38,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.cifar100 import CIFAR100
-
-    # First run will download + prepare cache, then return the split as a HF Dataset
-    ds = CIFAR100(split="train")
-
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = CIFAR100(split=None)
-
-    sample = ds[0]
-    print(sample.keys())  # {"image", "label", "superclass"}
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
-
-Related Datasets
-----------------
-
-- :doc:`cifar10`: Simplified version with 10 classes, sharing the same image dimensions
-- **CIFAR-10-C**: Corrupted version of CIFAR-10 for testing robustness (available in stable-datasets as ``cifar10_c``)
-- **CIFAR-100-C**: Corrupted version of CIFAR-100 (available in stable-datasets as ``cifar100_c``)
-- :doc:`cifar10_n`: CIFAR-10 with real-world human annotations
-- :doc:`cifar100_n`: CIFAR-100 with real-world human annotations
+``CIFAR100`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

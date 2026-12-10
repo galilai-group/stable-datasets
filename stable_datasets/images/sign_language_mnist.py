@@ -5,16 +5,16 @@ from zipfile import ZipFile
 import numpy as np
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
     DownloadInfo,
     Features,
+    Image,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class SignLanguageMNIST(BaseDatasetBuilder):
@@ -62,11 +62,10 @@ class SignLanguageMNIST(BaseDatasetBuilder):
             ),
             features=Features(
                 {
-                    "image": ImageFeature(),
+                    "image": Image(),
                     "label": ClassLabel(names=self.LETTERS),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             license=self.SOURCE["license"],
             citation=self.SOURCE["citation"],

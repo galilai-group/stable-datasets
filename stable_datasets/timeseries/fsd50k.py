@@ -3,7 +3,7 @@ import io
 import json
 import zipfile
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -13,8 +13,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 from ._audio_utils import resample, sample_rate_configs, wav_bytes_to_mono
 from ._freesound_vocabularies import FSD50K_VOCABULARY
@@ -108,10 +108,6 @@ class FSD50K(BaseDatasetBuilder):
                     "uploader": Value("string"),
                 }
             ),
-            supervised_keys=("series", "labels"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _candidate_splits(self) -> list:
@@ -124,7 +120,7 @@ class FSD50K(BaseDatasetBuilder):
             zip(
                 names,
                 bulk_download(
-                    [self._normalize_download_info(assets[n], asset_name=n) for n in names],
+                    [assets[n] for n in names],
                     dest_folder=self._raw_download_dir,
                 ),
             )

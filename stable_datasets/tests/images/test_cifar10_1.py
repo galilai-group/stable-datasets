@@ -2,73 +2,43 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image as PILImage
 
 from stable_datasets.images import CIFAR10_1
-from stable_datasets.images import cifar10_1 as cifar10_1_module
-from stable_datasets.splits import Split
+from stable_datasets.tests.images._contract import (
+    assert_cache_reopens_offline,
+    assert_image_classification,
+    offline_kwargs,
+    patch_download,
+)
 
 
-def test_cifar10_1_public_release(tmp_path: Path):
-    datasets = CIFAR10_1(
-        split=None,
-        download_dir=tmp_path / "downloads",
-        processed_cache_dir=tmp_path / "processed",
+DOWNLOAD = "stable_datasets.images.cifar10_1.bulk_download"
+CIFAR10_CLASSES = ["airplane", "automobile", "bird", "cat", "deer", "dog", "frog", "horse", "ship", "truck"]
+
+
+def test_cifar10_1_public_release():
+    def balanced(dataset, sample):
+        assert np.array_equal(np.bincount(dataset.column("label"), minlength=10), [200] * 10)
+
+    assert_image_classification(
+        CIFAR10_1, {"test": 2000}, shape=(32, 32, 3), num_classes=10, class_names=CIFAR10_CLASSES, extra=balanced
     )
-    assert set(datasets) == {Split.TEST}
-    dataset = datasets[Split.TEST]
-    assert len(dataset) == 2000
-    assert dataset.info.features["label"].names == [
-        "airplane",
-        "automobile",
-        "bird",
-        "cat",
-        "deer",
-        "dog",
-        "frog",
-        "horse",
-        "ship",
-        "truck",
-    ]
-
-    counts = np.zeros(10, dtype=np.int64)
-    for sample in dataset:
-        assert set(sample) == {"image", "label"}
-        assert isinstance(sample["image"], PILImage.Image)
-        assert sample["image"].mode == "RGB"
-        pixels = np.asarray(sample["image"])
-        assert pixels.shape == (32, 32, 3)
-        assert pixels.dtype == np.uint8
-        assert isinstance(sample["label"], int)
-        assert 0 <= sample["label"] < 10
-        counts[sample["label"]] += 1
-    np.testing.assert_array_equal(counts, [200] * 10)
 
 
 def test_cifar10_1_reopens_cache_without_downloading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     images = np.arange(3 * 32 * 32 * 3, dtype=np.uint8).reshape(3, 32, 32, 3)
-    labels = np.array([0, 4, 9], dtype=np.int64)
-    images_path = tmp_path / "images.npy"
-    labels_path = tmp_path / "labels.npy"
+    labels = [0, 4, 9]
+    images_path, labels_path = tmp_path / "images.npy", tmp_path / "labels.npy"
     np.save(images_path, images)
-    np.save(labels_path, labels)
-
-    monkeypatch.setattr(cifar10_1_module, "bulk_download", lambda *args, **kwargs: [images_path, labels_path])
-    cache_args = {"download_dir": tmp_path / "downloads", "processed_cache_dir": tmp_path / "processed"}
-    dataset = CIFAR10_1(split="test", **cache_args)
-
-    def fail_download(*args, **kwargs):
-        pytest.fail("Reopening the processed cache must not download again")
-
-    monkeypatch.setattr(cifar10_1_module, "bulk_download", fail_download)
-    reopened = CIFAR10_1(split="test", **cache_args)
-    assert len(dataset) == len(reopened) == 3
+    np.save(labels_path, np.array(labels))
+    patch_download(monkeypatch, [images_path, labels_path], target=DOWNLOAD)
+    built = CIFAR10_1(split=None, **offline_kwargs(tmp_path))["test"]
     for index, label in enumerate(labels):
-        for cached in (dataset, reopened):
-            np.testing.assert_array_equal(np.asarray(cached[index]["image"]), images[index])
-            assert cached[index]["label"] == int(label)
-    with pytest.raises(ValueError, match="Split 'train' not found"):
-        CIFAR10_1(split="train", **cache_args)
+        np.testing.assert_array_equal(np.asarray(built[index]["image"]), images[index])
+        assert built[index]["label"] == label
+    assert_cache_reopens_offline(
+        CIFAR10_1, offline_kwargs(tmp_path), monkeypatch, splits=("test",), unknown="train", forbid=[DOWNLOAD]
+    )
 
 
 @pytest.mark.parametrize(

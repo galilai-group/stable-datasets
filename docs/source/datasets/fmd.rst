@@ -29,7 +29,7 @@ checksum published by the dataset authors.
 Schema and Collection
 ---------------------
 
-``FMD`` uses ``supervised_keys=("image", "label")``. Each sample contains:
+Each ``FMD`` sample contains:
 
 - ``image``: an ``Image`` feature, returned as an RGB PIL image by default.
 - ``label``: a ``ClassLabel`` integer in the fixed order ``fabric``,

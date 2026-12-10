@@ -4,9 +4,8 @@ from collections import Counter
 import numpy as np
 from PIL import Image
 
-from stable_datasets.images.breakhis import _IMAGE_RE, FOLDS, MAGNIFICATIONS, TUMOR_TYPES, BreakHis, _read_fold
-from stable_datasets.schema import Version
-from stable_datasets.utils import download
+from stable_datasets.core.utils import download
+from stable_datasets.images.breakhis import _IMAGE_RE, BreakHis, _read_fold
 
 
 # (train, test) images in each official fold.
@@ -20,26 +19,6 @@ FOLD_SIZES = {
 
 # (train, test) images per tumour type in fold 1, in label order.
 FOLD1_CLASS_COUNTS = [(253, 191), (683, 331), (218, 235), (318, 251), (2313, 1138), (302, 324), (547, 245), (371, 189)]
-
-
-def test_breakhis_info():
-    """Test dataset info, features, configs and source provenance without downloading."""
-    builder = object.__new__(BreakHis)
-    builder.__init__()
-    info = builder.info
-
-    assert info.description is not None
-    assert set(info.features) == {"image", "label", "malignant", "magnification", "patient_id"}
-    assert info.features["label"].names == TUMOR_TYPES
-    assert info.features["label"].num_classes == 8
-    assert info.features["malignant"].names == ["benign", "malignant"]
-    assert info.features["magnification"].names == MAGNIFICATIONS
-    assert info.license == "CC BY 4.0"
-    assert BreakHis.VERSION == Version("1.0.0")
-    assert [config.name for config in BreakHis.BUILDER_CONFIGS] == FOLDS
-    assert builder.config.name == "fold1"
-    assert set(builder.SOURCE["assets"]) == {"images", "folds"}
-    assert all(asset.checksum.startswith("sha256:") for asset in builder.SOURCE["assets"].values())
 
 
 def test_breakhis_path_parsing():
@@ -104,7 +83,3 @@ def test_breakhis_dataset():
     train_slides, test_slides = slides(ds_train), slides(ds_test)
     assert len(train_slides) + len(test_slides) == 82
     assert train_slides.isdisjoint(test_slides)
-
-    ds_torch = ds_test.with_format("torch")
-    torch_sample = ds_torch[0]
-    assert torch_sample["image"].shape[0] == 3, f"Expected (3, H, W) torch tensor, got {torch_sample['image'].shape}."

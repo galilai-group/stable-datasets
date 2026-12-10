@@ -1,9 +1,10 @@
-import gzip
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
-import numpy as np
+from ._idx import IDX_SPLITS, idx_split_generators, iter_idx_examples
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import BaseDatasetBuilder
+
+_BASE_URL = "http://fashion-mnist.s3-website.eu-central-1.amazonaws.com/"
 
 
 class FashionMNIST(BaseDatasetBuilder):
@@ -19,12 +20,10 @@ class FashionMNIST(BaseDatasetBuilder):
     SOURCE = DatasetSource(
         homepage="https://github.com/zalandoresearch/fashion-mnist",
         assets={
-            "train": DownloadInfo(
-                url="http://fashion-mnist.s3-website.eu-central-1.amazonaws.com/train-images-idx3-ubyte.gz"
-            ),
-            "test": DownloadInfo(
-                url="http://fashion-mnist.s3-website.eu-central-1.amazonaws.com/t10k-images-idx3-ubyte.gz"
-            ),
+            "train_images": DownloadInfo(url=_BASE_URL + "train-images-idx3-ubyte.gz"),
+            "train_labels": DownloadInfo(url=_BASE_URL + "train-labels-idx1-ubyte.gz"),
+            "test_images": DownloadInfo(url=_BASE_URL + "t10k-images-idx3-ubyte.gz"),
+            "test_labels": DownloadInfo(url=_BASE_URL + "t10k-labels-idx1-ubyte.gz"),
         },
         citation="""@article{xiao2017fashion,
                          title={Fashion-MNIST: a Novel Image Dataset for Benchmarking Machine Learning Algorithms},
@@ -55,34 +54,13 @@ class FashionMNIST(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _iter_examples(self, data_path, split):
-        """Generate examples from the gzip archive."""
-        # Fashion-MNIST has separate files for images and labels
-        # The data_path will be the images file, we need to construct the labels path
-        if split == "train":
-            images_file = data_path
-            labels_url = "http://fashion-mnist.s3-website.eu-central-1.amazonaws.com/train-labels-idx1-ubyte.gz"
-        else:  # test
-            images_file = data_path
-            labels_url = "http://fashion-mnist.s3-website.eu-central-1.amazonaws.com/t10k-labels-idx1-ubyte.gz"
+    def _candidate_splits(self):
+        return IDX_SPLITS
 
-        # Download labels file
-        from stable_datasets.utils import _default_dest_folder, bulk_download
+    def _split_generators(self):
+        return idx_split_generators(self)
 
-        download_dir = getattr(self, "_raw_download_dir", None)
-        if download_dir is None:
-            download_dir = _default_dest_folder()
-        labels_file = bulk_download([labels_url], dest_folder=download_dir)[0]
-
-        with gzip.open(images_file, "rb") as img_path:
-            images = np.frombuffer(img_path.read(), dtype=np.uint8, offset=16).reshape(-1, 28, 28)
-        with gzip.open(labels_file, "rb") as lbl_path:
-            labels = np.frombuffer(lbl_path.read(), dtype=np.uint8, offset=8)
-
-        for idx, (image, label) in enumerate(zip(images, labels)):
-            yield idx, {"image": image, "label": label}
+    def _iter_examples(self, images_path, labels_path, split):
+        return iter_idx_examples(images_path, labels_path)

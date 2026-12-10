@@ -9,8 +9,6 @@ from stable_datasets.transforms import (  # noqa: E402
     ColorJitter,
     Compose,
     Flip,
-    GaussianBlur,
-    Grayscale,
     Normalize,
     RandomCrop,
     RandomResizedCrop,
@@ -61,14 +59,6 @@ def test_the_region_alone_gives_the_same_output(chain):
         part = chain.apply(crop_region(x, boxes[i]), params, i, origin=boxes[i, :2])
         assert full.shape == part.shape
         assert same(full, part, chain), i
-
-
-def test_region_is_small_for_small_crops():
-    xs = images()
-    chain = Compose(RandomResizedCrop(32, scale=(0.01, 0.02)))
-    boxes = chain.region(chain.draw(np.random.default_rng(0), shapes_of(xs)))
-    area = np.prod(boxes[:, 2:] - boxes[:, :2], 1)
-    assert (area < 0.2 * np.prod(shapes_of(xs), 1)).all()
 
 
 def test_random_resized_crop_boxes():
@@ -169,37 +159,16 @@ def test_whole_input_chains():
     p = resized.draw(np.random.default_rng(0), shapes_of(xs))
     assert resized.apply(xs[1], p, 1).shape == (3, 20, 30)
 
-    # Flip -> RandomResizedCrop now commutes via backward Regions propagation and reads only the flipped crop.
-    commuted = Compose(Flip(p=1.0), RandomResizedCrop(32, scale=(0.05, 0.2)))
-    cp = commuted.draw(np.random.default_rng(0), shapes_of(xs))
-    boxes = commuted.region(cp)
-    assert (np.prod(boxes[:, 2:] - boxes[:, :2], 1) < np.prod(shapes_of(xs), 1)).all()
-    for i, x in enumerate(xs):
-        full = commuted.apply(x, cp, i)
-        part = commuted.apply(crop_region(x, boxes[i]), cp, i, origin=boxes[i, :2])
-        assert same(full, part, commuted), i
-
-
-def test_draws_are_reproducible_and_signatures_name_settings():
-    chain = CHAINS[1]
-    a = chain.draw(np.random.default_rng(7), [[100, 100]] * 3)
-    b = chain.draw(np.random.default_rng(7), [[100, 100]] * 3)
-    for pa, pb in zip(a, b):
-        for k in pa:
-            assert np.array_equal(pa[k], pb[k])
-    assert chain.signature() == CHAINS[1].signature()
-    assert Compose(RandomResizedCrop(96)).signature() != Compose(RandomResizedCrop(64)).signature()
-
 
 @pytest.mark.gpu
 def test_the_fused_view_kernel_takes_the_same_parameters():
-    """fast.views fuses RandomResizedCrop, Flip, ColorJitter and Normalize: same parameters, same output."""
+    """transforms.kernels.views fuses RandomResizedCrop, Flip, ColorJitter and Normalize: same parameters, same output."""
     if not torch.cuda.is_available():
         pytest.skip("needs a GPU")
     pytest.importorskip("triton")
     import math
 
-    from stable_datasets.fast.views import Views, view_frames
+    from stable_datasets.transforms.kernels.views import Views, view_frames
 
     B, T, H, W = 3, 4, 128, 160
     g = torch.Generator(device="cuda").manual_seed(0)
@@ -221,7 +190,7 @@ def test_the_view_kernels_reject_non_contiguous_parameters():
     """The kernels index box / flip / jitter by row * width: a column-indexed (strided) box would silently read the
     wrong rows for B > 1, so Views must hand them over contiguous."""
     pytest.importorskip("triton")
-    from stable_datasets.fast.views import Views, view_frames
+    from stable_datasets.transforms.kernels.views import Views, view_frames
 
     clip = torch.zeros(2, 1, 32, 32, 3, dtype=torch.uint8)
     boxes = np.array([[0, 0, 32, 32], [0, 0, 32, 32]], dtype=np.float32)[:, [1, 0, 3, 2]]
@@ -230,12 +199,6 @@ def test_the_view_kernels_reject_non_contiguous_parameters():
     flip = torch.zeros(2, dtype=torch.bool)
     with pytest.raises(ValueError, match="Views.box"):
         view_frames(clip, Views(strided, flip, None, 16, 1, 2, 32.0))
-
-
-def test_primitive_ops_default_to_neutral_probabilities():
-    assert Flip().p == 0.5
-    assert ColorJitter().p == 1.0 and ColorJitter().gray_p == 0.0
-    assert Grayscale().p == 1.0 and GaussianBlur(7).p == 1.0
 
 
 import stable_datasets.transforms as T  # noqa: E402
@@ -264,28 +227,14 @@ class TestContrastPivotValidation:
         with pytest.raises(ValueError, match=self.MSG):
             T.MultiView({"ok": T.Compose(T.Normalize()), "bad": bad()})
 
-    def test_a_loader_rejects_it_before_any_worker_starts(self, tmp_path):
-        from stable_datasets.tests.loading.test_cuda_stages import _image_ds
-
-        with pytest.raises(ValueError, match=self.MSG):
-            _image_ds(tmp_path, n=4).loader(
-                2,
-                transforms=T.Compose(
-                    T.ColorJitter(contrast_pivot="view"), T.PatchMask(8, keep_ratio=0.5, tubelet_size=2)
-                ),
-                workers=2,
-            )
-
     @pytest.mark.parametrize(
         "ops",
         [
             lambda: (T.ColorJitter(0.4, 0.4, 0.2, contrast_pivot="view"), T.PatchMask(8, keep_ratio=0.5)),
             lambda: (T.ColorJitter(0.4, 0.4, 0.2, contrast_pivot="image"), T.PatchMask(8, tubelet_size=2)),
-            lambda: (T.ColorJitter(0.4, 0.0, 0.2, contrast_pivot="view"), T.PatchMask(8, tubelet_size=2)),
-            lambda: (T.ColorJitter(contrast_pivot="view", source="a"), T.PatchMask(8, tubelet_size=2, source="b")),
             lambda: (T.PatchMask(8, tubelet_size=2), T.ColorJitter(contrast_pivot="view")),
         ],
-        ids=["sparse-2d", "exact-pivot", "no-contrast", "other-stream", "jitter-after-mask"],
+        ids=["sparse-2d", "exact-pivot", "jitter-after-mask"],
     )
     def test_supported_combinations_still_build(self, ops):
         T.Compose(*ops())

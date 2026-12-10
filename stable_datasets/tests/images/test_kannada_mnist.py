@@ -5,6 +5,15 @@ import numpy as np
 import pytest
 
 from stable_datasets.images import KannadaMNIST
+from stable_datasets.tests.images._contract import (
+    assert_cache_reopens_offline,
+    assert_image_classification,
+    offline_kwargs,
+    patch_download,
+)
+
+
+DOWNLOAD = "stable_datasets.images._idx.bulk_download"
 
 
 def _idx_pair(tmp_path, images=None, labels=None):
@@ -60,43 +69,30 @@ def test_cache_roundtrip(tmp_path, monkeypatch):
         images=struct.pack(">IIII", 2051, 2, 28, 28) + bytes([41]) * 784 + bytes([72]) * 784,
         labels=struct.pack(">II", 2049, 2) + bytes([1, 2]),
     )
-    calls = []
-
-    def download(specs, dest_folder):
-        calls.append(list(specs))
-        assert dest_folder == tmp_path / "raw"
-        return [images, labels, test_images, test_labels]
-
-    monkeypatch.setattr("stable_datasets.images.kannada_mnist.bulk_download", download)
-    kwargs = {"download_dir": tmp_path / "raw", "processed_cache_dir": tmp_path / "cache"}
-    ds = KannadaMNIST(**kwargs)
-    assert set(ds) == {"train", "test"}
-    assert len(calls) == 1 and len(calls[0]) == 4
-    assert len(ds["train"]) == len(ds["test"]) == 2
-    assert ds["train"].features["label"].names == [str(i) for i in range(10)]
-    assert ds["train"][0]["image"].mode == "L"
-    assert ds["train"].with_format("torch")[0]["image"].shape == (1, 28, 28)
-
-    def no_download(*args, **kwargs):
-        raise AssertionError("Cache reload must not download")
-
-    monkeypatch.setattr("stable_datasets.images.kannada_mnist.bulk_download", no_download)
-    cached = KannadaMNIST(split="test", **kwargs)
+    requested = patch_download(monkeypatch, [images, labels, test_images, test_labels], target=DOWNLOAD)
+    ds = KannadaMNIST(**offline_kwargs(tmp_path))
+    assert len(requested) == 4
     assert [ds["train"][i]["label"] for i in range(2)] == [3, 9]
     assert [ds["test"][i]["label"] for i in range(2)] == [1, 2]
-    assert cached[1]["label"] == 2
-    assert np.all(np.array(cached[1]["image"]) == 72)
+    assert np.all(np.array(ds["test"][1]["image"]) == 72)
+    assert_cache_reopens_offline(
+        KannadaMNIST, offline_kwargs(tmp_path), monkeypatch, splits=("train", "test"), forbid=[DOWNLOAD]
+    )
 
 
 def test_official_splits():
-    ds = KannadaMNIST()
-    for split, size, per_class in [("train", 60000, 6000), ("test", 10000, 1000)]:
-        assert len(ds[split]) == size
-        labels = [sample["label"] for sample in ds[split].with_format("raw")]
-        assert np.array_equal(np.bincount(labels, minlength=10), np.full(10, per_class))
-        sample = ds[split][0]
-        assert sample["image"].size == (28, 28)
-        assert sample["image"].mode == "L"
+    def per_class(size):
+        def check(dataset, sample):
+            assert np.array_equal(np.bincount(dataset.column("label"), minlength=10), np.full(10, size // 10))
+
+        return check
+
+    assert_image_classification(
+        KannadaMNIST, {"train": 60000}, num_classes=10, shape=(28, 28), mode="L", extra=per_class(60000)
+    )
+    assert_image_classification(
+        KannadaMNIST, {"test": 10000}, num_classes=10, shape=(28, 28), mode="L", extra=per_class(10000)
+    )
 
 
 def test_unknown_split_is_rejected(tmp_path):

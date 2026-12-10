@@ -6,22 +6,10 @@ from zipfile import ZipFile
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Value,
-    Version,
-)
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import (
-    BaseDatasetBuilder,
-    _default_dest_folder,
-    bulk_download,
-)
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 
 class Malaria(BaseDatasetBuilder):
@@ -69,7 +57,6 @@ class Malaria(BaseDatasetBuilder):
     )
 
     def _info(self):
-        source = self._source()
         return DatasetInfo(
             description=(
                 "NIH Malaria Cell Images: 27,558 RGB red blood cell crops, balanced between "
@@ -85,9 +72,6 @@ class Malaria(BaseDatasetBuilder):
                     "source_image_id": Value("string"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=source.homepage,
-            citation=source.citation,
         )
 
     def _candidate_splits(self):

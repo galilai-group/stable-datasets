@@ -61,7 +61,7 @@ which is not alphabetical:
 Schema and Collection
 ---------------------
 
-``TFFlowers`` uses ``supervised_keys=("image", "label")``. Each sample contains:
+Each ``TFFlowers`` sample contains:
 
 - ``image``: an ``Image`` feature, returned as an RGB PIL image at its released
   dimensions by default and stored as lossless PNG.

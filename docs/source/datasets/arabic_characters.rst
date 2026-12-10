@@ -1,14 +1,6 @@
 Arabic Characters
 =================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-28-green" alt="Classes: 28">
-   <img src="https://img.shields.io/badge/Size-32x32-orange" alt="Image Size: 32x32">
-   </p>
-
 Overview
 --------
 
@@ -43,25 +35,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.arabic_characters import ArabicCharacters
-
-    # First run will download + prepare cache, then return the split as a HF Dataset
-    ds_train = ArabicCharacters(split="train")
-    ds_test = ArabicCharacters(split="test")
-
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = ArabicCharacters(split=None)
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label"}
-
-    # Optional: make it PyTorch-friendly
-    ds_train_torch = ds_train.with_format("torch")
-    ds_test_torch = ds_test.with_format("torch")
+``ArabicCharacters`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

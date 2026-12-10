@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -16,7 +16,7 @@ from stable_datasets.schema import (
     Image,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 # Fixed label order, verified against both split directories in imagewoof2.tgz.
@@ -60,9 +60,6 @@ class Imagewoof(BaseDatasetBuilder):
         return DatasetInfo(
             description="Full-resolution Imagewoof v2 with 10 classes and official train/validation splits.",
             features=Features({"image": Image(), "label": ClassLabel(names=_IMAGEWOOF_CLASSES)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path: str | Path, split: str) -> Iterator[tuple[str, dict[str, object]]]:

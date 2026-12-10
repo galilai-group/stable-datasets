@@ -7,13 +7,11 @@ from pathlib import PurePosixPath
 import numpy as np
 from scipy.io import arff
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Series, Value, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Series, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
-
-def _decode_label(raw) -> str:
-    return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+from ._arff import label_name
 
 
 def _arff_rows(data_bytes: bytes):
@@ -21,7 +19,7 @@ def _arff_rows(data_bytes: bytes):
     records, meta = arff.loadarff(text)
     field_names = list(meta.names())
     for row in records:
-        label = _decode_label(row[field_names[-1]])
+        label = label_name(row[field_names[-1]])
         if len(field_names) == 2 and hasattr(row[field_names[0]], "dtype") and row[field_names[0]].dtype.names:
             rel = row[field_names[0]]
             channels = [np.asarray(rel[col], dtype=np.float32) for col in rel.dtype.names]
@@ -62,9 +60,6 @@ class UCRMultivariate(BaseDatasetBuilder):
                     "dataset": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -86,9 +81,6 @@ class UCRMultivariate(BaseDatasetBuilder):
                 if not path.name.endswith(suffix) or "__MACOSX" in path.parts:
                     continue
                 dataset_name = path.parent.name
-                try:
-                    for series, label in _arff_rows(archive.read(member)):
-                        yield (idx, {"series": series, "label": label, "dataset": dataset_name})
-                        idx += 1
-                except Exception:
-                    continue
+                for series, label in _arff_rows(archive.read(member)):
+                    yield (idx, {"series": series, "label": label, "dataset": dataset_name})
+                    idx += 1

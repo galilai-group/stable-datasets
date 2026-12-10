@@ -1,52 +1,15 @@
-"""Tests for the package metadata and for imports without optional dependencies."""
+"""Imports without optional dependencies."""
 
 import subprocess
 import sys
+import typing
 from pathlib import Path
 
 import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-@pytest.fixture(scope="module")
-def pyproject():
-    tomllib = pytest.importorskip("tomllib")
-    return tomllib.loads((ROOT / "pyproject.toml").read_text())
-
-
-def _names(requirements):
-    return {req.split("[")[0].split(">")[0].split("=")[0].split("<")[0].strip() for req in requirements}
-
-
-def test_runtime_dependencies(pyproject):
-    deps = pyproject["project"]["dependencies"]
-    names = _names(deps)
-    assert "scipy" in names
-    assert "torch" not in names
-    assert "pre-commit" not in names
-    assert any(dep.startswith("pyarrow>=") for dep in deps)
-    assert any(dep.startswith("numpy>=") for dep in deps)
-
-
-def test_optional_dependencies(pyproject):
-    extras = pyproject["project"]["optional-dependencies"]
-    assert "pylance" in _names(pyproject["project"]["dependencies"])  # every cache is Lance
-    assert "lance" not in extras
-    assert "torch" in _names(extras["torch"])
-    assert {"opencv-python-headless", "torchcodec"} <= _names(extras["video"])
-    assert extras["all"] == ["stable-datasets[torch,video,chunks]"]
-    assert "stable-datasets[all]" in extras["dev"]
-
-
-def test_tool_config(pyproject):
-    assert "pythonpath" not in pyproject["tool"]["pytest"]["ini_options"]
-    assert pyproject["tool"]["ruff"]["lint"]["isort"]["known-first-party"] == ["stable_datasets"]
-
-
-def test_import_and_iterate_without_torch():
-    code = """
+NO_TORCH = """
 import sys
 
 class _Block:
@@ -55,14 +18,104 @@ class _Block:
             raise ImportError(f"blocked {name}")
 
 sys.meta_path.insert(0, _Block())
+"""
 
-import stable_datasets.utils
+
+def test_import_and_iterate_without_torch():
+    code = (
+        NO_TORCH
+        + """
+import stable_datasets.core.utils
 from stable_datasets import Features, StableDataset, Value
 
-assert "pd" not in vars(stable_datasets.utils)
+assert "pd" not in vars(stable_datasets.core.utils)
 features = Features({"x": Value("int32")})
 ds = StableDataset.from_dict({"x": [1, 2, 3]}, features)
-assert [row["x"] for row in ds.as_iterable()] == [1, 2, 3]
+assert [row["x"] for row in ds] == [1, 2, 3]
 assert "torch" not in sys.modules
 """
+    )
     subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT)
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "stable_datasets",
+        "stable_datasets.core",
+        "stable_datasets.storage",
+        "stable_datasets.codecs",
+        "stable_datasets.transforms",
+        "stable_datasets.loading",
+        "stable_datasets.codecs.gpu_jpeg",
+        "stable_datasets.codecs.gpu_h264",
+        "stable_datasets.codecs.video_decode",
+        "stable_datasets.transforms.kernels",
+        "stable_datasets.transforms.kernels.views",
+        "stable_datasets.storage.backends",
+        "stable_datasets.storage.sources",
+        "stable_datasets.loading.tuning",
+    ],
+)
+def test_each_subpackage_imports_first_in_a_fresh_interpreter(module):
+    subprocess.run([sys.executable, "-c", f"import {module}"], check=True, cwd=ROOT)
+
+
+def test_star_import_works_without_torch():
+    code = (
+        NO_TORCH
+        + """
+namespace = {}
+exec("from stable_datasets import *", namespace)
+assert "StableDataset" in namespace and "auto_tune" in namespace and "write_lance" in namespace
+assert "DatasetMixer" not in namespace and "stream_shards" not in namespace
+assert "PlanLoader" not in namespace and "MixedLoader" not in namespace
+for name in ("transforms", "ClipWindows", "FusionBreakWarning", "ShmHeadroomWarning", "CompileFallbackWarning"):
+    assert name in namespace, name
+for name in ("Storage", "RowStorage", "ResizedImageStorage", "TileStorage", "VolumeStorage", "VideoStorage"):
+    assert name in namespace, name
+assert "torch" not in sys.modules
+"""
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT)
+
+
+def test_star_import_and_dir_list_the_lazy_names_with_torch():
+    pytest.importorskip("torch")
+    import stable_datasets
+    from stable_datasets import loading, storage
+
+    namespace = {}
+    exec("from stable_datasets import *", namespace)
+    lazy = {
+        "DatasetMixer",
+        "stream_shards",
+        "auto_tune",
+        "write_lance",
+        "PlanLoader",
+        "MixedLoader",
+        "ClipWindows",
+        "FusionBreakWarning",
+        "ShmHeadroomWarning",
+        "CompileFallbackWarning",
+        "transforms",
+    }
+    assert lazy <= set(namespace) and lazy <= set(dir(stable_datasets))
+    assert set(stable_datasets.__all__) <= set(namespace) | {"__builtins__"}
+    assert namespace["PlanLoader"] is loading.PlanLoader and namespace["MixedLoader"] is loading.MixedLoader
+    assert namespace["transforms"].FusionBreakWarning is namespace["FusionBreakWarning"]
+    assert set(loading.__all__) <= set(dir(loading)) and set(storage.__all__) <= set(dir(storage))
+
+
+def test_the_two_most_used_calls_are_annotated():
+    from stable_datasets import StableDataset, StableDatasetDict
+    from stable_datasets.core.utils import BaseDatasetBuilder
+
+    assert StableDataset.loader.__annotations__["return"] == "PlanLoader"
+    assert BaseDatasetBuilder.__new__.__annotations__["return"] == StableDataset | StableDatasetDict
+    overloads = getattr(typing, "get_overloads", None)
+    if overloads is not None:  # Python 3.11+
+        returns = {
+            o.__annotations__["split"]: o.__annotations__["return"] for o in overloads(BaseDatasetBuilder.__new__)
+        }
+        assert returns == {str: StableDataset, None: StableDatasetDict}

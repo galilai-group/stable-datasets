@@ -27,7 +27,7 @@ Extend the registry with :func:`register_translator`::
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -289,10 +289,13 @@ def _tv_resize(fn: Any) -> Any:
 
     raw = getattr(fn, "size", None)
     seq = _seq(raw)
-    if isinstance(raw, int) or (seq is not None and len(seq) == 1):
-        return decline("a single size resizes the shorter edge and keeps the aspect ratio; native Resize needs (h, w)")
-    size = _hw(raw)
-    if size is None:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        size: Any = raw
+    elif seq is not None and len(seq) == 1 and isinstance(seq[0], int) and not isinstance(seq[0], bool):
+        size = seq[0]
+    else:
+        size = _hw(raw)
+    if size is None or (isinstance(size, int) and size < 1):
         return decline(f"unsupported size={raw!r}")
     if getattr(fn, "max_size", None) is not None:
         return decline("max_size is not supported")
@@ -381,9 +384,155 @@ def _tv_random_solarize(fn: Any) -> Any:
     from .ops import Solarize
 
     t, p = getattr(fn, "threshold", None), getattr(fn, "p", None)
-    if not isinstance(t, (int, float)) or not isinstance(p, (int, float)):
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not isinstance(p, (int, float)):
         return decline(f"unsupported threshold={t!r} / p={p!r}")
-    return Solarize(threshold=float(t), p=float(p))
+    if t == 1:
+        return decline(
+            "threshold=1 is the whole float range but a single grey level on uint8 images, and the native op cannot "
+            "tell which one the pipeline feeds it"
+        )
+    if not 0 <= t <= 255:
+        return decline(f"threshold={t!r} is outside both the float range [0, 1] and the uint8 range [0, 255]")
+    # A threshold <= 1 is a fraction of full scale (float images); a larger one is a uint8 level. Native Solarize
+    # takes the fraction for either, so the level becomes ``t / 255`` and holds after any op has produced floats.
+    return Solarize(threshold=float(t) if t < 1 else t / 255.0, p=float(p))
+
+
+def _tv_level(value: Any, name: str) -> tuple[float, ...] | None:
+    """A ``torchvision`` pixel value (one number or one per channel, in the image's own scale) as fractions of the full
+    range, or a declined translation when the scale cannot be told: ``[0, 1)`` reads as a float image and ``(1, 255]``
+    as uint8 levels (zero is both); ``1`` is a whole float range but a single uint8 level."""
+    vals = _floats(value)
+    if vals is None or not vals:
+        return decline(f"unsupported {name}={value!r}")  # type: ignore[return-value]
+    if all(0 <= v < 1 for v in vals):
+        return vals
+    if all(v == 0 or 1 < v <= 255 for v in vals):
+        return tuple(v / 255.0 for v in vals)
+    return decline(  # type: ignore[return-value]
+        f"{name}={value!r} is ambiguous between the float range [0, 1] and uint8 levels, and the native op takes a "
+        "fraction of the full range"
+    )
+
+
+def _tv_warp_kwargs(fn: Any) -> dict[str, Any] | None:
+    """The ``interpolation`` / ``fill`` of a warp, or ``None`` (declined) when the native warp cannot match it."""
+    if getattr(fn, "center", None) is not None:
+        return decline("a custom center is not supported")  # type: ignore[return-value]
+    mode = _interp(getattr(fn, "interpolation", "nearest"))
+    if mode not in ("bilinear", "nearest"):
+        return decline(f"interpolation={getattr(fn, 'interpolation', None)!r} is not bilinear/nearest")  # type: ignore[return-value]
+    fill = getattr(fn, "fill", 0)
+    fill = _tv_level(0 if fill is None else fill, "fill")
+    return None if fill is None else {"interpolation": mode, "fill": fill}
+
+
+def _tv_random_rotation(fn: Any) -> Any:
+    from .ops import RandomRotation
+
+    if getattr(fn, "expand", False):
+        return decline("expand=True changes the output size")
+    kw, degrees = _tv_warp_kwargs(fn), _floats(getattr(fn, "degrees", None))
+    if kw is None:
+        return None
+    return (
+        RandomRotation((degrees[0], degrees[1]), **kw)
+        if degrees and len(degrees) == 2
+        else decline("unsupported degrees")
+    )
+
+
+def _tv_random_affine(fn: Any) -> Any:
+    from .ops import RandomAffine
+
+    kw, degrees = _tv_warp_kwargs(fn), _floats(getattr(fn, "degrees", None))
+    if kw is None:
+        return None
+    if not degrees or len(degrees) != 2:
+        return decline("unsupported degrees")
+    translate, scale, shear = (getattr(fn, a, None) for a in ("translate", "scale", "shear"))
+    pairs = [None if v is None else _floats(v) for v in (translate, scale)]
+    shear_v = None if shear is None else _floats(shear)
+    if any(v is not None and len(v) != 2 for v in pairs) or (shear is not None and shear_v is None):
+        return decline("unsupported translate / scale / shear")
+    if shear_v is not None and len(shear_v) not in (1, 2, 4):
+        return decline(f"unsupported shear={shear!r}")
+    return RandomAffine(
+        (degrees[0], degrees[1]),
+        translate=pairs[0],
+        scale=pairs[1],
+        shear=None if shear_v is None else (shear_v[0] if len(shear_v) == 1 else shear_v),
+        **kw,
+    )
+
+
+def _tv_random_perspective(fn: Any) -> Any:
+    from .ops import RandomPerspective
+
+    kw, p, scale = _tv_warp_kwargs(fn), getattr(fn, "p", None), getattr(fn, "distortion_scale", None)
+    if kw is None:
+        return None
+    if not isinstance(p, (int, float)) or not isinstance(scale, (int, float)):
+        return decline(f"unsupported p={p!r} / distortion_scale={scale!r}")
+    return RandomPerspective(float(scale), float(p), **kw)
+
+
+def _tv_random_erasing(fn: Any) -> Any:
+    from .ops import RandomErasing
+
+    p, scale, ratio = getattr(fn, "p", None), _floats(getattr(fn, "scale", None)), _floats(getattr(fn, "ratio", None))
+    if not isinstance(p, (int, float)) or scale is None or ratio is None or len(scale) != 2 or len(ratio) != 2:
+        return decline("p must be a number and scale / ratio (min, max) pairs")
+    value = getattr(fn, "value", 0)
+    if value is None or (isinstance(value, str) and value == "random"):
+        level: Any = "random"
+    else:
+        level = _tv_level(value, "value")
+        if level is None:
+            return None
+        level = level[0] if len(level) == 1 else level
+    return RandomErasing(float(p), (scale[0], scale[1]), (ratio[0], ratio[1]), level)
+
+
+def _tv_p_op(native: str, *attrs: str) -> Translator:
+    """A translator for ``RandomX(*attrs, p)`` ops whose native class takes the same arguments."""
+
+    def _translate(fn: Any) -> Any:
+        from . import ops
+
+        args = [getattr(fn, a, None) for a in (*attrs, "p")]
+        if not all(isinstance(a, (int, float)) and not isinstance(a, bool) for a in args):
+            return decline(f"unsupported {dict(zip((*attrs, 'p'), args))}")
+        return getattr(ops, native)(*args)
+
+    return _translate
+
+
+def _tv_random_channel_permutation(fn: Any) -> Any:
+    from .ops import RandomChannelPermutation
+
+    return RandomChannelPermutation(1.0)
+
+
+def _tv_gaussian_noise(fn: Any) -> Any:
+    from .timeseries import GaussianNoise
+
+    mean, sigma, clip = (getattr(fn, a, None) for a in ("mean", "sigma", "clip"))
+    if not isinstance(mean, (int, float)) or not isinstance(sigma, (int, float)) or not isinstance(clip, bool):
+        return decline(f"unsupported mean={mean!r} / sigma={sigma!r} / clip={clip!r}")
+    return GaussianNoise(float(sigma), mean=float(mean), clip=clip, time_axis=None)
+
+
+def _tv_rand_augment(fn: Any) -> Any:
+    from .ops import RandAugment
+
+    kw = _tv_warp_kwargs(fn)
+    if kw is None:
+        return None
+    n, m, bins = (getattr(fn, a, None) for a in ("num_ops", "magnitude", "num_magnitude_bins"))
+    if not all(isinstance(v, int) for v in (n, m, bins)):
+        return decline("num_ops, magnitude and num_magnitude_bins must be integers")
+    return RandAugment(n, m, bins, **kw)
 
 
 def _tv_normalize(fn: Any) -> Any:
@@ -393,6 +542,33 @@ def _tv_normalize(fn: Any) -> Any:
     if mean is None or std is None or len(mean) != len(std):
         return decline("mean/std must be equal-length numbers or sequences")
     return Normalize(mean=mean, std=std)
+
+
+def _tv_to_image(fn: Any) -> Any:
+    from .ops import ToImage
+
+    return ToImage()
+
+
+def _tv_to_dtype(fn: Any) -> Any:
+    from .ops import ToImage
+
+    dtype = getattr(fn, "dtype", None)
+    if isinstance(dtype, Mapping):
+        image = {k: v for k, v in dtype.items() if getattr(k, "__name__", None) == "Image"}
+        rest = [v for k, v in dtype.items() if k not in image]
+        dtype = next(iter(image.values())) if len(image) == 1 and all(v is None for v in rest) else None
+    if str(dtype) != "torch.float32":
+        return decline(f"dtype={getattr(fn, 'dtype', None)!r} is not torch.float32")
+    if not getattr(fn, "scale", False):
+        return decline("scale=False casts without scaling; native ToImage scales uint8 to [0, 1]")
+    return ToImage()
+
+
+def _tv_rgb(fn: Any) -> Any:
+    from .ops import RGB
+
+    return RGB()
 
 
 def _tv_compose(fn: Any) -> Any:
@@ -464,7 +640,37 @@ def _ta_vol(fn: Any) -> Any:
     return RandomGain(gain_db=(gain_db, gain_db), p=1.0)
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Video: any class named UniformTemporalSubsample (pytorchvideo, torchvision when it ships one, stable_pretraining)
+# ---------------------------------------------------------------------------------------------------------------
+
+_UTS_COUNT_ATTRS = ("num_samples", "_num_samples", "num_frames", "_num_frames", "n_frames", "n_samples")
+# The frame axis, as pytorchvideo names it for a (C, T, H, W) clip and as the loaders hold it, (T, C, H, W).
+_UTS_FRAME_DIMS = (0, 1, -3, -4)
+
+
+def _is_uniform_temporal_subsample(fn: Any) -> bool:
+    return any(c.__name__ == "UniformTemporalSubsample" for c in type(fn).__mro__)
+
+
+def _uniform_temporal_subsample(fn: Any) -> Any:
+    from .ops import UniformTemporalSubsample
+
+    counts = [getattr(fn, a) for a in _UTS_COUNT_ATTRS if hasattr(fn, a)]
+    num = next((c for c in counts if isinstance(c, int) and not isinstance(c, bool)), None)
+    if num is None:
+        return decline(f"no integer sample count in {', '.join(_UTS_COUNT_ATTRS)}")
+    if num <= 0:
+        return decline(f"num_samples={num} is not positive")
+    dim = getattr(fn, "temporal_dim", getattr(fn, "_temporal_dim", -3))
+    if isinstance(dim, bool) or dim not in _UTS_FRAME_DIMS:
+        return decline(f"temporal_dim={dim!r} is not the frame axis of a video clip")
+    kw = {k: getattr(fn, k) for k in ("source", "target") if isinstance(getattr(fn, k, None), str)}
+    return UniformTemporalSubsample(num, temporal_dim=0, **kw)
+
+
 def _register_builtins() -> None:
+    _REGISTRY.append(_make_entry(_is_uniform_temporal_subsample, _uniform_temporal_subsample))
     tv = "torchvision.transforms"
     for name, translator in (
         ("RandomResizedCrop", _tv_random_resized_crop),
@@ -479,6 +685,22 @@ def _register_builtins() -> None:
         ("GaussianBlur", _tv_gaussian_blur),
         ("RandomSolarize", _tv_random_solarize),
         ("Normalize", _tv_normalize),
+        ("ToImage", _tv_to_image),
+        ("ToTensor", _tv_to_image),
+        ("ToDtype", _tv_to_dtype),
+        ("RGB", _tv_rgb),
+        ("RandomRotation", _tv_random_rotation),
+        ("RandomAffine", _tv_random_affine),
+        ("RandomPerspective", _tv_random_perspective),
+        ("RandomErasing", _tv_random_erasing),
+        ("RandomInvert", _tv_p_op("RandomInvert")),
+        ("RandomPosterize", _tv_p_op("RandomPosterize", "bits")),
+        ("RandomEqualize", _tv_p_op("RandomEqualize")),
+        ("RandomAutocontrast", _tv_p_op("RandomAutocontrast")),
+        ("RandomAdjustSharpness", _tv_p_op("RandomAdjustSharpness", "sharpness_factor")),
+        ("RandomChannelPermutation", _tv_random_channel_permutation),
+        ("GaussianNoise", _tv_gaussian_noise),
+        ("RandAugment", _tv_rand_augment),
         ("RandomApply", _tv_random_apply),
         ("RandomChoice", _tv_random_choice),
         ("Compose", _tv_compose),

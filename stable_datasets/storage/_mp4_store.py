@@ -5,29 +5,36 @@ starts on a keyframe and is decoded straight to pixels, with no pre-roll and no 
     video, start = store.clips(rng, 64, frames=16)      # random clips: a video uniformly, then a keyframe start in it
     clip = store.decode(video[0], start[0], 16)         # (16, H, W, 3) uint8
 
-Encoding (storage._video_build --format mp4): libx264 at --crf (default 18), a closed GOP of --keyint frames (default
-4) with no B-frames, so each keyframe is an entry point that needs no earlier frame, -tune fastdecode, 4:2:0 (frames
-cropped to even sizes), and the moov box first (+faststart) so a reader finds every frame without reading the rest.
+Encoding (storage._video_build --format mp4, VideoStorage presets): libx264 at --crf, a closed GOP of --keyint frames,
+so each keyframe is an entry point that needs no earlier frame, 4:2:0 (frames cropped to even sizes), and the moov box
+first (+faststart) so a reader finds every frame without reading the rest. Two profiles:
+
+  baseline  (preset "fast": keyint 16, crf 23) the subset codecs.gpu_h264 decodes: CAVLC, no B-frames, no deblocking
+            (-tune fastdecode), one slice per macroblock row, and a slice index stored beside each video.
+  high      (preset "compact": keyint 32, crf 23) libx264's own High profile: CABAC, B-frames (-bf 3), deblocking, one
+            slice per frame and no slice index. 15% to 27% smaller; decoded by NVDEC (codecs.nvdec) or libavcodec.
+
 The store keeps frames at the build's fps, so the clip stride is fixed then (frameskip 4 at 30 fps: --fps 7.5).
 
 One coded size (--canvas, default 16:9 at the short edge: 384 x 682): every video is fitted into it, portrait videos
 transposed, narrower ones padded on the right and wider ones scaled down to fit and padded below (padding repeats the
 edge, so it costs few bytes and leaves no edge for the codec to ring on). The rows' h, w are the valid region at the
 top left and `transposed` says whether to transpose it back; readers return each video in its own size and
-orientation. Why: NVDEC reuses a decoder only for the same size, and Kinetics-400 has 40 sizes; with one, 16 NVDEC
-processes on an H100 decode 1,245 clips/s against ~390 with the sizes mixed (benchmarks/bench_nvdec.py).
+orientation. Why: NVDEC reuses a decoder only for videos of the same size, so a dataset with many sizes decodes much
+more slowly on it than one with a single coded size.
 
-Storage, 200 held-out Kinetics-400 videos at 7.5 fps, 384 px short edge (benchmarks/gop_sizes.py), bytes against
-the source mp4s: crf 18, keyframe every 4 frames 0.98x (22.0 KB/frame, 40.1 dB PSNR); every 16 0.83x; the JPEG store
-at q90 1.99x.
+Storage: a shorter keyframe interval costs bytes (keyint 4 is 1.3x to 1.5x the bytes of keyint 16, and a JPEG store is
+about twice the source), so --keyint trades size for the number of frames a random clip must decode before its first one
+(ClipWindows(..., align="keyframe") removes them).
 
 Decoding: torchcodec, on the CPU or on the GPU's video decoders (NVDEC), in approximate seek mode (frame index ->
 timestamp from the constant frame rate the build wrote). read="mmap" hands the decoder a copy of the video's bytes
-(opening from memory is ~3 ms cheaper per clip than through a Python file object); read="pread" reads only what the
-decoder asks for: the header and the clip's GOPs (~1/3 of a 10 s video's bytes per 16-frame clip).
+(opening from memory is cheaper per clip than through a Python file object); read="pread" reads only what the
+decoder asks for: the header and the clip's GOPs (about a third of a 10 s video's bytes per 16-frame clip).
 
 Rows: episode_idx, video (a blob column), frames, fps (the kept rate), h, w (the valid region), transposed, and any
-per-video columns. The schema metadata under VIDEO_KEY holds {"format", "codec", "keyint", "crf", "canvas"}.
+per-video columns (and, for a baseline store, slices: its slice index). The schema metadata under VIDEO_KEY holds
+{"format", "codec", "preset", "profile", "slice_index", "b_frames", "keyint", "crf", "canvas"}.
 """
 
 import io
@@ -39,11 +46,21 @@ import tempfile
 import numpy as np
 
 
-VIDEO_KEY, VIDEO_FORMAT = b"stable_datasets.video_store", 1
+VIDEO_KEY, VIDEO_FORMAT = b"stable_datasets.video_store", 2
 
 
-def video_metadata(keyint, crf, canvas=None):
-    m = {"format": VIDEO_FORMAT, "codec": "h264", "keyint": keyint, "crf": crf, "canvas": canvas}
+def video_metadata(preset, profile, keyint, crf, canvas=None):
+    m = {
+        "format": VIDEO_FORMAT,
+        "codec": "h264",
+        "preset": preset,
+        "profile": profile,
+        "slice_index": profile == "baseline",
+        "b_frames": profile == "high",
+        "keyint": keyint,
+        "crf": crf,
+        "canvas": canvas,
+    }
     return {VIDEO_KEY: json.dumps(m).encode()}
 
 
@@ -80,21 +97,43 @@ def video_format(schema):
     m = json.loads(meta)
     if m["format"] > VIDEO_FORMAT:
         raise ValueError(f"video store format {m['format']} is newer than this version reads: upgrade stable_datasets")
+    if m["format"] < VIDEO_FORMAT:
+        raise ValueError(
+            f"video store format {m['format']} predates the VideoStorage presets (format {VIDEO_FORMAT}): rebuild the store"
+        )
     return m
 
 
-def encode(chunks, h, w, fps, crf=18, keyint=4, preset="medium", gpu=True):
-    """MP4 bytes of the frames in `chunks` (an iterable of (n, h, w, 3) uint8 arrays; h and w even), at `fps`: libx264,
-    a closed keyframe every `keyint` frames, no B-frames, -tune fastdecode, BT.601 4:2:0, moov first. One thread (the
-    builder runs one encoder per CPU). gpu: the subset fast.gpu_h264 decodes (baseline profile, one reference
-    frame, one slice per macroblock row); every decoder reads it, at 0-11% more bytes."""
-    extra = ["-profile:v", "baseline", "-x264-params", f"ref=1:slices={(h + 15) // 16}"] if gpu else []
+def store_info(path):
+    """What the store at `path` records about its encoding, from its schema alone: {"preset", "profile", "slice_index",
+    "b_frames", "keyint", "crf", "canvas"} (the loader picks its decoder from it)."""
+    import lance
+
+    m = video_format(lance.dataset(path).schema)
+    if m is None:
+        raise ValueError(f"{path} is not an MP4 store (storage._video_build --format mp4)")
+    return {k: m[k] for k in ("preset", "profile", "slice_index", "b_frames", "keyint", "crf", "canvas")}
+
+
+def encode(chunks, h, w, fps, crf=23, keyint=16, profile="baseline", speed="medium"):
+    """MP4 bytes of the frames in `chunks` (an iterable of (n, h, w, 3) uint8 arrays; h and w even), at `fps`, a closed
+    keyframe every `keyint` frames, BT.601 4:2:0, moov first. One thread (the builder runs one encoder per CPU).
+    profile="baseline": the subset codecs.gpu_h264 decodes (CAVLC, no deblocking filter, one reference frame, one slice
+    per macroblock row, no B-frames), at 0-11% more bytes than libx264's default; "high": libx264's High profile (CABAC,
+    B-frames, one slice per frame), 15% to 27% fewer. Every H.264 decoder reads both."""
+    if profile == "baseline":
+        extra = ["-profile:v", "baseline", "-bf", "0", "-tune", "fastdecode",
+                 "-x264-params", f"ref=1:slices={(h + 15) // 16}"]  # fmt: skip
+    elif profile == "high":
+        extra = ["-profile:v", "high", "-bf", "3", "-x264-params", "slices=1"]
+    else:
+        raise ValueError(f"profile {profile!r}: baseline or high")
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "v.mp4")  # +faststart rewrites the file, so not a pipe
         cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
-               "-r", repr(float(fps)), "-i", "-", "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
-               "-g", str(keyint), "-keyint_min", str(keyint), "-sc_threshold", "0", "-bf", "0", "-flags", "+cgop",
-               "-tune", "fastdecode", "-threads", "1", "-pix_fmt", "yuv420p", "-colorspace", "smpte170m",
+               "-r", repr(float(fps)), "-i", "-", "-c:v", "libx264", "-preset", speed, "-crf", str(crf),
+               "-g", str(keyint), "-keyint_min", str(keyint), "-sc_threshold", "0", "-flags", "+cgop",
+               "-threads", "1", "-pix_fmt", "yuv420p", "-colorspace", "smpte170m",
                "-color_primaries", "smpte170m", "-color_trc", "smpte170m", "-color_range", "tv",
                *extra, "-movflags", "+faststart", out]  # fmt: skip
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -111,7 +150,7 @@ def encode(chunks, h, w, fps, crf=18, keyint=4, preset="medium", gpu=True):
             return f.read()
 
 
-# slice index (fast.gpu_h264's input, built with the store): a header (frames, mb_h, mb_w, chroma qp offset), each
+# slice index (codecs.gpu_h264's input, built with the store): a header (frames, mb_h, mb_w, chroma qp offset), each
 # frame's sample offset in the MP4, then per frame and slice (macroblock row order) a record: payload offset in the
 # sample, payload size (escaped), the bit where the slice data starts (after the header, in the unescaped payload),
 # qp | intra << 7
@@ -119,8 +158,8 @@ SLICE_REC = np.dtype([("off", "<u4"), ("size", "<u2"), ("data_bit", "u1"), ("qp_
 
 
 def slice_index(data):
-    """The slice index (bytes) of an MP4 written with gpu=True; raises h264.UnsupportedStream if its slices are not
-    macroblock rows."""
+    """The slice index (bytes) of a baseline MP4 written by `encode`; raises h264.UnsupportedStream if its slices are
+    not macroblock rows."""
     from ..codecs import h264
 
     sps_nal, pps_nal, nal_len, samples = h264.mp4_samples(data)
@@ -198,14 +237,15 @@ class Mp4Store:
         if self.meta is None:
             raise ValueError(f"{path} is not an MP4 store (storage._video_build --format mp4)")
         self.keyint = int(self.meta["keyint"])
+        self.profile = self.meta["profile"]
         self.read = read or os.environ.get("SDS_READ", "mmap")
         if self.read not in ("mmap", "pread"):
             raise ValueError(f"read={self.read!r}: an MP4 store reads with mmap or pread")
-        fs = FrameStore(path, index=True, column="video")  # blob descriptors of every video, the files mapped
+        fs = FrameStore(path, column="video")  # blob descriptors of every video, the files mapped
         self.bufs, self.loc = fs.bufs, fs.index
         self.sloc = None  # the slice index's descriptors (stores built for the GPU decoder)
         if "slices" in ds.schema.names:
-            si = FrameStore(path, index=True, column="slices")
+            si = FrameStore(path, column="slices")
             self.sbufs, self.sloc = si.bufs, si.index
         cols = ["frames", "fps"] + (["transposed"] if "transposed" in ds.schema.names else [])
         t = ds.to_table(columns=cols)
@@ -217,7 +257,31 @@ class Mp4Store:
         if self.read == "pread":
             from .lance_files import blob_files
 
-            self.fds = [os.open(f, os.O_RDONLY) for f in blob_files(path, ds.get_fragments())[0]]
+            self.fds = []
+            try:
+                for f in blob_files(path, ds.get_fragments())[0]:
+                    self.fds.append(os.open(f, os.O_RDONLY))
+            except BaseException:
+                self.close()
+                raise
+
+    def close(self):
+        """Close the descriptors this store opened (read="pread"); a file() of it cannot be read afterwards."""
+        fds, self.fds = getattr(self, "fds", None), None
+        for fd in fds or ():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __del__(self):
+        self.close()
 
     def __len__(self):
         return len(self.n)

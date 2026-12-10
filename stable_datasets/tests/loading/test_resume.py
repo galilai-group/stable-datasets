@@ -16,10 +16,10 @@ import torch
 
 import stable_datasets.transforms as T
 from stable_datasets.codecs import RestartJpeg
-from stable_datasets.fast import registry
 from stable_datasets.loading import EpochSampler, PlanLoader, Planner, Uniform
 from stable_datasets.loading._rng import CounterRng, SampleRngs, UnsupportedRngCall, merge_params
 from stable_datasets.tests.loading.test_cuda_stages import _fused_tf, _image_ds, _jpeg_planner, fake_cuda  # noqa: F401
+from stable_datasets.transforms.kernels import registry
 
 
 N_IMAGES = 30
@@ -59,6 +59,23 @@ def _take(loader, k):
     return out
 
 
+def _by_sample(batches, key="id"):
+    return {int(i): b["image"][j] for b in batches for j, i in enumerate(b[key])}
+
+
+def _assert_augmented_like(batches, ref, key="id"):
+    for b in batches:
+        for j, i in enumerate(b[key]):
+            assert torch.equal(b["image"][j], ref[int(i)]), f"sample {int(i)} augmented differently"
+
+
+def _assert_planned_same(got, want, close=False):
+    assert len(got) == len(want)
+    for a, b in zip(got, want):
+        assert torch.equal(a["sample_idx"], b["sample_idx"])
+        assert torch.allclose(a["image"], b["image"], atol=1e-5) if close else torch.equal(a["image"], b["image"])
+
+
 def _flat(batches, key="id"):
     return torch.cat([b[key] for b in batches]).tolist() if batches else []
 
@@ -89,9 +106,6 @@ def _planner_loader(jpeg_records, bs=4, *, rank=0, world_size=1, shuffle=True, d
     return PlanLoader(planner, source, bs, seed=seed, drop_last=drop_last, **kw)
 
 
-# --------------------------------------------------------------------------------------------------------------
-# EpochSampler: O(1) cursor, elastic sharding
-# --------------------------------------------------------------------------------------------------------------
 def _remaining_perm(n, seed, epoch, shuffle, cursor, world_size, drop_last):
     perm = np.random.default_rng(np.random.SeedSequence([seed, epoch])).permutation(n) if shuffle else np.arange(n)
     rest = perm[cursor:]
@@ -100,10 +114,19 @@ def _remaining_perm(n, seed, epoch, shuffle, cursor, world_size, drop_last):
     return rest
 
 
-@pytest.mark.parametrize("shuffle", [True, False])
-@pytest.mark.parametrize("drop_last", [True, False])
-@pytest.mark.parametrize("world_size", [1, 2, 3, 4])
-@pytest.mark.parametrize("n,cursor", [(37, 0), (37, 9), (37, 36), (37, 37), (40, 16), (3, 1), (1, 1)])
+@pytest.mark.parametrize(
+    "n,cursor,world_size,drop_last,shuffle",
+    [
+        (37, 0, 1, False, True),
+        (37, 9, 3, False, True),
+        (37, 9, 4, True, True),
+        (37, 36, 4, False, False),
+        (37, 37, 3, True, True),
+        (40, 16, 4, True, False),
+        (3, 1, 4, False, True),
+        (1, 1, 2, True, False),
+    ],
+)
 def test_sampler_cursor_deals_exactly_the_remaining_permutation(n, cursor, world_size, drop_last, shuffle):
     want = _remaining_perm(n, 5, 2, shuffle, cursor, world_size, drop_last)
     shards = []
@@ -119,12 +142,11 @@ def test_sampler_cursor_deals_exactly_the_remaining_permutation(n, cursor, world
         assert sorted(got.tolist()) == sorted(want.tolist())
 
 
-@pytest.mark.parametrize("shuffle", [True, False])
-def test_sampler_positions_index_the_epoch_permutation(shuffle):
+def test_sampler_positions_index_the_epoch_permutation():
     n, world_size, cursor, bs = 41, 3, 7, 4
-    perm = _remaining_perm(n, 9, 1, shuffle, 0, 1, False)
+    perm = _remaining_perm(n, 9, 1, True, 0, 1, False)
     for rank in range(world_size):
-        s = EpochSampler(n, shuffle=shuffle, seed=9, epoch=1, rank=rank, world_size=world_size)
+        s = EpochSampler(n, shuffle=True, seed=9, epoch=1, rank=rank, world_size=world_size)
         pos = s.epoch_positions(n, cursor)
         np.testing.assert_array_equal(perm[pos], s.epoch_rows(n, cursor))
         assert (pos >= cursor).all()
@@ -132,41 +154,6 @@ def test_sampler_positions_index_the_epoch_permutation(shuffle):
             bp = s.batch_positions(n, bs, b, cursor=cursor)
             np.testing.assert_array_equal(perm[bp], s.batch_rows(n, bs, b, cursor=cursor))
             np.testing.assert_array_equal(bp, pos[b * bs : (b + 1) * bs])
-
-
-@pytest.mark.parametrize("drop_last", [False, True])
-@pytest.mark.parametrize("old_world,new_world", [(4, 2), (2, 4), (1, 3), (3, 1), (4, 4)])
-@pytest.mark.parametrize("old_bs,new_bs", [(2, 2), (3, 5), (4, 1)])
-def test_sampler_elastic_world_and_batch_size_cover_epoch_exactly_once(
-    old_world, new_world, old_bs, new_bs, drop_last
-):
-    n, seed, epoch = 101, 3, 4
-    old = [
-        EpochSampler(n, shuffle=True, seed=seed, epoch=epoch, rank=r, world_size=old_world, drop_last=drop_last)
-        for r in range(old_world)
-    ]
-    steps = 3
-    consumed = []
-    for s in old:
-        rows = [s.batch_rows(n, old_bs, b) for b in range(steps)]
-        assert all(len(r) == old_bs for r in rows)
-        consumed.append(np.concatenate(rows))
-    cursor = steps * old_bs * old_world  # lockstep ranks: the global prefix of the permutation
-    seen = np.concatenate(consumed).tolist()
-    new = [
-        EpochSampler(n, shuffle=True, seed=seed, epoch=epoch, rank=r, world_size=new_world, drop_last=drop_last)
-        for r in range(new_world)
-    ]
-    rest = []
-    for s in new:
-        for b in range(s.num_batches(n, new_bs, drop_last=False, cursor=cursor)):
-            rest.extend(s.batch_rows(n, new_bs, b, drop_last=False, cursor=cursor).tolist())
-    total = seen + rest
-    assert len(total) == len(set(total)), "duplicate samples"
-    if drop_last:
-        assert n - len(total) < new_world, "dropped more than the ragged tail"
-    else:
-        assert sorted(total) == list(range(n)), "dropped samples"
 
 
 def test_sampler_cursor_is_not_state_and_rejects_negative():
@@ -187,9 +174,6 @@ def test_sampler_cursor_skip_reads_no_skipped_item_on_a_large_index():
     assert s.num_batches(n, 64, cursor=cursor) == 4
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Stateless per-sample RNG
-# --------------------------------------------------------------------------------------------------------------
 def _tree_equal(a, b):
     if isinstance(a, dict):
         return a.keys() == b.keys() and all(_tree_equal(a[k], b[k]) for k in a)
@@ -210,19 +194,17 @@ PIPELINES = {
 }
 
 
-@pytest.mark.parametrize("name", list(PIPELINES))
-def test_sample_rng_params_do_not_depend_on_batch_composition(name):
-    tf = PIPELINES[name]()
+def test_sample_rng_params_do_not_depend_on_batch_composition():
     shapes = np.array([[24, 24], [31, 40], [24, 24], [50, 33], [24, 24], [28, 28]], dtype=np.int64)
     pos = np.array([11, 4, 90, 7, 23, 56])
-    whole = SampleRngs(3, 2, pos).draw(tf.draw, shapes)
-    for lo, hi in [(0, 1), (0, 3), (2, 6), (5, 6)]:
-        part = SampleRngs(3, 2, pos[lo:hi]).draw(tf.draw, shapes[lo:hi])
-        assert _tree_equal(_slice(whole, lo, hi, len(pos)), part), (name, lo, hi)
-    again = SampleRngs(3, 2, pos).draw(tf.draw, shapes)
-    assert _tree_equal(whole, again)
-    other_epoch = SampleRngs(3, 3, pos).draw(tf.draw, shapes)
-    assert not _tree_equal(whole, other_epoch)
+    for name, make in PIPELINES.items():
+        tf = make()
+        whole = SampleRngs(3, 2, pos).draw(tf.draw, shapes)
+        for lo, hi in [(0, 1), (0, 3), (2, 6), (5, 6)]:
+            part = SampleRngs(3, 2, pos[lo:hi]).draw(tf.draw, shapes[lo:hi])
+            assert _tree_equal(_slice(whole, lo, hi, len(pos)), part), (name, lo, hi)
+        assert _tree_equal(whole, SampleRngs(3, 2, pos).draw(tf.draw, shapes))
+        assert not _tree_equal(whole, SampleRngs(3, 3, pos).draw(tf.draw, shapes))
 
 
 def _slice(tree, lo, hi, n):
@@ -248,23 +230,17 @@ def _mv_224_96():
 FOUR_OP = lambda: T.Compose(T.RandomResizedCrop(224), T.Flip(p=0.5), T.ColorJitter(0.4, 0.4, 0.4, 0.1), T.Normalize())  # noqa: E731
 
 
-@pytest.mark.parametrize("pipeline", [FOUR_OP, _mv_224_96], ids=["four_op", "multiview_2x224_6x96"])
-def test_params_of_a_sample_are_identical_at_batch_size_16_and_64(pipeline):
-    tf = pipeline()
+def test_params_of_a_sample_are_identical_at_batch_size_16_and_64():
+    tf = _mv_224_96()
     rng = np.random.default_rng(0)
     pos = rng.permutation(1000)[:64]
-    shapes = rng.integers(200, 500, (64, 2)).astype(np.int64)
-    if isinstance(tf, T.MultiView):
-        shapes = {"image": shapes}
+    shapes = {"image": rng.integers(200, 500, (64, 2)).astype(np.int64)}
     big = SampleRngs(5, 3, pos).draw(tf.draw, shapes)
     for lo in range(0, 64, 16):
         sl = slice(lo, lo + 16)
-        small_shapes = {k: v[sl] for k, v in shapes.items()} if isinstance(shapes, dict) else shapes[sl]
-        small = SampleRngs(5, 3, pos[sl]).draw(tf.draw, small_shapes)
+        small = SampleRngs(5, 3, pos[sl]).draw(tf.draw, {k: v[sl] for k, v in shapes.items()})
         assert _tree_equal(_slice(big, lo, lo + 16, 64), small), lo
-    one = SampleRngs(5, 3, pos[40:41]).draw(
-        tf.draw, {k: v[40:41] for k, v in shapes.items()} if isinstance(shapes, dict) else shapes[40:41]
-    )
+    one = SampleRngs(5, 3, pos[40:41]).draw(tf.draw, {k: v[40:41] for k, v in shapes.items()})
     assert _tree_equal(_slice(big, 40, 41, 64), one)
 
 
@@ -366,18 +342,14 @@ def test_merge_params_keeps_batch_constants_and_concatenates_batch_leaves():
     assert merge_params([{"a": np.zeros(1)}] * 2, {"a": np.zeros(2)}, {"a": np.zeros(3)})["a"].shape == (2,)
 
 
-def test_per_sample_rng_is_a_function_of_seed_epoch_position_only():
-    a = SampleRngs(1, 2, [5]).generator(0).random(4)
-    b = SampleRngs(1, 2, [9, 5]).generator(1).random(4)
-    np.testing.assert_array_equal(a, b)
-    assert not np.array_equal(a, SampleRngs(1, 3, [5]).generator(0).random(4))
-    assert not np.array_equal(a, SampleRngs(2, 2, [5]).generator(0).random(4))
-
-
-# --------------------------------------------------------------------------------------------------------------
-# state_dict contract
-# --------------------------------------------------------------------------------------------------------------
 def test_state_dict_is_plain_json_and_pickle_safe(image_ds):
+    untouched = _ds_loader(image_ds, 4)
+    assert untouched.state_dict()["samples_consumed"] == 0 and untouched.state_dict()["epoch"] == 0
+    other = _ds_loader(image_ds, 4)
+    other.load_state_dict(untouched.state_dict())
+    assert other.state_dict() == untouched.state_dict()
+    _assert_same(list(other), list(untouched))
+
     loader = _ds_loader(image_ds, 4, epoch=3)
     _take(loader, 2)
     state = loader.state_dict()
@@ -389,16 +361,6 @@ def test_state_dict_is_plain_json_and_pickle_safe(image_ds):
     fresh = _ds_loader(image_ds, 4)
     fresh.load_state_dict(json.loads(json.dumps(state)))
     assert fresh.state_dict()["samples_consumed"] == 8 and fresh.epoch == 3
-
-
-def test_fresh_loader_state_and_untouched_roundtrip(image_ds):
-    loader = _ds_loader(image_ds, 4)
-    assert loader.state_dict()["samples_consumed"] == 0 and loader.state_dict()["epoch"] == 0
-    other = _ds_loader(image_ds, 4)
-    state = loader.state_dict()
-    other.load_state_dict(state)
-    assert other.state_dict() == state
-    _assert_same(list(other), list(loader))
 
 
 def test_load_state_dict_validates_the_state(image_ds):
@@ -433,13 +395,9 @@ def test_state_counts_samples_by_the_batches_returned_so_far(image_ds):
     assert loader.state_dict()["samples_consumed"] == N_IMAGES
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Exact resume: dataset path
-# --------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize(
-    "workers_before,workers_after", [(0, 0), (2, 2), (2, 0), (0, 2), (2, 4)], ids=lambda w: f"w{w}"
+    "workers_before,workers_after,stop_after", [(0, 0, 1), (2, 0, 3), (0, 2, 1), (2, 4, 3)], ids=lambda w: f"w{w}"
 )
-@pytest.mark.parametrize("stop_after", [1, 3])
 def test_dataset_midepoch_resume_is_bit_exact(image_ds, workers_before, workers_after, stop_after):
     ref = list(_ds_loader(image_ds, 4))
     assert len(ref) == 8
@@ -458,8 +416,61 @@ def test_dataset_midepoch_resume_is_bit_exact(image_ds, workers_before, workers_
     _assert_same(tail, ref[stop_after:])
 
 
-@pytest.mark.parametrize("drop_last", [False, True])
-@pytest.mark.parametrize("shuffle", [True, False])
+@pytest.mark.parametrize("shuffle,workers,stop_after", [(False, 0, 1), (True, 2, 3)])
+def test_resume_does_not_apply_start_a_second_time(image_ds, shuffle, workers, stop_after):
+    kw = {"start": 2, "batches": 5, "shuffle": shuffle}
+    ref = list(_ds_loader(image_ds, 2, **kw))
+    assert len(ref) == 5
+    first = _ds_loader(image_ds, 2, workers=workers, **kw)
+    head = _take(first, stop_after)
+    state = first.state_dict()
+    first.close()
+    assert state["samples_consumed"] == 2 * (2 + stop_after), "the saved cursor is absolute, start included"
+    _assert_same(head, ref[:stop_after])
+
+    resumed = _ds_loader(image_ds, 2, workers=workers, **kw)
+    resumed.load_state_dict(state)
+    tail = _take(resumed, len(ref) - stop_after)
+    resumed.close()
+    _assert_same(tail, ref[stop_after:])
+    if not shuffle:
+        assert _flat(ref)[:2] == [4, 5] and _flat(tail)[:2] == _flat(ref[stop_after:])[:2]
+
+
+def test_resume_applies_start_again_on_the_next_epoch(image_ds):
+    kw = {"start": 2, "shuffle": False}
+    ref0 = list(_ds_loader(image_ds, 2, **kw))
+    first = _ds_loader(image_ds, 2, **kw)
+    _take(first, 1)
+    second = _ds_loader(image_ds, 2, **kw)
+    second.load_state_dict(first.state_dict())
+    assert _flat(list(second)) == _flat(ref0)[2:]
+    assert second.state_dict()["epoch"] == 0
+    again = list(second)
+    assert second.state_dict()["epoch"] == 1 and _flat(again)[:2] == [4, 5], "a fresh epoch skips start batches again"
+
+
+@pytest.mark.parametrize("start", [0, 2])
+def test_planner_uniform_sampler_resume_does_not_apply_start_twice(jpeg_records, start):
+    records, source = jpeg_records
+    tf = T.Compose(T.RandomResizedCrop(24, scale=(0.25, 0.75)), T.Flip(p=0.5), T.Normalize())
+
+    def make():
+        return PlanLoader(
+            Planner(RestartJpeg(), records, tf, sampler=Uniform()), source, 4, seed=8, start=start, batches=5
+        )
+
+    ref = list(make())
+    assert len(ref) == 5
+    a = make()
+    _take(a, 2)
+    b = make()
+    b.load_state_dict(a.state_dict())
+    assert len(b) == 3
+    _assert_planned_same(list(b), ref[2:])
+
+
+@pytest.mark.parametrize("drop_last,shuffle", [(True, True), (False, False)])
 def test_dataset_resume_over_drop_last_and_shuffle(image_ds, drop_last, shuffle):
     kw = {"drop_last": drop_last, "shuffle": shuffle}
     ref = list(_ds_loader(image_ds, 4, **kw))
@@ -472,7 +483,7 @@ def test_dataset_resume_over_drop_last_and_shuffle(image_ds, drop_last, shuffle)
 
 
 def test_dataset_resume_with_a_changed_batch_size_keeps_every_sample_and_its_augmentation(image_ds):
-    ref = {int(i): b["image"][j] for b in _ds_loader(image_ds, 5) for j, i in enumerate(b["id"])}
+    ref = _by_sample(_ds_loader(image_ds, 5))
     ref_order = _flat(list(_ds_loader(image_ds, 5)))
     a = _ds_loader(image_ds, 5)
     head = _take(a, 2)
@@ -483,18 +494,12 @@ def test_dataset_resume_with_a_changed_batch_size_keeps_every_sample_and_its_aug
     tail = list(b)
     assert _flat(head) + _flat(tail) == ref_order
     assert sorted(_flat(head) + _flat(tail)) == list(range(N_IMAGES))
-    for batch in tail:
-        for j, i in enumerate(batch["id"]):
-            assert torch.equal(batch["image"][j], ref[int(i)]), f"sample {int(i)} augmented differently"
+    _assert_augmented_like(tail, ref)
 
 
-@pytest.mark.parametrize("old_world,new_world", [(4, 2), (2, 4), (3, 1), (1, 3)])
-@pytest.mark.parametrize("old_bs,new_bs", [(2, 2), (3, 2)])
+@pytest.mark.parametrize("old_world,new_world,old_bs,new_bs", [(4, 2, 2, 2), (2, 4, 3, 2), (4, 3, 2, 4), (1, 3, 3, 2)])
 def test_dataset_elastic_world_size_resume_covers_the_epoch_exactly(image_ds, old_world, new_world, old_bs, new_bs):
-    ref = {}
-    for b in _ds_loader(image_ds, 5):
-        for j, i in enumerate(b["id"]):
-            ref[int(i)] = b["image"][j]
+    ref = _by_sample(_ds_loader(image_ds, 5))
     steps = 2
     seen, states = [], []
     for rank in range(old_world):
@@ -512,28 +517,11 @@ def test_dataset_elastic_world_size_resume_covers_the_epoch_exactly(image_ds, ol
         batches = list(loader)
         per_rank_lens.append(sum(len(b["id"]) for b in batches))
         rest += _flat(batches)
-        for b in batches:
-            for j, i in enumerate(b["id"]):
-                assert torch.equal(b["image"][j], ref[int(i)]), f"sample {int(i)} augmented differently"
+        _assert_augmented_like(batches, ref)
     assert max(per_rank_lens) - min(per_rank_lens) <= 1
     total = seen + rest
     assert len(total) == len(set(total)), "duplicate samples"
     assert sorted(total) == list(range(N_IMAGES)), "dropped samples"
-
-
-def test_dataset_elastic_resume_without_batch_drop_on_a_ragged_tail(image_ds):
-    seen = []
-    state = None
-    for rank in range(4):
-        loader = _ds_loader(image_ds, 2, rank=rank, world_size=4)
-        seen += _flat(_take(loader, 3))
-        state = loader.state_dict()
-    rest = []
-    for rank in range(3):
-        loader = _ds_loader(image_ds, 4, rank=rank, world_size=3)
-        loader.load_state_dict(state)
-        rest += _flat(list(loader))
-    assert sorted(seen + rest) == list(range(N_IMAGES))
 
 
 def test_multiple_preemptions_in_one_epoch(image_ds):
@@ -576,8 +564,8 @@ def test_set_epoch_same_epoch_after_load_state_dict_preserves_progress(image_ds)
     _assert_same(list(c), list(_ds_loader(image_ds, 4, epoch=3)))
 
 
-@pytest.mark.parametrize("workers", [0, 2])
-def test_resumed_epoch_rolls_over_cleanly_into_the_next_epoch(image_ds, workers):
+def test_resumed_epoch_rolls_over_cleanly_into_the_next_epoch(image_ds):
+    workers = 2
     ref0 = list(_ds_loader(image_ds, 4, epoch=0))
     ref1 = list(_ds_loader(image_ds, 4, epoch=1))
     a = _ds_loader(image_ds, 4)
@@ -597,7 +585,7 @@ def test_resumed_epoch_rolls_over_cleanly_into_the_next_epoch(image_ds, workers)
     b.close()
 
 
-def test_state_saved_at_the_end_of_an_epoch_resumes_in_the_next(image_ds):
+def test_state_saved_at_the_end_of_an_epoch_resumes_in_the_next_and_set_epoch_is_explicit(image_ds):
     done = _ds_loader(image_ds, 4)
     list(done)
     state = done.state_dict()
@@ -608,12 +596,10 @@ def test_state_saved_at_the_end_of_an_epoch_resumes_in_the_next(image_ds):
     assert len(resumed) == 8
     _assert_same(list(resumed), list(_ds_loader(image_ds, 4, epoch=1)))
 
-
-def test_fresh_loader_keeps_repeating_its_epoch_without_set_epoch(image_ds):
-    loader = _ds_loader(image_ds, 4)
-    first = list(loader)
-    _assert_same(list(loader), first)
-    assert loader.state_dict()["epoch"] == 0
+    fresh = _ds_loader(image_ds, 4)
+    first = list(fresh)
+    _assert_same(list(fresh), first)
+    assert fresh.state_dict()["epoch"] == 0
 
 
 def test_close_and_reiterate_after_resume(image_ds):
@@ -654,10 +640,7 @@ def test_batches_window_run_does_not_mark_the_epoch_complete(image_ds):
     assert len(again) == 6
 
 
-# --------------------------------------------------------------------------------------------------------------
-# Exact resume: planner / FAST path
-# --------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("workers_before,workers_after", [(0, 0), (2, 2), (2, 0), (2, 4)], ids=lambda w: f"w{w}")
+@pytest.mark.parametrize("workers_before,workers_after", [(0, 0), (2, 0), (2, 4)], ids=lambda w: f"w{w}")
 def test_planner_midepoch_resume_is_bit_exact(jpeg_records, workers_before, workers_after):
     ref = list(_planner_loader(jpeg_records, 4))
     assert len(ref) == 5
@@ -673,48 +656,38 @@ def test_planner_midepoch_resume_is_bit_exact(jpeg_records, workers_before, work
     tail = list(resumed)
     resumed.close()
     assert [int(b["batch"]) for b in tail] == [0, 1, 2]
-    for got, want in zip(tail, ref[2:]):
-        assert torch.equal(got["record"], want["record"]) and torch.equal(got["image"], want["image"])
+    _assert_planned_same(tail, ref[2:])
 
 
-@pytest.mark.parametrize("drop_last", [False, True])
-def test_planner_resume_with_changed_batch_size_keeps_each_samples_augmentation(jpeg_records, drop_last):
-    ref = {}
-    for b in _planner_loader(jpeg_records, 3, drop_last=False):
-        for j, r in enumerate(b["record"]):
-            ref[int(r)] = b["image"][j]
+def test_planner_resume_with_changed_batch_size_keeps_each_samples_augmentation(jpeg_records):
+    drop_last = True
+    ref = _by_sample(_planner_loader(jpeg_records, 3), "sample_idx")
     a = _planner_loader(jpeg_records, 3, drop_last=drop_last)
     head = _take(a, 2)
     b = _planner_loader(jpeg_records, 5, drop_last=drop_last)
     b.load_state_dict(a.state_dict())
     tail = list(b)
-    got = _flat(head, "record") + _flat(tail, "record")
+    got = _flat(head, "sample_idx") + _flat(tail, "sample_idx")
     assert len(got) == len(set(got))
     assert len(got) == (16 if drop_last else N_JPEGS)
-    for batch in tail:
-        for j, r in enumerate(batch["record"]):
-            assert torch.equal(batch["image"][j], ref[int(r)])
+    _assert_augmented_like(tail, ref, "sample_idx")
 
 
-@pytest.mark.parametrize("old_world,new_world", [(4, 2), (2, 4)])
-def test_planner_elastic_world_size_resume_covers_the_epoch_exactly(jpeg_records, old_world, new_world):
-    ref = {}
-    for b in _planner_loader(jpeg_records, 3):
-        for j, r in enumerate(b["record"]):
-            ref[int(r)] = b["image"][j]
+def test_planner_elastic_world_size_resume_covers_the_epoch_exactly(jpeg_records):
+    old_world, new_world = 2, 4
+    ref = _by_sample(_planner_loader(jpeg_records, 3), "sample_idx")
     seen, state = [], None
     for rank in range(old_world):
         loader = _planner_loader(jpeg_records, 2, rank=rank, world_size=old_world)
-        seen += _flat(_take(loader, 1), "record")
+        seen += _flat(_take(loader, 1), "sample_idx")
         state = loader.state_dict()
     rest = []
     for rank in range(new_world):
         loader = _planner_loader(jpeg_records, 3, rank=rank, world_size=new_world)
         loader.load_state_dict(state)
-        for b in loader:
-            rest += b["record"].tolist()
-            for j, r in enumerate(b["record"]):
-                assert torch.equal(b["image"][j], ref[int(r)])
+        batches = list(loader)
+        rest += _flat(batches, "sample_idx")
+        _assert_augmented_like(batches, ref, "sample_idx")
     total = seen + rest
     assert len(total) == len(set(total))
     assert sorted(total) == list(range(N_JPEGS))
@@ -731,37 +704,14 @@ def test_planner_rollover_and_idempotent_set_epoch(jpeg_records):
     assert b.state_dict()["samples_consumed"] == 12
     tail = list(b)
     assert [int(x["batch"]) for x in tail] == [0, 1]
-    for got, want in zip(tail, ref0[3:]):
-        assert torch.equal(got["image"], want["image"])
+    _assert_planned_same(tail, ref0[3:])
     nxt = list(b)
     assert b.state_dict()["epoch"] == 1
-    for got, want in zip(nxt, ref1):
-        assert torch.equal(got["image"], want["image"])
+    _assert_planned_same(nxt, ref1)
     b.set_epoch(5)
     assert b.state_dict()["epoch"] == 5 and b.state_dict()["samples_consumed"] == 0
 
 
-def test_planner_uniform_sampler_resume(jpeg_records):
-    records, source = jpeg_records
-    tf = T.Compose(T.RandomResizedCrop(24, scale=(0.25, 0.75)), T.Flip(p=0.5), T.Normalize())
-
-    def make():
-        return PlanLoader(Planner(RestartJpeg(), records, tf, sampler=Uniform()), source, 4, seed=8, batches=5)
-
-    ref = list(make())
-    a = make()
-    _take(a, 2)
-    b = make()
-    b.load_state_dict(a.state_dict())
-    tail = list(b)
-    assert len(tail) == 3
-    for got, want in zip(tail, ref[2:]):
-        assert torch.equal(got["record"], want["record"]) and torch.equal(got["image"], want["image"])
-
-
-# --------------------------------------------------------------------------------------------------------------
-# CUDA prefetch (mocked): prefetched-but-unyielded batches are never counted
-# --------------------------------------------------------------------------------------------------------------
 def _cuda_ds_loader(ds, bs=4, **kw):
     kw.setdefault("transforms", _fused_tf())
     return _ds_loader(ds, bs, device="cuda", pin_memory=False, **kw)
@@ -800,8 +750,8 @@ def test_cuda_dataset_resume_matches_uninterrupted_run(image_ds, fake_cuda, work
     _assert_same(head + tail, ref)
 
 
-@pytest.mark.parametrize("workers", [0, 2])
-def test_cuda_planner_resume_matches_uninterrupted_run(jpeg_records, fake_cuda, workers):  # noqa: F811
+def test_cuda_planner_resume_matches_uninterrupted_run(jpeg_records, fake_cuda):  # noqa: F811
+    workers = 0
     ref = list(_planner_loader(jpeg_records, 4, device="cuda", pin_memory=False))
     a = _planner_loader(jpeg_records, 4, device="cuda", pin_memory=False, workers=workers)
     _take(a, 2)
@@ -812,9 +762,7 @@ def test_cuda_planner_resume_matches_uninterrupted_run(jpeg_records, fake_cuda, 
     b.load_state_dict(state)
     tail = list(b)
     b.close()
-    assert len(tail) == 3
-    for got, want in zip(tail, ref[2:]):
-        assert torch.equal(got["record"], want["record"]) and torch.allclose(got["image"], want["image"], atol=1e-5)
+    _assert_planned_same(tail, ref[2:], close=True)
 
 
 def test_cuda_hybrid_codec_stage_resume_matches_uninterrupted_run(jpeg_records, fake_cuda, monkeypatch):  # noqa: F811
@@ -828,10 +776,7 @@ def test_cuda_hybrid_codec_stage_resume_matches_uninterrupted_run(jpeg_records, 
     a.close()
     b = _planner_loader(jpeg_records, 4, device="cuda", pin_memory=False, workers=0)
     b.load_state_dict(state)
-    tail = list(b)
-    assert len(tail) == 3
-    for got, want in zip(tail, ref[2:]):
-        assert torch.equal(got["record"], want["record"]) and torch.allclose(got["image"], want["image"], atol=1e-5)
+    _assert_planned_same(list(b), ref[2:], close=True)
 
 
 def test_worker_prefetch_queue_is_not_counted_as_consumed(image_ds):

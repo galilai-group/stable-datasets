@@ -87,7 +87,7 @@ def test_compiled_hot_loop_does_zero_dict_lookups():
     params = compiled.draw(np.random.default_rng(77), shapes)
 
     # Hot loop: operates purely on flat integer-indexed lists. Zero dict lookups on samples or interpolation.
-    out_batch_slots = compiled.execute_slots_batch(batch_slots, params)
+    out_batch_slots = [compiled.run_slots(batch_slots[i], params, i) for i in range(batch_size)]
     for s in wrapped:
         assert s.getitem_count == 3  # zero additional sample lookups during hot loop
     assert interp_proxy.getitem_count == interp_lookups_after_compile  # zero interpolation dict lookups
@@ -130,8 +130,8 @@ def test_slot_compiler_handles_multiview_sparse_patches_and_dotted_paths():
     assert got["global"]["patches"].shape == (4, 3 * 16 * 16)
     assert got["global"]["patch_idx"].shape == (4,)
     assert got["local"]["video"].shape == (3, 32, 32)
-    assert got["label"] == 9
-    assert "_params" in got
+    assert got["global"]["label"] == 9 and got["local"]["label"] == 9
+    assert "label" not in got and "_params" in got
 
     # List MultiView followed by a dotted-path op in Compose ("views.0.image").
     v0 = T.Compose(T.RandomResizedCrop(32, scale=(0.3, 1.0)), T.Flip(p=0.5))

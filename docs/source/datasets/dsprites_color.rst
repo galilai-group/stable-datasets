@@ -1,14 +1,6 @@
 Color dSprites
 ==============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disentangled%20Representation-blue" alt="Task: Disentangled Representation Learning">
-   <img src="https://img.shields.io/badge/Factors-6-green" alt="Latent Factors: 6">
-   <img src="https://img.shields.io/badge/Size-64x64x3-orange" alt="Image Size: 64x64x3">
-   </p>
-
 Overview
 --------
 
@@ -98,28 +90,7 @@ The actual object color is provided exclusively via ``colorRGB``.
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.dsprites_color import DSpritesColor
-
-    # First run will download + prepare cache, then return the split as a HF Dataset
-    ds = DSpritesColor(split="train")
-
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = DSpritesColor(split=None)
-
-    sample = ds[0]
-    print(sample.keys())
-
-    image = sample["image"]
-    factors = sample["label"]
-    factor_values = sample["label_values"]
-    color_rgb = sample["colorRGB"]
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``DSpritesColor`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Why No Train/Test Split?
 ------------------------
@@ -133,13 +104,6 @@ Because the dataset is a complete Cartesian product of all factor combinations, 
 - Metric-based disentanglement scores
 - Robustness analysis under nuisance variations (e.g., color)
 - Controlled interventions on latent variables
-
-Related Datasets
-----------------
-
-- **dSprites**: Original grayscale version
-- **dSprites-Noisy**: Variant with background noise
-- **dSprites-Scream**: Variant with natural image backgrounds
 
 References
 ----------

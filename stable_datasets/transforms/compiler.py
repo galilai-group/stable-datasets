@@ -20,15 +20,18 @@ import numpy as np
 from ._custom_ops import custom_ops_reference
 from ._paths import get_segments, parse_path
 from .compose import Compose, sparse_contrast_mask
-from .multiview import MultiView
+from .multiview import MultiView, carry_unused, direct_multiview
 from .node import (
     Combinator,
     batch_size_of,
     coerce_op,
     is_batched_tensor_mapping,
+    merge_rows,
     shapes_from_batch,
     shapes_from_sample,
+    slice_params,
     stack_batch_outputs,
+    take_rows,
     walk,
 )
 from .ops import ColorJitter, Op
@@ -44,6 +47,50 @@ def unflat_patch_target_keys(transform: Any) -> set[str]:
     if not isinstance(raw, Node):
         return set()
     return {t for n in walk(raw) if isinstance(n, PatchMask) and not n.flatten for t in n.targets}
+
+
+def apply_torch_layout(batch: dict[str, Any], layout: str, modality: str | None, unflat: set[str]) -> dict[str, Any]:
+    """``batch`` with its NCHW tensors moved to the channels-last ``layout`` (a no-op for ``"NCHW"`` and 1D modalities).
+
+    ``unflat`` are the targets of non-flattened ``PatchMask`` ops (:func:`unflat_patch_target_keys`), whose patch grids
+    keep the channel axis next to the patch pixels."""
+    if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
+        return batch
+    import torch
+
+    def _tx(node: Any, key_name: str | None = None) -> Any:
+        if isinstance(node, Mapping):
+            return {k: (v if k == "_params" else _tx(v, k)) for k, v in node.items()}
+        if isinstance(node, list):
+            return [_tx(item, key_name) for item in node]
+        if isinstance(node, torch.Tensor):
+            if key_name in unflat:
+                if node.ndim == 5:
+                    return node.permute(0, 1, 3, 4, 2)
+                if node.ndim == 6:
+                    if modality == "vol3d":
+                        return node.permute(0, 1, 3, 4, 5, 2)
+                    return node.permute(0, 1, 2, 4, 5, 3)
+            elif modality == "vol3d" and node.ndim == 5:
+                return node.permute(0, 2, 3, 4, 1)
+            elif modality == "video" and node.ndim == 5:
+                return node.permute(0, 1, 3, 4, 2)
+            elif node.ndim == 4:
+                return node.permute(0, 2, 3, 1)
+        return node
+
+    return _tx(batch)
+
+
+def draw_root(transform: Any, rng: Any, shapes: Any) -> Any:
+    """``transform.draw(rng, shapes)``; a bare ``Op`` root draws on its source key's shapes and records them as ``_in``."""
+    if isinstance(transform, Op) and isinstance(shapes, Mapping):
+        arr = shapes[transform.sources[0]] if transform.sources[0] in shapes else next(iter(shapes.values()))
+        p = transform.draw(rng, arr)
+        if isinstance(p, dict) and "_in" not in p:
+            p["_in"] = arr
+        return p
+    return transform.draw(rng, shapes)
 
 
 class _SlotTable:
@@ -347,62 +394,59 @@ def _run_steps_batch(
 
         elif isinstance(step, _RandomApplyStep):
             mask = p["apply"]
-            if not np.any(mask):
+            on, off = np.flatnonzero(mask), np.flatnonzero(~mask)
+            if len(on) == 0:
                 continue
-            if np.all(mask):
+            if len(off) == 0:
                 _run_steps_batch(step.inner_steps, slots, p["inner"], batch_size, is_compose=step.inner_is_compose)
                 continue
-            cand = list(slots)
-            _run_steps_batch(step.inner_steps, cand, p["inner"], batch_size, is_compose=step.inner_is_compose)
-            import torch
-
-            for idx in range(len(slots)):
-                new_v, old_v = cand[idx], slots[idx]
-                if new_v is old_v:
+            sub = [take_rows(v, on, batch_size) for v in slots]
+            taken = list(sub)
+            _run_steps_batch(
+                step.inner_steps,
+                sub,
+                slice_params(p["inner"], on, batch_size),
+                len(on),
+                is_compose=step.inner_is_compose,
+            )
+            for idx, new_v in enumerate(sub):
+                if new_v is taken[idx]:
                     continue
-                if isinstance(new_v, torch.Tensor) and isinstance(old_v, torch.Tensor) and new_v.shape == old_v.shape:
-                    m_t = torch.as_tensor(mask, device=new_v.device, dtype=torch.bool).view(
-                        batch_size, *([1] * (new_v.ndim - 1))
-                    )
-                    old_cast = old_v.to(dtype=new_v.dtype) if old_v.dtype != new_v.dtype else old_v
-                    slots[idx] = torch.where(m_t, new_v, old_cast)
-                else:
-                    slots[idx] = new_v
+                if slots[idx] is None:
+                    raise ValueError("RandomApply writes a key its input lacks: skipped rows would have no value")
+                kept = take_rows(slots[idx], off, batch_size)
+                slots[idx] = merge_rows(batch_size, [(on, new_v), (off, kept)])
 
         elif isinstance(step, _RandomChoiceStep):
             choice = p["choice"]
-            cands = []
+            ran = []
             for k in range(len(step.branch_steps)):
-                c_slots = list(slots)
+                rows = np.flatnonzero(choice == k)
+                if not len(rows):
+                    continue
+                whole = len(rows) == batch_size
+                sub = list(slots) if whole else [take_rows(v, rows, batch_size) for v in slots]
+                taken = list(sub)
                 _run_steps_batch(
                     step.branch_steps[k],
-                    c_slots,
-                    p["inner"][k],
-                    batch_size,
+                    sub,
+                    p["inner"][k] if whole else slice_params(p["inner"][k], rows, batch_size),
+                    len(rows),
                     is_compose=step.branch_is_compose[k],
                 )
-                cands.append(c_slots)
-            import torch
-
+                ran.append((rows, sub, taken))
             for idx in range(len(slots)):
-                if all(c[idx] is slots[idx] for c in cands):
+                if all(sub[idx] is taken[idx] for _, sub, taken in ran):
                     continue
-                vals = [c[idx] for c in cands]
-                first = vals[0]
-                if isinstance(first, torch.Tensor) and all(
-                    isinstance(v, torch.Tensor) and v.shape == first.shape for v in vals
-                ):
-                    res = first.clone()
-                    for k, v in enumerate(vals):
-                        sel = choice == k
-                        if np.any(sel):
-                            m_t = torch.as_tensor(sel, device=res.device, dtype=torch.bool).view(
-                                batch_size, *([1] * (res.ndim - 1))
-                            )
-                            res = torch.where(m_t, v.to(dtype=res.dtype), res)
-                    slots[idx] = res
-                else:
-                    slots[idx] = stack_batch_outputs([vals[int(choice[i])][i] for i in range(batch_size)])
+                parts = []
+                for rows, sub, taken in ran:
+                    if sub[idx] is not taken[idx]:
+                        parts.append((rows, sub[idx]))
+                    elif slots[idx] is not None:
+                        parts.append((rows, taken[idx]))
+                    else:
+                        raise ValueError("RandomChoice branches disagree: one writes a key another leaves unset")
+                slots[idx] = merge_rows(batch_size, parts)
 
         elif isinstance(step, _MultiViewStep):
             branch_params = p["branches"]
@@ -433,22 +477,8 @@ class CompiledPipeline:
     def num_slots(self) -> int:
         return len(self.slot_names)
 
-    def slot_of(self, key: str) -> int:
-        """Look up the integer slot id assigned to ``key`` at compile time."""
-        return self.slot_names.index(key)
-
     def draw(self, rng: np.random.Generator, shapes: Any) -> Any:
-        if isinstance(self.transform, Op) and isinstance(shapes, Mapping):
-            arr = (
-                shapes[self.transform.sources[0]]
-                if self.transform.sources[0] in shapes
-                else next(iter(shapes.values()))
-            )
-            p = self.transform.draw(rng, arr)
-            if isinstance(p, dict) and "_in" not in p:
-                p["_in"] = arr
-            return p
-        return self.transform.draw(rng, shapes)
+        return draw_root(self.transform, rng, shapes)
 
     def regions(self, params: Any, *, source: str | None = None):
         if isinstance(self.transform, Combinator):
@@ -516,18 +546,6 @@ class CompiledPipeline:
             p_rec = None
         return self.materialize(out_slots, params_record=p_rec)
 
-    def execute_slots_batch(
-        self,
-        batch_slots: Sequence[list[Any]],
-        params: Any,
-        origins: Sequence[list[np.ndarray | None]] | None = None,
-    ) -> list[list[Any]]:
-        """Batch hot loop: zero dict lookups and zero dict allocations across all samples."""
-        return [
-            self.run_slots(batch_slots[i], params, i, origins=None if origins is None else origins[i])
-            for i in range(len(batch_slots))
-        ]
-
     def execute_batch(
         self,
         xs: Mapping[str, Any] | Sequence[Mapping[str, Any]],
@@ -563,18 +581,6 @@ class CompiledPipeline:
             for i in range(len(samples))
         ]
         return stack_batch_outputs(items)
-
-    def view_fast_selection(
-        self,
-        device: Any = "cpu",
-        *,
-        modality: str | None = None,
-        reference: bool = False,
-    ):
-        """Statically resolve Site-2 ``FAST`` selection for this compiled pipeline."""
-        from ..fast.views import select_view_fast
-
-        return select_view_fast(self.transform, device=device, modality=modality, reference=reference)
 
     def _infer_modality_for_batch(self, batch: Mapping[str, Any]) -> str | None:
         from ._paths import get_path, has_path
@@ -639,7 +645,7 @@ class CompiledPipeline:
         """Convert JAX/numpy arrays in ``batch`` into NCHW PyTorch tensors for reference fallback execution."""
         import torch
 
-        from ..fast.jax._core import is_jax_array, to_numpy
+        from .kernels.jax._core import is_jax_array, to_numpy
 
         def _conv(node: Any) -> Any:
             if isinstance(node, Mapping):
@@ -703,16 +709,16 @@ class CompiledPipeline:
     ) -> dict[str, Any]:
         """Apply this compiled pipeline directly to a pre-loaded CPU, GPU, or JAX tensor batch dict (no disk decode).
 
-        When ``backend="jax"``, lowers matched Site-2 fast paths into pure ``jax.jit`` + ``jax.vmap`` kernels
+        When ``backend="jax"``, lowers matched view-stage fast paths into pure ``jax.jit`` + ``jax.vmap`` kernels
         returning ``jax.Array`` outputs in ``layout`` (default ``"NHWC"`` for JAX, ``"NCHW"`` for PyTorch).
         When ``reference=True`` or unmatched, runs the PyTorch reference path and converts outputs to ``jax.Array``
         in the requested layout.
         """
-        from ..fast.jax._core import resolve_backend_layout
+        from .kernels.jax._core import resolve_backend_layout
 
         eff_backend, eff_layout = resolve_backend_layout(backend, layout)
         if eff_backend == "jax":
-            from ..fast.jax._core import require_jax
+            from .kernels.jax._core import require_jax
 
             require_jax()
 
@@ -722,7 +728,7 @@ class CompiledPipeline:
             or not is_batched_tensor_mapping(batch, self.transform.sources)
         ):
             if eff_backend == "jax":
-                from ..fast.jax import convert_batch_to_jax_layout
+                from .kernels.jax import convert_batch_to_jax_layout
 
                 mod = self._infer_modality_for_batch(batch) if isinstance(batch, Mapping) else None
                 work = self._to_torch_nchw_batch(batch, mod) if isinstance(batch, Mapping) else batch
@@ -756,7 +762,7 @@ class CompiledPipeline:
                         return self._apply_torch_layout(fast_out, eff_layout, mod)
 
         if eff_backend == "jax":
-            from ..fast.jax import convert_batch_to_jax_layout
+            from .kernels.jax import convert_batch_to_jax_layout
 
             torch_batch = self._to_torch_nchw_batch(batch, mod)
             torch_out = self.apply_batch(
@@ -788,18 +794,10 @@ class CompiledPipeline:
         out = self.materialize(slots, params_record=p_rec)
 
         # Preserve extra passthrough keys not bound at compile time (unless MultiView drops unused keys).
-        keep_unused = getattr(self.transform, "keep_unused", True)
-        if keep_unused:
-            consumed_roots = {s.split(".", 1)[0] for s in self.transform.sources}
-            is_mv = isinstance(self.transform, MultiView) or (
-                isinstance(self.transform, Compose) and any(isinstance(sub, MultiView) for sub in self.transform.ops)
-            )
-            for k, v in batch.items():
-                if k in out or k == "_params":
-                    continue
-                if is_mv and k in consumed_roots:
-                    continue
-                out[k] = v
+        mv = direct_multiview(self.transform)
+        consumed_roots = {s.split(".", 1)[0] for s in self.transform.sources} if mv is not None else set()
+        unused = {k: v for k, v in batch.items() if k != "_params" and k not in consumed_roots}
+        carry_unused(out, unused, mv)
         return self._apply_torch_layout(out, eff_layout, mod)
 
     def _execute_fast(
@@ -813,9 +811,9 @@ class CompiledPipeline:
         device: str,
         layout: str | None = None,
     ) -> dict[str, Any] | None:
-        """Run the statically matched Site-2 ``FAST`` entries on ``device`` (``"jax"`` or a torch device string);
+        """Run the statically matched view-stage ``FAST`` entries on ``device`` (``"jax"`` or a torch device string);
         ``None`` when nothing matches so the caller falls back to the reference slot executor."""
-        from ..fast.views import execute_view_fast_dict, match_view_plan
+        from .kernels.views import execute_view_fast_dict, match_view_plan
 
         plan = match_view_plan(self.transform, modality=modality)
         if not plan.matched_all:
@@ -834,32 +832,7 @@ class CompiledPipeline:
         return out
 
     def _apply_torch_layout(self, batch: dict[str, Any], layout: str, modality: str | None) -> dict[str, Any]:
-        if layout == "NCHW" or modality in ("audio", "ts1d", "text"):
-            return batch
-        import torch
-
-        unflat = self._unflat_patch_target_keys()
-
-        def _tx(node: Any, key_name: str | None = None) -> Any:
-            if isinstance(node, Mapping):
-                return {k: (v if k == "_params" else _tx(v, k)) for k, v in node.items()}
-            if isinstance(node, list):
-                return [_tx(item, key_name) for item in node]
-            if isinstance(node, torch.Tensor):
-                if key_name in unflat:
-                    if node.ndim == 5:
-                        return node.permute(0, 1, 3, 4, 2)
-                    if node.ndim == 6:
-                        return node.permute(0, 1, 2, 4, 5, 3)
-                elif modality == "vol3d" and node.ndim == 5:
-                    return node.permute(0, 2, 3, 4, 1)
-                elif modality == "video" and node.ndim == 5:
-                    return node.permute(0, 1, 3, 4, 2)
-                elif node.ndim == 4:
-                    return node.permute(0, 2, 3, 1)
-            return node
-
-        return _tx(batch)
+        return apply_torch_layout(batch, layout, modality, self._unflat_patch_target_keys())
 
     def __call__(
         self,
@@ -913,7 +886,6 @@ def compile_pipeline(
 
     steps = _compile_steps(node, table)
 
-    # Determine output keys and list-style MultiView prefixes for static egress template.
     list_prefixes: set[str] = set()
     mv_consumed_roots: set[str] = set()
 
@@ -924,23 +896,28 @@ def compile_pipeline(
             for src in cur.sources:
                 mv_consumed_roots.add(src.split(".", 1)[0])
 
-    # Also detect list-style dotted paths in input_keys (e.g. "views.0.image") only if MultiView uses them;
-    # otherwise dotted paths materialize as clean nested dicts.
+    mv = direct_multiview(node)
+    view_roots = (
+        ()
+        if mv is None or not mv.keep_unused
+        else mv.names
+        if mv.is_named
+        else tuple(f"{mv.target}.{i}" for i in range(len(mv)))
+    )
+
+    # Inputs no MultiView consumes pass through, inside every view when there is one.
     out_key_slots: list[tuple[str, int]] = []
     seen_out: set[str] = set()
 
-    # Keep unused passthrough input keys (e.g. "label") unless consumed by MultiView fanout.
     for k in req_inputs:
         root_k = k.split(".", 1)[0]
-        if mv_consumed_roots and root_k in mv_consumed_roots and isinstance(node, MultiView):
+        if mv is not None and root_k in mv_consumed_roots:
             continue
-        if (
-            isinstance(node, Compose)
-            and any(isinstance(sub, MultiView) for sub in node.ops)
-            and root_k in mv_consumed_roots
-        ):
-            continue
-        out_key_slots.append((k, table.intern(k)))
+        slot = table.intern(k)
+        if mv is None:
+            out_key_slots.append((k, slot))
+        else:
+            out_key_slots.extend((f"{r}.{k}", slot) for r in view_roots)
         seen_out.add(k)
 
     for k in table.names:
@@ -952,7 +929,6 @@ def compile_pipeline(
         out_key_slots.append((k, table.intern(k)))
         seen_out.add(k)
 
-    # Filter out intermediate non-target source keys if MultiView replaced them.
     if isinstance(node, MultiView) and not node.keep_unused:
         allowed_prefixes = set(node.names) if node.is_named else {node.target}
         out_key_slots = [(k, s) for k, s in out_key_slots if k.split(".", 1)[0] in allowed_prefixes]

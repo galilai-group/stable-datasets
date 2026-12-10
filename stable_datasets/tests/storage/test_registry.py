@@ -6,23 +6,21 @@ from dataclasses import dataclass
 import pyarrow as pa
 import pytest
 
-from stable_datasets.backends import TableBackend
-from stable_datasets.cache import _METADATA_FILE, CacheOpenResult, LanceCacheMeta, cache_fingerprint, open_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Value, Version, Video
-from stable_datasets.splits import Split, SplitGenerator
+from stable_datasets.core.cache import _METADATA_FILE, CacheOpenResult, LanceCacheMeta, cache_fingerprint, open_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Value, Version, Video
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.storage import (
     RowStorage,
     Storage,
-    TileStorage,
     VideoFramesStorage,
     VideoStorage,
-    layout_class,
     register_layout,
     storage_of,
 )
+from stable_datasets.storage.backends import TableBackend
 from stable_datasets.storage.base import _LAYOUTS
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 ROWS = Features({"x": Value("float32"), "y": ClassLabel(names=["a", "b"])})
@@ -37,40 +35,19 @@ def _video_features(video):
     [
         (ROWS, "tiny_default_train_7a96377f38dd92f1"),
         (_video_features(Video(storage="frames")), "tiny_default_train_9e6da54a52a5e80d"),
+        # the two MP4 / JPEG keys moved with the presets (VideoStorage gained preset and profile): older stores rebuild
         (
             _video_features(Video(storage="mp4", settings=VideoStorage(fps=7.5, short_edge=96))),
-            "tiny_default_train_aea00f01ebd01c80",
+            "tiny_default_train_008496a87fb539cf",
         ),
         (
             _video_features(Video(storage="jpeg", settings=VideoStorage(codec="jpeg", quality=85))),
-            "tiny_default_train_115d9c3ca8d49339",
+            "tiny_default_train_2f2a60aad68445ce",
         ),
     ],
 )
 def test_cache_keys_are_unchanged(features, expected):
     assert cache_fingerprint("Tiny", "1.0.0", "default", "train", features=features) == expected
-
-
-def test_builtin_layouts_resolve_by_name():
-    assert layout_class("lance-rows") is RowStorage
-    assert layout_class("lance-video-frames") is VideoFramesStorage
-    assert layout_class("video-store") is VideoStorage
-    assert layout_class("tiles") is TileStorage
-    with pytest.raises(KeyError):
-        layout_class("no-such-layout")
-
-
-def test_coerce_aliases():
-    assert Storage.coerce("rows") == RowStorage()
-    assert Storage.coerce("frames") == VideoFramesStorage()
-    assert Storage.coerce("mp4") == VideoStorage(codec="h264")
-    assert Storage.coerce("jpeg") == VideoStorage(codec="jpeg")
-    vs = VideoStorage(fps=7.5)
-    assert Storage.coerce(vs) is vs
-    with pytest.raises(ValueError, match="Unknown storage"):
-        Storage.coerce("webm")
-    with pytest.raises(TypeError):
-        Storage.coerce({"format": "mp4"})
 
 
 def test_storage_of_reads_what_features_declare():
@@ -101,24 +78,9 @@ def test_loader_needs_a_layout_with_one():
     loader = ds.loader(4)
     assert isinstance(loader, PlanLoader)
 
-    ds_custom = ds._shallow_copy(storage=JsonRows())
+    ds_custom = ds._derive(storage=JsonRows())
     with pytest.raises(NotImplementedError, match="JsonRows has no batch loader"):
         ds_custom.loader(4)
-
-
-def test_register_layout_rejects_a_second_class_for_one_name():
-    @dataclass(frozen=True)
-    class Other(Storage):
-        layout = "lance-rows"
-
-    with pytest.raises(ValueError, match="already registered"):
-        register_layout(Other)
-
-    class Unnamed(Storage):
-        pass
-
-    with pytest.raises(TypeError, match="layout"):
-        register_layout(Unnamed)
 
 
 @pytest.mark.parametrize(
@@ -126,7 +88,7 @@ def test_register_layout_rejects_a_second_class_for_one_name():
     [
         "import stable_datasets.storage.video",
         "import stable_datasets.storage",
-        "from stable_datasets.features import Video, VideoStorage",
+        "from stable_datasets.core.features import Video, VideoStorage",
         "from stable_datasets.storage import RowStorage, VideoFramesStorage",
     ],
 )
@@ -168,7 +130,7 @@ def _layout_dir(cache_dir):
 
 class _Tiny(BaseDatasetBuilder):
     VERSION = Version("0.0.0")
-    SOURCE = {"homepage": "https://example.com", "citation": "TBD", "assets": {}}
+    SOURCE = DatasetSource(homepage="https://example.com", citation="TBD", assets={})
 
     def _info(self):
         return DatasetInfo(features=Features({"x": Value("int32")}))

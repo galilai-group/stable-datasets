@@ -5,11 +5,11 @@ import tempfile
 import numpy as np
 
 import stable_datasets.transforms as T
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Volume
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 from stable_datasets.loading import Foreground
-from stable_datasets.schema import DatasetInfo, DatasetSource, Features, Value, Version, Volume
-from stable_datasets.splits import Split, SplitGenerator
 from stable_datasets.storage import VolumeStorage
-from stable_datasets.utils import BaseDatasetBuilder
 
 
 class Lesions(BaseDatasetBuilder):
@@ -24,7 +24,6 @@ class Lesions(BaseDatasetBuilder):
             features=Features(
                 {"image": Volume("float32"), "mask": Volume("uint8", kind="label"), "id": Value("int64")}
             ),
-            supervised_keys=("image", "mask"),
         )
 
     def _candidate_splits(self):

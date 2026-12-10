@@ -1,9 +1,4 @@
-import tempfile
-import zipfile
-
-import numpy as np
-
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -13,7 +8,9 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder, load_from_tsfile_to_dataframe
+from stable_datasets.core.utils import BaseDatasetBuilder
+
+from ._uea import UEA_ARCHIVE_CITATION, iter_examples
 
 
 _URL = "https://timeseriesclassification.com/aeon-toolkit/Epilepsy.zip"
@@ -46,13 +43,9 @@ class Epilepsy(BaseDatasetBuilder):
     number={6},
     pages={1650037},
     year={2016}
-}
-@article{bagnall2018uea,
-    title={The UEA multivariate time series classification archive, 2018},
-    author={Bagnall, Anthony and Dau, Hoang Anh and Lines, Jason and Flynn, Michael and Large, James and Bostrom, Aaron and Southam, Paul and Keogh, Eamonn},
-    journal={arXiv preprint arXiv:1811.00075},
-    year={2018}
-}""",
+}"""
+        + "\n"
+        + UEA_ARCHIVE_CITATION,
         license="CC BY 4.0",
     )
 
@@ -69,24 +62,8 @@ class Epilepsy(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._CLASSES),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):
-        series, labels = _read_ts(data_path, f"Epilepsy_{split.upper()}.ts")
-        if series.shape[1:] != (self.SEQUENCE_LENGTH, self.NUM_CHANNELS):
-            raise ValueError(f"Unexpected Epilepsy series shape: {series.shape}")
-        label_to_id = {name: idx for idx, name in enumerate(self._CLASSES)}
-        for idx, (x, y) in enumerate(zip(series, labels)):
-            yield idx, {"series": x, "label": label_to_id[y]}
-
-
-def _read_ts(zip_path, member):
-    """Return ``(series, labels)`` from a ``.ts`` file in the archive's zip, with series of shape (cases, steps, channels)."""
-    with zipfile.ZipFile(zip_path) as archive, tempfile.TemporaryDirectory() as tmp:
-        x_df, labels = load_from_tsfile_to_dataframe(archive.extract(member, tmp))
-    series = np.stack([np.stack(x_df[col].map(np.asarray)) for col in x_df.columns], axis=-1)
-    return series.astype(np.float32), [str(label) for label in labels]
+        shape = (self.SEQUENCE_LENGTH, self.NUM_CHANNELS)
+        yield from iter_examples(data_path, f"Epilepsy_{split.upper()}.ts", shape, self._CLASSES)

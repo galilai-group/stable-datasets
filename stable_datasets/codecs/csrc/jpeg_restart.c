@@ -564,3 +564,126 @@ int64_t encode_restart_many(const uint8_t *rgb, int64_t n, int32_t h, int32_t w,
     jpeg_destroy_compress(&c);
     return at;
 }
+
+/* ------------------------------------------------------------------------------------------------------------
+   Decoding MCUs of restart-coded frames (decode_mcus_many)
+
+   A frame with a restart marker after every MCU is a stack of independent entropy segments: any MCUs, from any
+   frames that share header tables, concatenate into one valid JPEG that is a single MCU wide and as many MCUs
+   tall (restart interval 1, markers renumbered, the SOF's size patched). libjpeg-turbo then decodes them all at
+   once -- SIMD Huffman, IDCT, upsampling and colour conversion, no per-MCU setup -- and each decoded row goes
+   straight to its place in the caller's canvas. Plain (not fancy) chroma upsampling and the accurate integer IDCT,
+   which is what fast.gpu_jpeg's numpy / Triton decoders compute.
+   ------------------------------------------------------------------------------------------------------------ */
+static int find_sof(const uint8_t *h, int64_t n, int64_t *sof, int *mcu_w, int *mcu_h, int *ncomp) {
+    int64_t i = 2;
+    int dri = -1;
+    while (i + 4 <= n && h[i] == 0xFF) {
+        int m = h[i + 1];
+        int64_t len = ((int64_t)h[i + 2] << 8) | h[i + 3];
+        if (len < 2 || i + 2 + len > n) return 0;
+        if (m == 0xC0 || m == 0xC1) {
+            int nc = h[i + 9];
+            if (nc != 1 && nc != 3) return 0;
+            int hm = 1, vm = 1;
+            for (int c = 0; c < nc; c++) {
+                int hv = h[i + 11 + 3 * c];
+                if ((hv >> 4) > hm) hm = hv >> 4;
+                if ((hv & 15) > vm) vm = hv & 15;
+            }
+            *sof = i;
+            *ncomp = nc;
+            *mcu_w = nc == 1 ? 8 : 8 * hm;
+            *mcu_h = nc == 1 ? 8 : 8 * vm;
+            if (*mcu_h > 16) return 0; /* decode_mcus_many's row table holds 16 rows */
+        } else if (m == 0xDD && len == 4) {
+            dri = (h[i + 4] << 8) | h[i + 5];
+        } else if (m == 0xDA) {
+            return dri == 1 && *ncomp > 0;
+        } else if ((m >= 0xC2 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)) {
+            return 0;
+        }
+        i += 2 + len;
+    }
+    return 0;
+}
+
+/* Decode MCU k (entropy bytes buf[seg_off[k] : seg_off[k] + seg_len[k]], no restart marker) of a frame whose
+   header (SOI .. end of the SOS header) is head, to its mcu_h rows of mcu_w pixels starting at
+   canvas byte out_off[k]; consecutive rows are stride_y apart and consecutive pixels stride_x bytes, of which the
+   first ncomp are written. n MCUs. Returns n, or a negative number if the frame is not supported / libjpeg failed
+   (the caller then decodes in numpy). Frames sharing a header (tables, sampling) may be mixed freely. */
+int64_t decode_mcus_many(const uint8_t *buf, const uint8_t *head, int64_t head_n, const int64_t *seg_off,
+                         const int64_t *seg_len, const int64_t *out_off, int64_t n, uint8_t *canvas,
+                         int64_t stride_y, int32_t stride_x) {
+    int64_t sof = 0;
+    int mcu_w = 0, mcu_h = 0, ncomp = 0;
+    if (!find_sof(head, head_n, &sof, &mcu_w, &mcu_h, &ncomp)) return -2;
+    int tw = mcu_w, th = mcu_h;
+    if (stride_x < ncomp) return -2;
+    int64_t per_chunk = 60000 / mcu_h;
+    int64_t cap_seg = 0;
+    for (int64_t k = 0; k < n; k++) cap_seg += seg_len[k] + 2;
+    int64_t cap = head_n + cap_seg + 2;
+    uint8_t *mem = malloc(cap < 64 ? 64 : cap);
+    uint8_t *tmp = malloc((size_t)tw * ncomp * (size_t)th + 16);
+    if (!mem || !tmp) { free(mem); free(tmp); return -3; }
+    struct jpeg_decompress_struct d;
+    struct err e;
+    volatile int created = 0;
+    d.err = jpeg_std_error(&e.pub);
+    e.pub.error_exit = on_error;
+    e.pub.output_message = on_message;
+    if (setjmp(e.jb)) {
+        if (created) jpeg_destroy_decompress(&d);
+        free(mem);
+        free(tmp);
+        return -1;
+    }
+    for (int64_t first = 0; first < n; first += per_chunk) {
+        int64_t cnt = n - first < per_chunk ? n - first : per_chunk, at = head_n;
+        memcpy(mem, head, head_n);
+        int height = (int)(cnt * mcu_h);
+        mem[sof + 5] = (uint8_t)(height >> 8);
+        mem[sof + 6] = (uint8_t)height;
+        mem[sof + 7] = (uint8_t)(mcu_w >> 8);
+        mem[sof + 8] = (uint8_t)mcu_w;
+        for (int64_t k = 0; k < cnt; k++) {
+            memcpy(mem + at, buf + seg_off[first + k], seg_len[first + k]);
+            at += seg_len[first + k];
+            mem[at++] = 0xFF;
+            mem[at++] = k + 1 < cnt ? (uint8_t)(0xD0 + (k & 7)) : 0xD9;
+        }
+        jpeg_create_decompress(&d);
+        created = 1;
+        jpeg_mem_src(&d, mem, at);
+        jpeg_read_header(&d, TRUE);
+        d.jpeg_color_space = ncomp == 1 ? JCS_GRAYSCALE : JCS_YCbCr;
+        d.out_color_space = ncomp == 1 ? JCS_GRAYSCALE : JCS_RGB;
+        d.dct_method = JDCT_ISLOW;
+        d.do_fancy_upsampling = FALSE;
+        jpeg_start_decompress(&d);
+        if ((int)d.output_components != ncomp || (int)d.output_height != (int)cnt * th || (int)d.output_width != tw)
+            on_error((j_common_ptr)&d);
+        int direct = stride_x == ncomp;
+        for (int64_t k = 0; k < cnt; k++) {
+            uint8_t *tile = canvas + out_off[first + k];
+            JSAMPROW rows[16];
+            for (int y = 0; y < th; y++)
+                rows[y] = direct ? tile + (int64_t)y * stride_y : tmp + (int64_t)y * tw * ncomp;
+            int got = 0;
+            while (got < th) got += (int)jpeg_read_scanlines(&d, rows + got, th - got);
+            if (!direct)
+                for (int y = 0; y < th; y++)
+                    for (int x = 0; x < tw; x++)
+                        for (int c = 0; c < ncomp; c++)
+                            tile[(int64_t)y * stride_y + (int64_t)x * stride_x + c] = rows[y][x * ncomp + c];
+        }
+        jpeg_abort_decompress(&d);
+        jpeg_destroy_decompress(&d);
+        created = 0;
+    }
+    free(mem);
+    free(tmp);
+    return n;
+}

@@ -1,4 +1,4 @@
-"""Fast offline validation of every active dataset builder's v2 schema and contract."""
+"""Fast offline validation of every active dataset builder's schema and contract."""
 
 import importlib
 import inspect
@@ -7,8 +7,8 @@ import pathlib
 import pytest
 
 from stable_datasets import images, timeseries, video
-from stable_datasets.schema import DatasetInfo, Features, FeatureType, Sequence, Value, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, Features, FeatureType, Sequence, Value, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _PACKAGES = (images, timeseries, video)
@@ -31,7 +31,6 @@ _EXPORTED_BUILDERS = list(_iter_exported_builders())
 def test_builder_declares_valid_v2_schema(label, builder_cls):
     assert issubclass(builder_cls, BaseDatasetBuilder), f"{label} must subclass BaseDatasetBuilder"
     assert isinstance(builder_cls.VERSION, Version), f"{label}.VERSION must be a Version"
-    assert "_generate_examples" not in builder_cls.__dict__, f"{label} still defines legacy _generate_examples"
 
     builder = object.__new__(builder_cls)
     builder_cls.__init__(builder)
@@ -54,14 +53,13 @@ def test_builder_declares_valid_v2_schema(label, builder_cls):
     assert isinstance(info.features.fingerprint_data(), str) and info.features.fingerprint_data()
 
 
-def test_no_legacy_load_modules_remain():
+def test_every_builder_module_defines_a_builder():
     for pkg in _PACKAGES:
         pkg_dir = pathlib.Path(pkg.__file__).parent
         for path in sorted(pkg_dir.glob("*.py")):
             if path.name.startswith("_"):
                 continue
             mod = importlib.import_module(f"{pkg.__name__}.{path.stem}")
-            assert not hasattr(mod, "load"), f"Legacy load() function remains in {mod.__name__}"
             builders = [
                 obj
                 for _, obj in inspect.getmembers(mod, inspect.isclass)

@@ -7,8 +7,14 @@ import pytest
 lance = pytest.importorskip("lance")
 pa = pytest.importorskip("pyarrow")
 
-from stable_datasets.sources import LocalSource  # noqa: E402
-from stable_datasets.storage.lance_files import blob_files, blob_locations  # noqa: E402
+from stable_datasets.storage.lance_files import (  # noqa: E402
+    blob_columns,
+    blob_files,
+    blob_locations,
+    blob_rows,
+    mark_blobs,
+)
+from stable_datasets.storage.sources import LocalSource  # noqa: E402
 
 
 def test_blob_bytes_are_where_the_layout_says(tmp_path):
@@ -33,3 +39,23 @@ def test_blob_bytes_are_where_the_layout_says(tmp_path):
     assert size.tolist() == [len(b) for b in blobs]
     buf, start = LocalSource(files).read_ranges(fid, pos, size)
     assert [buf[s : s + n].tobytes() for s, n in zip(start, size)] == blobs
+
+
+def test_blob_rows_and_the_blob_columns_of_a_schema(tmp_path):
+    rng = np.random.default_rng(1)
+    blobs = [rng.integers(0, 256, n, dtype=np.uint8).tobytes() for n in [5, 90_000, 300, 70_000, 12]]
+    plain = pa.schema([pa.field("i", pa.int64()), pa.field("a", pa.large_binary()), pa.field("b", pa.large_binary())])
+    schema = mark_blobs(plain, ["b"])
+    assert blob_columns(plain) == [] and blob_columns(schema) == ["b"]
+    table = pa.table(
+        {"i": np.arange(5), "a": pa.array(blobs, pa.large_binary()), "b": pa.array(blobs, pa.large_binary())},
+        schema=schema,
+    )
+    path = str(tmp_path / "t.lance")
+    lance.write_dataset(table, path, max_rows_per_file=2)
+    ds = lance.dataset(path)
+    assert blob_columns(ds.schema) == ["b"]
+    files, fid, pos, size = blob_rows(ds, path, "b")
+    buf, start = LocalSource(files).read_ranges(fid, pos, size)
+    assert [buf[s : s + n].tobytes() for s, n in zip(start, size)] == blobs
+    assert ds.to_table(columns=["a"]).column("a").to_pylist() == blobs

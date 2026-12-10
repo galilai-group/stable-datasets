@@ -6,17 +6,17 @@ import numpy as np
 from PIL import Image as PILImage
 from scipy.io import loadmat
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
     DownloadInfo,
     Features,
+    Image,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
 
 
 class Chars74K(BaseDatasetBuilder):
@@ -62,11 +62,10 @@ class Chars74K(BaseDatasetBuilder):
             ),
             features=Features(
                 {
-                    "image": ImageFeature(),
+                    "image": Image(),
                     "label": ClassLabel(names=self.LABELS),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             citation=self.SOURCE["citation"],
         )
@@ -81,7 +80,7 @@ class Chars74K(BaseDatasetBuilder):
         download_dir = getattr(self, "_raw_download_dir", None)
 
         if download_dir is None:
-            from stable_datasets.utils import _default_dest_folder
+            from stable_datasets.core.utils import _default_dest_folder
 
             download_dir = _default_dest_folder()
 

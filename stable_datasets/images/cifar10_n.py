@@ -1,41 +1,16 @@
 import pickle
 import tarfile
-from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
+
+from ._cifar import CIFAR10_LABELS, CIFAR_N_CITATION, CLEAN_LABEL_FIELD, load_noisy_annotations, verify_clean_labels
 
 
-_CITATION = """
-@inproceedings{wei2022learning,
-  title={Learning with Noisy Labels Revisited: A Study Using Real-World Human
-  Annotations},
-  author={Jiaheng Wei and Zhaowei Zhu and Hao Cheng and Tongliang Liu and Gang
-  Niu and Yang Liu},
-  booktitle={International Conference on Learning Representations},
-  year={2022},
-  url={https://openreview.net/forum?id=TBWA6PLJZQm}
-}
-"""
-
-_CIFAR10_CLASSES = [
-    "airplane",
-    "automobile",
-    "bird",
-    "cat",
-    "deer",
-    "dog",
-    "frog",
-    "horse",
-    "ship",
-    "truck",
-]
-
-_CLEAN_LABEL_FIELD = "clean_label"
 _ANNOTATION_FIELDS = (
     "aggre_label",
     "worse_label",
@@ -43,44 +18,6 @@ _ANNOTATION_FIELDS = (
     "random_label2",
     "random_label3",
 )
-
-
-def _load_annotations(path, field_names, expected_count, num_classes):
-    import torch  # the annotations are a torch pickle; torch is optional for the rest of the library
-
-    try:
-        annotations = torch.load(path, map_location="cpu", weights_only=False)
-    except TypeError:  # Compatibility with PyTorch versions before weights_only was added.
-        annotations = torch.load(path, map_location="cpu")
-
-    if not isinstance(annotations, Mapping):
-        raise ValueError(f"CIFAR-N annotations at {path!s} must contain a mapping.")
-
-    result = {}
-    for field_name in field_names:
-        if field_name not in annotations:
-            raise ValueError(f"CIFAR-N annotation file {path!s} is missing required field {field_name!r}.")
-        values = annotations[field_name]
-        values = np.asarray(values)
-        if values.ndim != 1:
-            raise ValueError(f"CIFAR-N field {field_name!r} must be one-dimensional, got shape {values.shape}.")
-        if len(values) != expected_count:
-            raise ValueError(
-                f"CIFAR-N field {field_name!r} has {len(values)} labels, but CIFAR has {expected_count} training images."
-            )
-        if not np.issubdtype(values.dtype, np.integer):
-            raise ValueError(f"CIFAR-N field {field_name!r} must contain integer labels, got {values.dtype}.")
-        if np.any(values < 0) or np.any(values >= num_classes):
-            raise ValueError(f"CIFAR-N field {field_name!r} contains labels outside [0, {num_classes}).")
-        result[field_name] = values.astype(np.int64, copy=False)
-    return result
-
-
-def _verify_clean_labels(annotations, clean_labels):
-    if not np.array_equal(annotations[_CLEAN_LABEL_FIELD], clean_labels):
-        raise ValueError(
-            "CIFAR-N clean_label annotations do not match the CIFAR training labels in Python batch order."
-        )
 
 
 class CIFAR10N(BaseDatasetBuilder):
@@ -97,7 +34,7 @@ class CIFAR10N(BaseDatasetBuilder):
                 filename="CIFAR-10_human.pt",
             ),
         },
-        citation=_CITATION,
+        citation=CIFAR_N_CITATION,
         license="CC BY-NC 4.0",
     )
 
@@ -112,14 +49,10 @@ class CIFAR10N(BaseDatasetBuilder):
             features=Features(
                 {
                     "image": Image(),
-                    "label": ClassLabel(names=_CIFAR10_CLASSES),
-                    **{name: ClassLabel(names=_CIFAR10_CLASSES) for name in _ANNOTATION_FIELDS},
+                    "label": ClassLabel(names=CIFAR10_LABELS),
+                    **{name: ClassLabel(names=CIFAR10_LABELS) for name in _ANNOTATION_FIELDS},
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self):
@@ -130,11 +63,11 @@ class CIFAR10N(BaseDatasetBuilder):
         download_dir = Path(self._raw_download_dir)
         paths = {
             "cifar": download(
-                self._normalize_download_info(assets["cifar"], asset_name="cifar"),
+                assets["cifar"],
                 dest_folder=download_dir,
             ),
             "annotations": download(
-                self._normalize_download_info(assets["annotations"], asset_name="annotations"),
+                assets["annotations"],
                 dest_folder=download_dir / "cifar10n",
             ),
         }
@@ -172,13 +105,13 @@ class CIFAR10N(BaseDatasetBuilder):
                 images = np.concatenate(images, axis=0)
                 images = np.transpose(images, (0, 2, 3, 1))
                 clean_labels = np.asarray(labels, dtype=np.int64)
-                annotations = _load_annotations(
+                annotations = load_noisy_annotations(
                     annotations_path,
-                    (_CLEAN_LABEL_FIELD, *_ANNOTATION_FIELDS),
+                    (CLEAN_LABEL_FIELD, *_ANNOTATION_FIELDS),
                     len(images),
                     num_classes=10,
                 )
-                _verify_clean_labels(annotations, clean_labels)
+                verify_clean_labels(annotations, clean_labels)
             else:
                 member = tar.extractfile("cifar-10-batches-py/test_batch")
                 if member is None:

@@ -1,11 +1,7 @@
-import gzip
-import struct
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
-import numpy as np
-
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, bulk_download
+from ._idx import IDX_SPLITS, idx_split_generators, iter_idx_examples
 
 
 class OracleMNIST(BaseDatasetBuilder):
@@ -60,50 +56,14 @@ class OracleMNIST(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
             license="Apache-2.0",
         )
 
     def _candidate_splits(self):
-        """Oracle-MNIST has four raw assets but two logical splits, so the cache is keyed by train/test."""
-        return [Split.TRAIN, Split.TEST]
+        return IDX_SPLITS
 
     def _split_generators(self):
-        source = self._source()
-        assets = source["assets"]
-        urls = list(assets.values())
-        local_paths = bulk_download(urls, dest_folder=self._raw_download_dir)
-        url_to_path = dict(zip(assets.keys(), local_paths))
+        return idx_split_generators(self)
 
-        return [
-            SplitGenerator(
-                name=Split.TRAIN,
-                gen_kwargs={
-                    "images_path": url_to_path["train_images"],
-                    "labels_path": url_to_path["train_labels"],
-                },
-            ),
-            SplitGenerator(
-                name=Split.TEST,
-                gen_kwargs={
-                    "images_path": url_to_path["test_images"],
-                    "labels_path": url_to_path["test_labels"],
-                },
-            ),
-        ]
-
-    def _iter_examples(self, images_path, labels_path):
-        with gzip.open(images_path, "rb") as img_file:
-            _, num_images, rows, cols = struct.unpack(">IIII", img_file.read(16))
-            images = np.frombuffer(img_file.read(), dtype=np.uint8).reshape(num_images, rows, cols)
-
-        with gzip.open(labels_path, "rb") as lbl_file:
-            _, num_labels = struct.unpack(">II", lbl_file.read(8))
-            labels = np.frombuffer(lbl_file.read(), dtype=np.uint8)
-
-        assert len(images) == len(labels), "Mismatch between image and label counts."
-
-        for idx, (image, label) in enumerate(zip(images, labels)):
-            yield idx, {"image": image, "label": int(label)}
+    def _iter_examples(self, images_path, labels_path, split):
+        return iter_idx_examples(images_path, labels_path)

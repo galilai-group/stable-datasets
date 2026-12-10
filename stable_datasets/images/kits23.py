@@ -1,9 +1,11 @@
+"""KiTS23: kidney, tumour and cyst CT volumes with segmentation masks."""
+
 import os
 from pathlib import Path
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, Features, Value, Version, Volume
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, _default_dest_folder
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Volume
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder
 
 
 _REPO_URL = "https://github.com/neheller/kits23"
@@ -20,7 +22,7 @@ class KiTS23(BaseDatasetBuilder):
     Collected at the University of Minnesota Medical Center and annotated by medical students and radiologists, KiTS23
     is the third edition of the KiTS challenge and the standard benchmark for 3D kidney tumor segmentation. Scan
     shapes and voxel spacings vary from case to case, which makes it the reference use of
-    :class:`~stable_datasets.features.Volume` and :class:`~stable_datasets.storage.VolumeStorage`.
+    :class:`~stable_datasets.core.features.Volume` and :class:`~stable_datasets.storage.VolumeStorage`.
 
     Content
 
@@ -64,10 +66,6 @@ class KiTS23(BaseDatasetBuilder):
                     "case": Value("string"),
                 }
             ),
-            supervised_keys=("image", "mask"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:

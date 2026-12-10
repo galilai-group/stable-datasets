@@ -26,11 +26,11 @@ from .jpeg_header import JpegHeader, jpeg_header
 from .prepare import Prep, prep_class, prep_classes
 from .series import SeriesPrep
 from .text import TextPrep
-from .video import H264, JpegFrames, VideoPrep, yuv420_to_rgb
+from .video import H264, JpegFrames, Mp4Clips, VideoPrep, yuv420_to_rgb
 from .volume import VolumeChunks, VolumeData, VolumePrep, load_volume
 
 
-_CODECS = {c.name: c for c in (RestartJpeg, Chunks, VolumeChunks, H264, JpegFrames)}
+_CODECS = {c.name: c for c in (RestartJpeg, Chunks, VolumeChunks, H264, Mp4Clips, JpegFrames)}
 
 
 def get(name: str) -> Codec:
@@ -49,6 +49,7 @@ __all__ = [
     "ImagePrep",
     "JpegFrames",
     "JpegHeader",
+    "Mp4Clips",
     "Prep",
     "RestartJpeg",
     "SeriesPrep",

@@ -1,11 +1,9 @@
 """Text and 1D token sequence transform ops with 1D partial-read pushdown, packing, and MLM/span masking.
 
-All ops follow the v2 plain-dict ``Op`` contract (``source``/``target``, shared list keys, single-sample
-``__call__``, batched ``apply_batch``, and integer-slot compilation):
+All ops follow the plain-dict ``Op`` contract of :mod:`stable_datasets.transforms.ops.base` (``source``/``target``,
+shared list keys, single-sample ``__call__``, batched ``apply_batch``, and integer-slot compilation):
 
 - :class:`Tokenize`: callable / HuggingFace-style tokenizer wrapper (a Python boundary: reported as a fusion break).
-- :class:`TruncatePad1D`: deterministic 1D truncate + left/right pad with 1D ``Regions`` pushdown and optional
-  ``attention_mask``.
 - :class:`TokenWindow`: random or deterministic (``"start"`` / ``"center"`` / ``"end"``) 1D window slice with
   1D ``Regions`` partial-read pushdown so ``TokenWindow(length=2048)`` reads only overlapping 1D chunks.
 - :class:`PackSequences`: document/stream packing with ``eos_token_id`` separators and FlashAttention /
@@ -27,18 +25,16 @@ import numpy as np
 
 from ._paths import get_path, set_path
 from .ops import Op, _is_torch_tensor, device_param
-from .regions import Regions
 from .timeseries import (
     _as_torch,
     _extract_1d_batch_shapes,
     _extract_1d_sample_shape,
-    _lookup_per_key,
     _normalize_per_key_int,
     _normalize_per_key_scalar,
-    _pad_1d_tensor,
     _resolve_time_axis,
     _restore_type,
     _stateless_uniform,
+    _Window1D,
 )
 
 
@@ -465,172 +461,15 @@ class Tokenize(Op):
 
 
 @dataclass(frozen=True)
-class TruncatePad1D(Op):
-    """Deterministic 1D truncate-and-pad to fixed ``length`` with 1D ``Regions`` pushdown.
-
-    Supports shared list keys (e.g. ``source=["tokens", "loss_mask"]`` with per-key ``pad_value``),
-    left/right truncation and padding, and optional boolean ``attention_mask_target``.
-    """
-
-    length: int
-    pad_value: int | float | Mapping[str, int | float] | Sequence[int | float] = field(default=0, kw_only=True)
-    pad_side: str = field(default="right", kw_only=True)
-    truncate_side: str = field(default="right", kw_only=True)
-    time_axis: int | Mapping[str, int] | Sequence[int] = field(default=-1, kw_only=True)
-    attention_mask_target: str | None = field(default=None, kw_only=True)
-    source: str | tuple[str, ...] | None = field(default=None, kw_only=True)
-    default_source = "tokens"
-    modalities = ("tokens",)
-    target: str | tuple[str, ...] | None = field(default=None, kw_only=True)
-    ndim = 1
-    crops = True
-
-    def __post_init__(self) -> None:
-        self._validate_keys()
-        if int(self.length) <= 0:
-            raise ValueError(f"length must be positive, got {self.length}")
-        if self.pad_side not in _VALID_SIDES:
-            raise ValueError(f"pad_side must be one of {_VALID_SIDES}, got {self.pad_side!r}")
-        if self.truncate_side not in _VALID_SIDES:
-            raise ValueError(f"truncate_side must be one of {_VALID_SIDES}, got {self.truncate_side!r}")
-        object.__setattr__(self, "length", int(self.length))
-        object.__setattr__(self, "_time_axes", _normalize_per_key_int(self.time_axis, self.sources, default=-1))
-        object.__setattr__(
-            self,
-            "_pad_values",
-            _normalize_per_key_scalar(self.pad_value, self.sources, default=0, name="pad_value"),
-        )
-
-    @property
-    def extra_targets(self) -> tuple[str, ...]:
-        return (self.attention_mask_target,) if self.attention_mask_target is not None else ()
-
-    def _time_axis_for(self, key: str | None = None) -> int:
-        return _lookup_per_key(self.sources, self._time_axes, key)
-
-    def _pad_value_for(self, key: str | None = None) -> int | float:
-        return _lookup_per_key(self.sources, self._pad_values, key)
-
-    def _sample_shape(self, x: Any, *, key: str | None = None) -> np.ndarray:
-        return _extract_1d_sample_shape(x, self._time_axis_for(key))
-
-    def _batch_shapes(self, xs: Any, *, key: str | None = None) -> np.ndarray:
-        return _extract_1d_batch_shapes(xs, self._time_axis_for(key))
-
-    def draw(self, rng: np.random.Generator, shapes: np.ndarray) -> dict[str, np.ndarray]:
-        del rng
-        shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
-        t_col = self._time_axes[0] % shapes.shape[1]
-        t_len = shapes[:, t_col]
-        if self.truncate_side == "right":
-            start = np.zeros(len(shapes), dtype=np.int64)
-        else:
-            start = np.maximum(t_len - self.length, 0).astype(np.int64)
-        valid_len = np.minimum(t_len, self.length).astype(np.int64)
-        return {"start": start, "valid_len": valid_len}
-
-    def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
-        del params
-        out = np.atleast_2d(np.asarray(shapes, dtype=np.int64)).copy()
-        t_col = self._time_axes[0] % out.shape[1]
-        out[:, t_col] = self.length
-        return out
-
-    def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
-        shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
-        nd = shapes.shape[1]
-        t_col = self._time_axes[0] % nd
-        shift = params["start"].copy()
-        if self.pad_side == "left":
-            pad_left = np.maximum(self.length - shapes[:, t_col], 0)
-            shift = shift - pad_left
-        origins = np.zeros((len(shapes), nd), dtype=np.int64)
-        origins[:, t_col] = shift
-        if downstream.ndim != nd:
-            downstream = Regions.full(self.out_shape(params, shapes))
-        return downstream.translate(origins).clip(shapes)
-
-    def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        del interpolation
-        t, was_np = _as_torch(x)
-        t_axis_cfg = self._time_axis_for(key)
-        if origin is not None:
-            orig_arr = np.asarray(origin, dtype=np.int64)
-            nd = len(orig_arr)
-            t_col = t_axis_cfg % nd
-            t_ax = t.ndim - nd + t_col
-            orig_t = int(orig_arr[t_col])
-            start = max(0, int(params["start"][i]) - orig_t)
-        else:
-            t_ax = _resolve_time_axis(t.ndim, t_axis_cfg, batched=False)
-            t_len_actual = t.shape[t_ax]
-            start = 0 if self.truncate_side == "right" else max(0, t_len_actual - self.length)
-
-        t_len = t.shape[t_ax]
-        stop = min(start + self.length, t_len)
-        take = max(stop - start, 0)
-        out = t.narrow(t_ax, start, take)
-        pad_amt = self.length - take
-        if pad_amt > 0:
-            pl, pr = (pad_amt, 0) if self.pad_side == "left" else (0, pad_amt)
-            out = _pad_1d_tensor(out, pl, pr, t_ax, "constant", self._pad_value_for(key))
-        return _restore_type(out, was_np)
-
-    def extra_outputs(self, params: dict[str, Any], i: int, x: Any) -> tuple[Any, ...]:
-        if self.attention_mask_target is None:
-            return ()
-        t, was_np = _as_torch(x)
-        t_ax = _resolve_time_axis(t.ndim, self._time_axes[0], batched=False)
-        valid_len = min(int(t.shape[t_ax]), self.length)
-        lead = tuple(t.shape[:t_ax])
-        mask = _make_attention_mask(valid_len, self.length, self.pad_side, lead_shape=lead, device=t.device)
-        return (_restore_type(mask, was_np),)
-
-    def extra_outputs_batch(self, params: dict[str, Any], xs: Any) -> tuple[Any, ...]:
-        if self.attention_mask_target is None:
-            return ()
-        if not _is_torch_tensor(xs):
-            return super().extra_outputs_batch(params, xs)
-        batch_t_ax = _resolve_time_axis(xs.ndim, self._time_axes[0], batched=True)
-        valid_lens = np.full(xs.shape[0], min(int(xs.shape[batch_t_ax]), self.length), dtype=np.int64)
-        lead_mid = tuple(xs.shape[1:batch_t_ax])
-        mask = _make_attention_mask_batch(valid_lens, self.length, self.pad_side, lead_mid=lead_mid, device=xs.device)
-        return (mask,)
-
-    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
-        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
-            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
-        if origins is not None:
-            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
-        batch_t_ax = _resolve_time_axis(xs.ndim, self._time_axis_for(key), batched=True)
-        t_len = xs.shape[batch_t_ax]
-        if t_len >= self.length:
-            start = 0 if self.truncate_side == "right" else (t_len - self.length)
-            return xs.narrow(batch_t_ax, start, self.length)
-        pad_amt = self.length - t_len
-        pl, pr = (pad_amt, 0) if self.pad_side == "left" else (0, pad_amt)
-        return _pad_1d_tensor(xs, pl, pr, batch_t_ax, "constant", self._pad_value_for(key))
-
-    def signature(self) -> tuple:
-        return (
-            "TruncatePad1D",
-            self.length,
-            self.pad_side,
-            self.truncate_side,
-            self._time_axes,
-            self.attention_mask_target,
-        )
-
-
-@dataclass(frozen=True)
-class TokenWindow(Op):
+class TokenWindow(_Window1D, Op):
     """1D token window slice with backward 1D ``Regions`` partial-read pushdown.
 
     ``TokenWindow(length=2048)`` draws window offsets before reading disk bytes and propagates exact 1D
     ``Regions`` to :class:`~stable_datasets.codecs.Chunks` so only the overlapping 1D chunks of a long
     pre-tokenized document are fetched and decompressed.
 
-    Supports ``mode="random" | "start" | "center" | "end"``, optional alignment ``stride``, shared aligned keys
+    Supports ``mode="random" | "start" | "center" | "end"`` (``"start"`` / ``"end"`` truncate the tail / head of a
+    long sequence), optional alignment ``stride``, shared aligned keys
     (e.g. ``source=["tokens", "loss_mask"]`` with per-key ``pad_value``), and optional ``attention_mask_target``.
     """
 
@@ -671,29 +510,14 @@ class TokenWindow(Op):
     def extra_targets(self) -> tuple[str, ...]:
         return (self.attention_mask_target,) if self.attention_mask_target is not None else ()
 
-    def _time_axis_for(self, key: str | None = None) -> int:
-        return _lookup_per_key(self.sources, self._time_axes, key)
-
-    def _pad_value_for(self, key: str | None = None) -> int | float:
-        return _lookup_per_key(self.sources, self._pad_values, key)
-
-    def _sample_shape(self, x: Any, *, key: str | None = None) -> np.ndarray:
-        return _extract_1d_sample_shape(x, self._time_axis_for(key))
-
-    def _batch_shapes(self, xs: Any, *, key: str | None = None) -> np.ndarray:
-        return _extract_1d_batch_shapes(xs, self._time_axis_for(key))
-
     def draw(self, rng: np.random.Generator, shapes: np.ndarray) -> dict[str, np.ndarray]:
         shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
         t_col = self._time_axes[0] % shapes.shape[1]
         t_len = shapes[:, t_col]
         room = np.maximum(t_len - self.length, 0)
         if self.mode == "random":
-            if self.stride == 1:
-                start = np.floor(rng.random(len(shapes)) * (room + 1)).astype(np.int64)
-            else:
-                steps = room // self.stride
-                start = (np.floor(rng.random(len(shapes)) * (steps + 1)).astype(np.int64)) * self.stride
+            steps = room // self.stride
+            start = np.floor(rng.random(len(shapes)) * (steps + 1)).astype(np.int64) * self.stride
         elif self.mode == "start":
             start = np.zeros(len(shapes), dtype=np.int64)
         elif self.mode == "center":
@@ -703,52 +527,8 @@ class TokenWindow(Op):
         valid_len = np.minimum(t_len, self.length).astype(np.int64)
         return {"start": start, "valid_len": valid_len}
 
-    def out_shape(self, params: dict[str, Any], shapes: np.ndarray) -> np.ndarray:
-        del params
-        out = np.atleast_2d(np.asarray(shapes, dtype=np.int64)).copy()
-        t_col = self._time_axes[0] % out.shape[1]
-        out[:, t_col] = self.length
-        return out
-
-    def regions(self, params: dict[str, Any], downstream: Regions, shapes: np.ndarray) -> Regions:
-        shapes = np.atleast_2d(np.asarray(shapes, dtype=np.int64))
-        nd = shapes.shape[1]
-        t_col = self._time_axes[0] % nd
-        shift = params["start"].copy()
-        if self.pad_side == "left":
-            pad_left = np.maximum(self.length - shapes[:, t_col], 0)
-            shift = shift - pad_left
-        origins = np.zeros((len(shapes), nd), dtype=np.int64)
-        origins[:, t_col] = shift
-        if downstream.ndim != nd:
-            downstream = Regions.full(self.out_shape(params, shapes))
-        return downstream.translate(origins).clip(shapes)
-
     def apply(self, x, params, i, origin=None, *, key=None, interpolation=None):
-        del interpolation
-        t, was_np = _as_torch(x)
-        t_axis_cfg = self._time_axis_for(key)
-        if origin is not None:
-            orig_arr = np.asarray(origin, dtype=np.int64)
-            nd = len(orig_arr)
-            t_col = t_axis_cfg % nd
-            t_ax = t.ndim - nd + t_col
-            orig_t = int(orig_arr[t_col])
-            start = max(0, int(params["start"][i]) - orig_t)
-        else:
-            t_ax = _resolve_time_axis(t.ndim, t_axis_cfg, batched=False)
-            max_start = max(0, int(t.shape[t_ax]) - self.length)
-            start = min(int(params["start"][i]), max_start)
-
-        t_len = t.shape[t_ax]
-        stop = min(start + self.length, t_len)
-        take = max(stop - start, 0)
-        out = t.narrow(t_ax, start, take)
-        pad_amt = self.length - take
-        if pad_amt > 0:
-            pl, pr = (pad_amt, 0) if self.pad_side == "left" else (0, pad_amt)
-            out = _pad_1d_tensor(out, pl, pr, t_ax, "constant", self._pad_value_for(key))
-        return _restore_type(out, was_np)
+        return self._apply_window(x, params, i, origin, key)
 
     def extra_outputs(self, params: dict[str, Any], i: int, x: Any) -> tuple[Any, ...]:
         if self.attention_mask_target is None:
@@ -770,41 +550,6 @@ class TokenWindow(Op):
         lead_mid = tuple(xs.shape[1:batch_t_ax])
         mask = _make_attention_mask_batch(valid_lens, self.length, self.pad_side, lead_mid=lead_mid, device=xs.device)
         return (mask,)
-
-    def apply_batch_tensor(self, xs, params, origins=None, *, key=None, interpolation=None):
-        if not _is_torch_tensor(xs) or xs.shape[0] == 0:
-            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
-        import torch
-
-        b = xs.shape[0]
-        t_axis_cfg = self._time_axis_for(key)
-        batch_t_ax = _resolve_time_axis(xs.ndim, t_axis_cfg, batched=True)
-        t_len = xs.shape[batch_t_ax]
-        starts = params["start"].astype(np.int64, copy=True)
-        if origins is not None:
-            orig_arr = np.atleast_2d(np.asarray(origins, dtype=np.int64))
-            t_col = t_axis_cfg % orig_arr.shape[1]
-            starts = starts - orig_arr[:, t_col]
-
-        if t_len < self.length:
-            if np.all(starts == 0):
-                pad_amt = self.length - t_len
-                pl, pr = (pad_amt, 0) if self.pad_side == "left" else (0, pad_amt)
-                return _pad_1d_tensor(xs, pl, pr, batch_t_ax, "constant", self._pad_value_for(key))
-            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
-
-        if np.any(starts < 0) or np.any(starts + self.length > t_len):
-            return super().apply_batch_tensor(xs, params, origins=origins, key=key, interpolation=interpolation)
-
-        st_t = torch.as_tensor(starts, dtype=torch.long, device=xs.device)
-        offs = torch.arange(self.length, dtype=torch.long, device=xs.device)
-        idx = st_t.unsqueeze(1) + offs.unsqueeze(0)
-        view_shape = [1] * xs.ndim
-        view_shape[0] = b
-        view_shape[batch_t_ax] = self.length
-        expand_shape = list(xs.shape)
-        expand_shape[batch_t_ax] = self.length
-        return torch.gather(xs, dim=batch_t_ax, index=idx.view(*view_shape).expand(*expand_shape))
 
     def signature(self) -> tuple:
         return (
@@ -927,7 +672,7 @@ class PackSequences(Op):
 
     - Single-sample dict or tensor input (either a list of 1D document tensors to pack into one bin, or a 1D
       token stream containing ``eos_token_id`` boundaries — e.g. right after :class:`TokenWindow`).
-    - Multi-bin stream packing via :meth:`pack` and :meth:`pack_batch` across an entire document stream.
+    - Multi-bin stream packing via :meth:`pack` across an entire document stream.
     """
 
     length: int
@@ -1144,43 +889,6 @@ class PackSequences(Op):
                 sample = set_path(sample, self.attention_mask_target, attn)
             packed_samples.append(sample)
         return packed_samples
-
-    def pack_batch(self, documents: Iterable[Any] | Mapping[str, Any]) -> dict[str, Any]:
-        """Pack a stream (or dict with ``source`` list of documents) into one stacked batch dict."""
-        import torch
-
-        if isinstance(documents, Mapping):
-            docs = get_path(documents, self.sources[0])
-        else:
-            docs = documents
-        packed = self.pack(docs)
-        tgt_key = self.targets[0]
-        if not packed:
-            out: dict[str, Any] = {}
-            out = set_path(out, tgt_key, torch.empty((0, self.length), dtype=torch.int64))
-            out = set_path(out, self.doc_ids_target, torch.empty((0, self.length), dtype=torch.int64))
-            out = set_path(out, self.position_ids_target, torch.empty((0, self.length), dtype=torch.int64))
-            out = set_path(out, self.cu_seqlens_target, [])
-            if self.attention_mask_target is not None:
-                out = set_path(out, self.attention_mask_target, torch.empty((0, self.length), dtype=torch.bool))
-            return out
-
-        out = {}
-        out = set_path(out, tgt_key, torch.stack([get_path(s, tgt_key) for s in packed], dim=0))
-        out = set_path(
-            out, self.doc_ids_target, torch.stack([get_path(s, self.doc_ids_target) for s in packed], dim=0)
-        )
-        out = set_path(
-            out, self.position_ids_target, torch.stack([get_path(s, self.position_ids_target) for s in packed], dim=0)
-        )
-        out = set_path(out, self.cu_seqlens_target, [get_path(s, self.cu_seqlens_target) for s in packed])
-        if self.attention_mask_target is not None:
-            out = set_path(
-                out,
-                self.attention_mask_target,
-                torch.stack([get_path(s, self.attention_mask_target) for s in packed], dim=0),
-            )
-        return out
 
     def signature(self) -> tuple:
         return (
@@ -1556,6 +1264,5 @@ __all__ = [
     "TokenMask",
     "TokenWindow",
     "Tokenize",
-    "TruncatePad1D",
     "causal_doc_mask",
 ]

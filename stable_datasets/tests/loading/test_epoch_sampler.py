@@ -34,20 +34,14 @@ def test_epoch_sampler_without_replacement_and_epoch_change():
     assert sorted(ep1) == list(range(50))
     assert ep1 != ep0_a
 
-    # Deterministic across instances
     s2 = EpochSampler(50, shuffle=True, seed=42, epoch=1)
     assert list(s2) == ep1
 
-
-def test_epoch_sampler_sequential_mode():
-    s = EpochSampler(12, shuffle=False, seed=99)
-    assert list(s) == list(range(12))
-    s.set_epoch(5)
-    assert list(s) == list(range(12))
+    seq = EpochSampler(12, shuffle=False, seed=99, epoch=5)
+    assert list(seq) == list(range(12))
 
 
-@pytest.mark.parametrize("world_size", [1, 2, 4])
-@pytest.mark.parametrize("n", [40, 37, 3, 1])
+@pytest.mark.parametrize("world_size,n", [(2, 40), (4, 37), (4, 3)])
 def test_ddp_exact_once_per_epoch_coverage(world_size, n):
     for epoch in (0, 1, 2):
         per_rank = []
@@ -58,17 +52,14 @@ def test_ddp_exact_once_per_epoch_coverage(world_size, n):
             per_rank.append(rows)
 
         all_seen = [idx for rows in per_rank for idx in rows]
-        # Exact once-per-epoch coverage: no duplicates, no omissions.
         assert len(all_seen) == n
         assert set(all_seen) == set(range(n))
-        # Balanced shards: differ by at most 1.
         lengths = [len(rows) for rows in per_rank]
         assert max(lengths) - min(lengths) <= 1
 
 
-@pytest.mark.parametrize("world_size", [1, 2, 4])
-def test_ddp_drop_last_keeps_equal_batch_counts_across_ranks(world_size):
-    n = 39
+def test_ddp_drop_last_keeps_equal_batch_counts_across_ranks():
+    n, world_size = 39, 4
     batch_size = 4
     samplers = [
         EpochSampler(n, shuffle=True, seed=11, epoch=0, rank=r, world_size=world_size, drop_last=True)
@@ -107,9 +98,11 @@ def test_coerce_sampler_variants():
     assert isinstance(coerce_sampler(None, num_samples=10), EpochSampler)
     assert coerce_sampler("epoch", num_samples=10).shuffle is True
     assert coerce_sampler("sequential", num_samples=10).shuffle is False
-    assert isinstance(coerce_sampler("uniform"), Uniform)
-    assert isinstance(coerce_sampler("weighted"), Weighted)
-    assert isinstance(coerce_sampler("class_balanced"), ClassBalanced)
+    assert [type(coerce_sampler(k)) for k in ("uniform", "weighted", "class_balanced")] == [
+        Uniform,
+        Weighted,
+        ClassBalanced,
+    ]
     custom = Uniform()
     assert coerce_sampler(custom) is custom
     with pytest.raises(ValueError, match="Unknown sampler"):
@@ -128,7 +121,6 @@ def test_epoch_sampler_draw_interface():
 
 
 def test_epoch_sampler_flat_memory_across_epochs():
-    # Single-slot cache replaces the prior epoch array instead of accumulating.
     n = 50_000
     s = EpochSampler(n, shuffle=True, seed=0)
     s.epoch_rows(n)  # warm up

@@ -1,14 +1,6 @@
 Arabic Digits
 =============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-28x28-orange" alt="Image Size: 28x28">
-   </p>
-
 Overview
 --------
 
@@ -43,25 +35,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.arabic_digits import ArabicDigits
-
-    # First run will download + prepare cache, then return the split as a HF Dataset
-    ds_train = ArabicDigits(split="train")
-    ds_test = ArabicDigits(split="test")
-
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = ArabicDigits(split=None)
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label"}
-
-    # Optional: make it PyTorch-friendly
-    ds_train_torch = ds_train.with_format("torch")
-    ds_test_torch = ds_test.with_format("torch")
+``ArabicDigits`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

@@ -5,7 +5,7 @@ import zipfile
 
 import numpy as np
 
-from stable_datasets.utils import load_from_tsfile_to_dataframe
+from stable_datasets.core.utils import load_from_tsfile_to_dataframe
 
 
 # Citation of the archive, which every UEA dataset cites next to its original source.

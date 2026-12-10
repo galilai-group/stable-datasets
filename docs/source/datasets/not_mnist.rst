@@ -1,15 +1,6 @@
 not-MNIST
 =========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-28x28-orange" alt="Image Size: 28x28">
-   <img src="https://img.shields.io/badge/Format-Grayscale-lightgrey" alt="Format: Grayscale">
-   </p>
-
 Overview
 --------
 
@@ -54,10 +45,10 @@ Usage Example
 
     from stable_datasets.images.not_mnist import NotMNIST
 
-    # First run will download + prepare cache, then return the split as a HF Dataset
+    # First run will download + prepare cache, then return the split as a StableDataset
     ds = NotMNIST(split="train")
 
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
+    # If you omit the split (split=None), you get a StableDatasetDict with all available splits
     ds_all = NotMNIST(split=None)
 
     sample = ds[0]
@@ -86,13 +77,6 @@ Usage Example
     sample = ds[0]
     tensor = transform(sample["image"])
     print(f"Tensor shape: {tensor.shape}")  # torch.Size([1, 28, 28])
-
-Related Datasets
-----------------
-
-- **MNIST**: The original handwritten digit dataset
-- **EMNIST**: Extended MNIST including both digits and handwritten letters
-- **Fashion-MNIST**: A replacement for MNIST consisting of clothing items
 
 References
 ----------

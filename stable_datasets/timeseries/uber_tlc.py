@@ -3,7 +3,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     BuilderConfig,
     DatasetInfo,
     DatasetSource,
@@ -13,7 +13,7 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _URL = (
@@ -70,9 +70,6 @@ class UberTLC(BaseDatasetBuilder):
                     "start": Value("string"),
                 }
             ),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _iter_examples(self, data_path, split):

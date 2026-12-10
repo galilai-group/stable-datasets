@@ -13,7 +13,6 @@ import torch
 from benchmarks.dataset import (
     DATASET_CONFIGS,
     IMAGE_DATASET_CONFIGS,
-    INCLUDED_IMAGE_DATASETS,
     TIMESERIES_DATASET_CONFIGS,
     DatasetConfig,
     _get_dataset_class,
@@ -32,7 +31,7 @@ from benchmarks.models import (
     ssl_augmentation,
     val_transform,
 )
-from stable_datasets.schema import ClassLabel, Features, Image, Sequence
+from stable_datasets.core.schema import ClassLabel, Features, Image, Sequence
 
 
 # A minimal ds_config for testing (no real data needed)
@@ -59,27 +58,14 @@ DUMMY_GRAY = DatasetConfig(
 
 
 class TestDatasetConfig:
-    def test_get_config_known(self):
+    def test_get_config_is_case_insensitive_and_rejects_unknown_names(self):
         cfg = get_config("cifar10")
-        assert cfg.name == "cifar10"
-        assert cfg.display_name == "CIFAR-10"
-        assert cfg.num_classes == 10
-        assert cfg.channels == 3
-        assert cfg.image_size == (224, 224)
-
-    def test_get_config_case_insensitive(self):
-        assert get_config("CIFAR10").name == "cifar10"
-        assert get_config("Cifar10").name == "cifar10"
-
-    def test_get_config_unknown_raises(self):
+        assert (cfg.display_name, cfg.num_classes, cfg.channels, cfg.image_size) == ("CIFAR-10", 10, 3, (224, 224))
+        assert get_config("CIFAR10").name == get_config("Cifar10").name == "cifar10"
         with pytest.raises(ValueError, match="Unknown dataset"):
             get_config("nonexistent_dataset_xyz")
-
-    def test_grayscale_has_one_channel(self):
-        cfg = get_config("fashionmnist")
-        assert cfg.channels == 1
-        assert len(cfg.mean) == 1
-        assert len(cfg.std) == 1
+        gray = get_config("fashionmnist")
+        assert gray.channels == len(gray.mean) == len(gray.std) == 1
 
     def test_all_configs_have_display_names(self):
         for key, cfg in DATASET_CONFIGS.items():
@@ -99,12 +85,6 @@ class TestDatasetConfig:
         for key, cfg in IMAGE_DATASET_CONFIGS.items():
             assert len(cfg.mean) == cfg.channels, f"{key} mean length mismatch"
             assert len(cfg.std) == cfg.channels, f"{key} std length mismatch"
-
-    def test_included_image_dataset_set_matches_expected_policy(self):
-        assert "galaxy10" in INCLUDED_IMAGE_DATASETS
-        assert "awa2" in INCLUDED_IMAGE_DATASETS
-        assert "imagenet" not in INCLUDED_IMAGE_DATASETS
-        assert "tinyimagenet" not in INCLUDED_IMAGE_DATASETS
 
     def test_timeseries_normalization_matches_channels(self):
         for key, cfg in TIMESERIES_DATASET_CONFIGS.items():
@@ -176,17 +156,7 @@ class TestBackboneAndProjector:
             patch_size = 16
 
         backbone = create_backbone(FakeBackboneCfg(), DUMMY_CONFIG)
-        assert hasattr(backbone, "embed_dim")
-        assert backbone.embed_dim == 384
-
-    def test_get_embedding_dim(self):
-        class FakeBackboneCfg:
-            type = "vit"
-            size = "small"
-            patch_size = 16
-
-        backbone = create_backbone(FakeBackboneCfg(), DUMMY_CONFIG)
-        assert get_embedding_dim(backbone) == 384
+        assert backbone.embed_dim == get_embedding_dim(backbone) == 384
 
     def test_create_projector_shape(self):
         proj = create_projector(384, 2048, 128)
@@ -226,23 +196,9 @@ class TestTransforms:
         # RGB() converts to 3 channels
         assert sample["image"].shape[0] == 3
 
-    @pytest.mark.parametrize(
-        "model_name",
-        [
-            "simclr",
-            "dino",
-            "mae",
-            "lejepa",
-            "nnclr",
-            "barlow_twins",
-            "supervised",
-        ],
-    )
-    def test_get_transforms_returns_triple(self, model_name):
-        train_t, val_t, collate_fn = get_transforms(model_name, DUMMY_CONFIG)
-        assert callable(train_t)
-        assert callable(val_t)
-        assert callable(collate_fn)
+    def test_get_transforms_returns_callables_for_every_model(self):
+        for model_name in ("simclr", "dino", "mae", "lejepa", "nnclr", "barlow_twins", "supervised"):
+            assert all(callable(fn) for fn in get_transforms(model_name, DUMMY_CONFIG)), model_name
 
 
 # Collation

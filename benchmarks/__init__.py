@@ -1,4 +1,1 @@
-from benchmarks import dataset, models
-
-
-__all__ = ["dataset", "models"]
+"""SSL evaluation suite (``run``) and the loader throughput benchmark (``loader``)."""

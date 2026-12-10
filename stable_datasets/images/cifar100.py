@@ -1,8 +1,10 @@
 import pickle
 import tarfile
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
+
+from ._cifar import CIFAR100_LABELS, CIFAR100_SUPERCLASSES
 
 
 class CIFAR100(BaseDatasetBuilder):
@@ -32,13 +34,10 @@ class CIFAR100(BaseDatasetBuilder):
             features=Features(
                 {
                     "image": Image(),
-                    "label": ClassLabel(names=self._fine_labels()),
-                    "superclass": ClassLabel(names=self._coarse_labels()),
+                    "label": ClassLabel(names=CIFAR100_LABELS),
+                    "superclass": ClassLabel(names=CIFAR100_SUPERCLASSES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _iter_examples(self, data_path, split):
@@ -61,135 +60,3 @@ class CIFAR100(BaseDatasetBuilder):
                         "superclass": coarse_label,
                     },
                 )
-
-    @staticmethod
-    def _fine_labels():
-        """Returns the list of CIFAR-100 fine labels (100 classes)."""
-        return [
-            "apple",
-            "aquarium_fish",
-            "baby",
-            "bear",
-            "beaver",
-            "bed",
-            "bee",
-            "beetle",
-            "bicycle",
-            "bottle",
-            "bowl",
-            "boy",
-            "bridge",
-            "bus",
-            "butterfly",
-            "camel",
-            "can",
-            "castle",
-            "caterpillar",
-            "cattle",
-            "chair",
-            "chimpanzee",
-            "clock",
-            "cloud",
-            "cockroach",
-            "couch",
-            "crab",
-            "crocodile",
-            "cup",
-            "dinosaur",
-            "dolphin",
-            "elephant",
-            "flatfish",
-            "forest",
-            "fox",
-            "girl",
-            "hamster",
-            "house",
-            "kangaroo",
-            "keyboard",
-            "lamp",
-            "lawn_mower",
-            "leopard",
-            "lion",
-            "lizard",
-            "lobster",
-            "man",
-            "maple_tree",
-            "motorcycle",
-            "mountain",
-            "mouse",
-            "mushroom",
-            "oak_tree",
-            "orange",
-            "orchid",
-            "otter",
-            "palm_tree",
-            "pear",
-            "pickup_truck",
-            "pine_tree",
-            "plain",
-            "plate",
-            "poppy",
-            "porcupine",
-            "possum",
-            "rabbit",
-            "raccoon",
-            "ray",
-            "road",
-            "rocket",
-            "rose",
-            "sea",
-            "seal",
-            "shark",
-            "shrew",
-            "skunk",
-            "skyscraper",
-            "snail",
-            "snake",
-            "spider",
-            "squirrel",
-            "streetcar",
-            "sunflower",
-            "sweet_pepper",
-            "table",
-            "tank",
-            "telephone",
-            "television",
-            "tiger",
-            "tractor",
-            "train",
-            "trout",
-            "tulip",
-            "turtle",
-            "wardrobe",
-            "whale",
-            "willow_tree",
-            "wolf",
-            "woman",
-            "worm",
-        ]
-
-    @staticmethod
-    def _coarse_labels():
-        """Returns the list of CIFAR-100 coarse labels (20 superclasses)."""
-        return [
-            "aquatic_mammals",
-            "fish",
-            "flowers",
-            "food_containers",
-            "fruit_and_vegetables",
-            "household_electrical_devices",
-            "household_furniture",
-            "insects",
-            "large_carnivores",
-            "large_man-made_outdoor_things",
-            "large_natural_outdoor_scenes",
-            "large_omnivores_and_herbivores",
-            "medium_mammals",
-            "non-insect_invertebrates",
-            "people",
-            "reptiles",
-            "small_mammals",
-            "trees",
-            "vehicles_1",
-            "vehicles_2",
-        ]

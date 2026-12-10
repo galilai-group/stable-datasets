@@ -1,15 +1,6 @@
 CLEVRER
 =======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Video%20Reasoning-blue" alt="Task: Video Reasoning">
-   <img src="https://img.shields.io/badge/Videos-20%2C000-green" alt="Videos: 20,000">
-   <img src="https://img.shields.io/badge/Resolution-480x320-orange" alt="Resolution: 480x320">
-   <img src="https://img.shields.io/badge/Format-MP4-lightgrey" alt="Format: MP4">
-   </p>
-
 Overview
 --------
 
@@ -104,7 +95,7 @@ Usage Example
 .. code-block:: python
 
     import json
-    from stable_datasets.images.clevrer import CLEVRER
+    from stable_datasets.video import CLEVRER
 
     # Load the train split
     ds = CLEVRER(split="train")
@@ -148,13 +139,6 @@ Video decoding requires ``torchcodec``:
     **Large Download Size**: The CLEVRER video files are very large (~12GB for train, ~6GB each for validation/test).
     This dataset uses ``wget`` with resume support (``-c`` flag) instead of the standard download method to handle
     these large files reliably. If a download is interrupted, it will automatically resume from where it left off.
-
-Related Datasets
-----------------
-
-- **CLEVR**: Static image version for visual reasoning
-- **GQA**: Real-world visual question answering
-- **Something-Something**: Video action understanding
 
 References
 ----------
