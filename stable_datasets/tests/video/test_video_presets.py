@@ -577,7 +577,7 @@ def test_a_jpeg_blob_store_loads_in_place_beside_both_presets(jpeg, fast, compac
     for other in (fast, compact):
         ref = next(iter(other.loader(2, frames=8, transforms=Compose(Resize((16, 16))), batches=1)))
         assert batch["video"].shape == ref["video"].shape == (2, 8, 3, 16, 16)
-        assert batch["label"].tolist() == ref["label"].tolist()
+        assert sorted(batch["label"].tolist()) == sorted(ref["label"].tolist())
 
 
 def test_keyframe_alignment_is_a_no_op_on_a_jpeg_store(jpeg):

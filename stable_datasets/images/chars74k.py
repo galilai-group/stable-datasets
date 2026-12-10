@@ -66,7 +66,6 @@ class Chars74K(BaseDatasetBuilder):
                     "label": ClassLabel(names=self.LABELS),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             citation=self.SOURCE["citation"],
         )
