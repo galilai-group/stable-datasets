@@ -26,6 +26,7 @@ from .cifar100 import CIFAR100
 from .cifar100_c import CIFAR100C
 from .cifar100_n import CIFAR100N
 from .cinic10 import CINIC10
+from .citrus_leaves import CitrusLeaves
 from .clevrer import CLEVRER
 from .cmu_faces import CMUFaces
 from .coil20 import COIL20
@@ -114,6 +115,7 @@ from .svhn import SVHN
 from .tf_flowers import TFFlowers
 from .tiny_imagenet import TinyImagenet
 from .tiny_imagenet_c import TinyImagenetC
+from .trashnet import TrashNet
 from .usps import USPS
 from .weizmann_seg import WeizmannSegmentation
 
@@ -145,6 +147,7 @@ __all__ = [
     "CIFAR100C",
     "CIFAR100N",
     "CINIC10",
+    "CitrusLeaves",
     "CLEVRER",
     "CMUFaces",
     "COIL20",
@@ -227,6 +230,7 @@ __all__ = [
     "SVHN",
     "TinyImagenet",
     "TinyImagenetC",
+    "TrashNet",
     "USPS",
     "WeizmannSegmentation",
 ]

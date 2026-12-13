@@ -56,6 +56,7 @@ Available Datasets
    cifar10_n
    cifar100_n
    cinic10
+   citrus_leaves
    cars196
    chars74k
    coil20
@@ -82,6 +83,7 @@ Available Datasets
    sign_language_mnist
    tiny_imagenet
    tiny_imagenet_c
+   trashnet
    imagenet_v2
    imagenet_sketch
    imagenet_a
