@@ -9,11 +9,11 @@ Images in the resized archive are 512 x 384 pixels. The download comes from
 the authors' Hugging Face dataset, linked from the original repository.
 macOS metadata files are excluded.
 
-The builder provides 2,019 ``train`` and 508 ``test`` examples. Within each
-class, full archive paths are sorted lexicographically (not numerically),
-and zero-based positions 0, 5, 10, ... go to ``test``. All remaining images
-go to ``train``. This is a deterministic, class-wise holdout defined by this
-builder, not the original authors' experimental split.
+The authors' `split files <https://github.com/garythung/trashnet/tree/6fa2b878c6c1b4304b91109070ce0edf9279bb31/data>`_
+define ``train`` (1,768 images), ``validation`` (328), and ``test`` (431).
+The files are named ``one-indexed-files-notrash_{train,val,test}.txt``.
+Despite their names, they include all six classes, including trash.
+The builder maps the one-based class IDs to the zero-based labels below.
 
 .. figure:: teasers/trashnet_teaser.png
    :align: center
@@ -29,37 +29,44 @@ builder, not the original authors' experimental split.
      - Class
      - Total
      - Train
+     - Validation
      - Test
    * - 0
      - cardboard
      - 403
-     - 322
-     - 81
+     - 287
+     - 46
+     - 70
    * - 1
      - glass
      - 501
-     - 400
-     - 101
+     - 354
+     - 65
+     - 82
    * - 2
      - metal
      - 410
-     - 328
-     - 82
+     - 286
+     - 56
+     - 68
    * - 3
      - paper
      - 594
-     - 475
-     - 119
+     - 403
+     - 83
+     - 108
    * - 4
      - plastic
      - 482
-     - 385
-     - 97
+     - 347
+     - 61
+     - 74
    * - 5
      - trash
      - 137
-     - 109
-     - 28
+     - 91
+     - 17
+     - 29
 
 Data Structure
 --------------

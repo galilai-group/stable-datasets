@@ -7,11 +7,14 @@ from PIL import Image
 from stable_datasets.images import TrashNet
 from stable_datasets.schema import ClassLabel
 from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import download
 
 
 LABEL_NAMES = ["cardboard", "glass", "metal", "paper", "plastic", "trash"]
-SPLIT_COUNTS = {"train": [322, 400, 328, 475, 385, 109], "test": [81, 101, 82, 119, 97, 28]}
+SPLIT_COUNTS = {
+    "train": [287, 354, 286, 403, 347, 91],
+    "validation": [46, 65, 56, 83, 61, 17],
+    "test": [70, 82, 68, 108, 74, 29],
+}
 
 
 def _builder():
@@ -36,8 +39,11 @@ def test_trashnet_metadata():
 def test_trashnet_real_archive_and_dataset(tmp_path):
     # A fresh directory forces a real source download, even with a populated user cache.
     download_dir = tmp_path / "downloads"
-    archive_path = download(TrashNet.SOURCE["assets"]["train"], dest_folder=download_dir)
     builder = _builder()
+    builder._raw_download_dir = download_dir
+    generators = {sg.name: sg.gen_kwargs for sg in builder._split_generators()}
+    assert set(generators) == set(SPLIT_COUNTS)
+    archive_path = generators["train"]["data_path"]
     with zipfile.ZipFile(archive_path) as archive:
         assert archive.testzip() is None
         image_paths = {
@@ -55,7 +61,7 @@ def test_trashnet_real_archive_and_dataset(tmp_path):
     for split, expected_counts in SPLIT_COUNTS.items():
         keys = []
         labels = Counter()
-        for key, sample in builder._generate_examples(archive_path, split):
+        for key, sample in builder._generate_examples(**generators[split]):
             assert isinstance(key, str)
             assert key in image_paths
             assert set(sample) == {"image", "label"}
@@ -69,13 +75,13 @@ def test_trashnet_real_archive_and_dataset(tmp_path):
             labels[sample["label"]] += 1
         assert len(keys) == len(set(keys)) == sum(expected_counts)
         assert labels == dict(enumerate(expected_counts))
+        manifest = generators[split]["manifest"]
+        expected_files = [line.split()[0] for line in manifest.read_text(encoding="utf-8").splitlines()]
+        assert [key.split("/")[-1] for key in keys] == expected_files
+        assert all(set(keys).isdisjoint(other) for other in keys_by_split.values())
         keys_by_split[split] = set(keys)
     assert set.union(*keys_by_split.values()) == image_paths
-    assert keys_by_split["train"].isdisjoint(keys_by_split["test"])
-    for name in LABEL_NAMES:
-        paths = sorted(path for path in image_paths if path.split("/")[-2] == name)
-        assert set(paths[::5]) == {path for path in keys_by_split["test"] if path.split("/")[-2] == name}
-        assert set(paths) - set(paths[::5]) == {path for path in keys_by_split["train"] if path.split("/")[-2] == name}
+
     # Exercise the public builder, Arrow preparation and decoding, not just the generator.
     datasets = TrashNet(download_dir=download_dir, processed_cache_dir=tmp_path / "processed")
     assert set(datasets) == set(SPLIT_COUNTS)

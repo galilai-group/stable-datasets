@@ -1,5 +1,4 @@
 import zipfile
-from collections import defaultdict
 
 from stable_datasets.schema import (
     ClassLabel,
@@ -10,7 +9,7 @@ from stable_datasets.schema import (
     Version,
 )
 from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.utils import BaseDatasetBuilder, download
 
 
 class TrashNet(BaseDatasetBuilder):
@@ -18,11 +17,8 @@ class TrashNet(BaseDatasetBuilder):
 
     Classes contain 403 cardboard, 501 glass, 410 metal, 594 paper,
     482 plastic, and 137 trash images. The resized images are 512 x 384.
-    Within each class, archive paths are sorted lexicographically and
-    every fifth image (zero-based indices 0, 5, 10, ...) goes to ``test``.
-    The remaining images form ``train``: 2,019 training and 508 test images.
-    This deterministic partition is defined by this builder, not an
-    official split. macOS metadata entries are excluded.
+    The authors' split lists assign 1,768 images to ``train``, 328 to
+    ``validation``, and 431 to ``test``. All six classes are included.
 
     Homepage: https://github.com/garythung/trashnet
     """
@@ -31,6 +27,13 @@ class TrashNet(BaseDatasetBuilder):
 
     DATA_URL = "https://huggingface.co/datasets/garythung/trashnet/resolve/main/dataset-resized.zip"
 
+    SPLIT_URL = (
+        "https://raw.githubusercontent.com/garythung/trashnet/"
+        "6fa2b878c6c1b4304b91109070ce0edf9279bb31/data/one-indexed-files-notrash_{}.txt"
+    )
+    # One-based class IDs in the authors' lists differ from the public label order.
+    SOURCE_CLASSES = ("glass", "paper", "cardboard", "plastic", "metal", "trash")
+
     SOURCE = DatasetSource(
         homepage="https://github.com/garythung/trashnet",
         assets={
@@ -38,6 +41,7 @@ class TrashNet(BaseDatasetBuilder):
                 url=DATA_URL,
                 filename="trashnet-resized.zip",
             ),
+            "validation": DownloadInfo(url=DATA_URL, filename="trashnet-resized.zip"),
             "test": DownloadInfo(
                 url=DATA_URL,
                 filename="trashnet-resized.zip",
@@ -57,8 +61,8 @@ class TrashNet(BaseDatasetBuilder):
         return DatasetInfo(
             description=(
                 "TrashNet contains images of household waste "
-                "in six categories. The original images are "
-                "divided into deterministic train/test splits."
+                "in six categories, with the authors' official "
+                "train, validation and test splits."
             ),
             features=Features(
                 {
@@ -81,39 +85,20 @@ class TrashNet(BaseDatasetBuilder):
             citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
-        class_names = self.info.features["label"].names
-        groups = defaultdict(list)
+    def _split_generators(self):
+        generators = super()._split_generators()
+        for generator in generators:
+            suffix = "val" if generator.name == "validation" else generator.name
+            generator.gen_kwargs["manifest"] = download(
+                self.SPLIT_URL.format(suffix), dest_folder=generator.gen_kwargs["data_path"].parent
+            )
+        return generators
 
-        with zipfile.ZipFile(data_path, "r") as archive:
-            for filename in archive.namelist():
-                if not filename.lower().endswith((".jpg", ".jpeg", ".png")):
-                    continue
-
-                parts = filename.replace("\\", "/").split("/")
-                if len(parts) < 2 or "__MACOSX" in parts or parts[-1].startswith("._"):
-                    continue
-
-                label = parts[-2].lower()
-                if label in class_names:
-                    groups[label].append(filename)
-
-            if not any(groups.values()):
-                raise ValueError("No labeled TrashNet images found.")
-
-            for label in class_names:
-                label_id = self.info.features["label"].str2int(label)
-
-                for index, filename in enumerate(sorted(groups[label])):
-                    is_test = index % 5 == 0
-
-                    if is_test != (split == "test"):
-                        continue
-
-                    yield (
-                        filename,
-                        {
-                            "image": archive.read(filename),
-                            "label": label_id,
-                        },
-                    )
+    def _generate_examples(self, data_path, split, manifest):
+        labels = self.info.features["label"]
+        with zipfile.ZipFile(data_path) as archive, manifest.open(encoding="utf-8") as entries:
+            for line in entries:
+                filename, class_id = line.split()
+                class_name = self.SOURCE_CLASSES[int(class_id) - 1]
+                key = f"dataset-resized/{class_name}/{filename}"
+                yield key, {"image": archive.read(key), "label": labels.str2int(class_name)}
