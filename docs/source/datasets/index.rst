@@ -113,6 +113,9 @@ Available Datasets
    rock_paper_scissor
    svhn
    linnaeus5
+   lfw
+   tu_berlin
+
    q_mnist
    omniglot
    caltech101
