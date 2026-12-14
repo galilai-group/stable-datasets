@@ -16,13 +16,17 @@ from .caltech256 import Caltech256
 from .cars3d import Cars3D
 from .cars196 import Cars196
 from .cct20 import CCT20
+from .chars74k import Chars74K
 from .cifar10 import CIFAR10
 from .cifar10_1 import CIFAR10_1
 from .cifar10_2 import CIFAR10_2
 from .cifar10_c import CIFAR10C
+from .cifar10_n import CIFAR10N
 from .cifar100 import CIFAR100
 from .cifar100_c import CIFAR100C
+from .cifar100_n import CIFAR100N
 from .cinic10 import CINIC10
+from .citrus_leaves import CitrusLeaves
 from .clevrer import CLEVRER
 from .cmu_faces import CMUFaces
 from .coil20 import COIL20
@@ -86,6 +90,7 @@ from .not_mnist import NotMNIST
 # from .mnist import MNIST
 from .office_home import OfficeHome
 from .olivetti_faces import OlivettiFaces
+from .omniglot import Omniglot
 from .optdigits import Optdigits
 from .oracle_mnist import OracleMNIST
 from .oxford_iiit_pet import OxfordIIITPet
@@ -94,6 +99,7 @@ from .patch_camelyon import PatchCamelyon
 from .patternnet import PatternNet
 from .plant_village import PlantVillage
 from .plantdoc import PlantDoc
+from .q_mnist import QMNIST
 
 # from .places365_small import Places365Small
 from .rendered_sst2 import RenderedSST2
@@ -101,6 +107,7 @@ from .rock_paper_scissor import RockPaperScissor
 from .scene8 import Scene8
 from .semeion import Semeion
 from .shapes3d import Shapes3D
+from .sign_language_mnist import SignLanguageMNIST
 from .small_norb import SmallNORB
 from .stanford40 import Stanford40
 from .stanford_dogs import StanfordDogs
@@ -111,6 +118,7 @@ from .tf_flowers import TFFlowers
 from .tiny_imagenet import TinyImagenet
 from .tiny_imagenet_c import TinyImagenetC
 from .tu_berlin import TUBerlin
+from .trashnet import TrashNet
 from .usps import USPS
 from .weizmann_seg import WeizmannSegmentation
 
@@ -132,13 +140,17 @@ __all__ = [
     "Cars196",
     "Cars3D",
     "CCT20",
+    "Chars74K",
     "CIFAR10",
     "CIFAR10_1",
     "CIFAR10_2",
     "CIFAR10C",
+    "CIFAR10N",
     "CIFAR100",
     "CIFAR100C",
+    "CIFAR100N",
     "CINIC10",
+    "CitrusLeaves",
     "CLEVRER",
     "CMUFaces",
     "COIL20",
@@ -195,6 +207,8 @@ __all__ = [
     "MNISTM",
     "MNISTC",
     "NotMNIST",
+    "Omniglot",
+    "QMNIST",
     "PlantDoc",
     "OlivettiFaces",
     "Optdigits",
@@ -210,6 +224,7 @@ __all__ = [
     "Scene8",
     "Semeion",
     "Shapes3D",
+    "SignLanguageMNIST",
     "SmallNORB",
     "Stanford40",
     "STL10",
@@ -220,6 +235,7 @@ __all__ = [
     "TinyImagenetC",
     "TUBerlin",
     "LFW",
+    "TrashNet",
     "USPS",
     "WeizmannSegmentation",,
 ]
