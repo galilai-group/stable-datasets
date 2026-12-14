@@ -27,8 +27,8 @@ saying whether both photographs show the same person. It follows LFW's developme
 - **Test**: 1,000 pairs from ``pairsDevTest.txt`` (500 same-person, 500 different-person)
 
 There is no validation split in the official protocol. The 10-fold ``pairs.txt`` file used for final reported results
-is not included. Images are the original (unaligned) 250×250 release. The files are downloaded from the figshare
-mirrors that scikit-learn also uses, because the original download is not reliably available.
+is not included. Images are the original (unaligned) 250×250 release. Files are downloaded from the original UMass
+site; if it is unavailable, checksum-verified copies on figshare (the same mirrors scikit-learn uses) are used instead.
 
 Data Structure
 --------------

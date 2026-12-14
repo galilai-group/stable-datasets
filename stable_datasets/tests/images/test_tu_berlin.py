@@ -41,4 +41,6 @@ def test_tu_berlin_dataset():
     # Test 6: Load and validate test split
     test = TUBerlin(split="test")
     expected_num_test_samples = 2000
-    assert len(test) == expected_num_test_samples, f"Expected {expected_num_test_samples} test samples, got {len(test)}."
+    assert len(test) == expected_num_test_samples, (
+        f"Expected {expected_num_test_samples} test samples, got {len(test)}."
+    )

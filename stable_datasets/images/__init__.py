@@ -75,6 +75,7 @@ from .kitti_distance import KITTIDistance
 from .kth_tips import KTHTIPS
 from .lc25000 import LC25000
 from .lfw import LFW
+from .lfw import LFW
 from .linnaeus5 import Linnaeus5
 from .malaria import Malaria
 from .med_mnist import MedMNIST
@@ -220,5 +221,5 @@ __all__ = [
     "TUBerlin",
     "LFW",
     "USPS",
-    "WeizmannSegmentation",
+    "WeizmannSegmentation",,
 ]

@@ -9,7 +9,6 @@ from stable_datasets.schema import Image as ImageFeature
 from stable_datasets.utils import BaseDatasetBuilder
 
 
-
 # The original TU-Berlin download is not reliably available, so this builder uses a public Hugging Face re-upload of
 # the same 20,000 sketches (sdiaeyu6n/tu-berlin). The URLs are pinned to a commit so the files cannot change.
 _REVISION = "e7c6c0dedcf2aa4ca060878893bca8d77ef699f4"
