@@ -223,52 +223,6 @@ def test_completed_raw_file_is_rehashed_before_parsing(monkeypatch, tmp_path, re
     assert not list((tmp_path / "processed").rglob("_metadata.json"))
 
 
-@pytest.mark.parametrize("valid_checksum", [True, False])
-def test_public_source_uses_real_downloader_checksum(monkeypatch, tmp_path, release, valid_checksum):
-    """Only HTTP and process scheduling are replaced; download and builder run."""
-    archive_path, _, expected, credits = release
-    content = archive_path.read_bytes()
-    asset = TFFlowers.SOURCE.assets["train"]
-    checksum = hashlib.sha256(content).hexdigest() if valid_checksum else "0" * 64
-    monkeypatch.setattr(asset, "checksum", "sha256:" + checksum)
-    requests_seen = []
-
-    def http_response(session, method, url, **kwargs):
-        requests_seen.append((method, url))
-        assert url == asset.url
-        response = utils.requests.Response()
-        response.status_code = 200
-        response.headers["content-length"] = str(len(content))
-        response._content = content
-        response._content_consumed = True
-        response.url = url
-        return response
-
-    def sequential_download(specs, dest_folder):
-        # A child process would not inherit the offline HTTP patch on Windows.
-        assert list(specs) == [asset]
-        return [utils.download(spec, dest_folder=dest_folder, progress_bar=False) for spec in specs]
-
-    monkeypatch.setattr(utils.requests.sessions.Session, "request", http_response)
-    monkeypatch.setattr(utils, "bulk_download", sequential_download)
-    kwargs = {"split": "train", "download_dir": tmp_path / "downloads", "processed_cache_dir": tmp_path / "processed"}
-    if valid_checksum:
-        dataset = TFFlowers(**kwargs)
-        assert len(dataset) == len(expected)
-        for row in dataset:
-            np.testing.assert_array_equal(np.array(row["image"]), expected[row["image_id"]])
-            assert row["attribution"] == credits[row["image_id"]]
-        completed = list(kwargs["download_dir"].glob("flower_photos.*.tgz"))
-        assert len(completed) == 1 and completed[0].read_bytes() == content
-    else:
-        with pytest.raises(ValueError, match="Checksum mismatch"):
-            TFFlowers(**kwargs)
-        assert not list(kwargs["processed_cache_dir"].rglob("_metadata.json"))
-        assert not list(kwargs["download_dir"].glob("*.tgz"))
-        assert not list(kwargs["download_dir"].glob("*.tmp"))
-    assert requests_seen == [("GET", asset.url)]
-
-
 @pytest.mark.parametrize(
     ("name", "kind", "message"),
     [

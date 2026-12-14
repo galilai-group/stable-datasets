@@ -1,4 +1,4 @@
-Datasets
+﻿Datasets
 ========
 
 This section provides detailed documentation for all datasets available in stable-datasets.
@@ -53,8 +53,12 @@ Available Datasets
    cifar100
    cifar10_c
    cifar100_c
+   cifar10_n
+   cifar100_n
    cinic10
+   citrus_leaves
    cars196
+   chars74k
    coil20
    cct20
    coil100
@@ -76,8 +80,10 @@ Available Datasets
    beans
    deep_weeds
    stl10
+   sign_language_mnist
    tiny_imagenet
    tiny_imagenet_c
+   trashnet
    imagenet_v2
    imagenet_sketch
    imagenet_a
@@ -110,6 +116,8 @@ Available Datasets
    lfw
    tu_berlin
 
+   q_mnist
+   omniglot
    caltech101
    mnist_m
    bee_dataset
@@ -166,6 +174,13 @@ Available Datasets
 
 .. toctree::
    :maxdepth: 1
+   :caption: Audio Datasets
+
+   fsd50k
+   fsdnoisy18k
+
+.. toctree::
+   :maxdepth: 1
    :caption: Video Datasets
 
    something_something_v2
@@ -189,6 +204,13 @@ Available Datasets
 
    uci_har
    mhealth
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Financial Time-Series Datasets
+
+   sp500
+   forex
 
 .. note::
    Documentation is being added progressively, as datasets are ready for usage. Please only use datasets found in the documentation.
