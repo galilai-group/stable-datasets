@@ -237,5 +237,5 @@ __all__ = [
     "LFW",
     "TrashNet",
     "USPS",
-    "WeizmannSegmentation",,
+    "WeizmannSegmentation",
 ]
