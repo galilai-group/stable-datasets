@@ -856,6 +856,99 @@ def test_download_raises_aggregated_error_when_all_candidates_fail(tmp_path):
                 download(primary, dest_folder=dest_folder, progress_bar=False, fallbacks=[fallback])
 
 
+def _html_then_file_session(pages, seen):
+    """A fake ``requests.Session``: URLs in *pages* answer 200 with that body, every other URL with b"real"."""
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, body):
+            self.headers = {"content-length": str(len(body))}
+            self.raw = _FakeRaw([body])
+
+        def raise_for_status(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    class FakeSession:
+        def __init__(self):
+            self.headers = {}
+
+        def get(self, url, **kwargs):
+            seen.append(url)
+            return FakeResponse(pages.get(url, b"real"))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    return FakeSession()
+
+
+def test_download_skips_html_page_and_uses_fallback(tmp_path):
+    """A 200 answer that is a web page (quota/login notice) must not be kept as the file."""
+    from stable_datasets.utils import download
+
+    dest_folder = tmp_path / "downloads"
+    dest_folder.mkdir()
+    primary = "https://primary.example.com/images.zip"
+    fallback = "https://mirror.example.com/images.zip"
+    seen = []
+    session = _html_then_file_session({primary: b"<!DOCTYPE html><html>quota exceeded</html>"}, seen)
+
+    with patch("stable_datasets.utils.requests.Session", return_value=session):
+        with patch("stable_datasets.utils.FileLock"):
+            result = download(primary, dest_folder=dest_folder, progress_bar=False, fallbacks=[fallback])
+
+    assert seen == [primary, fallback]
+    assert result.read_bytes() == b"real"
+    assert list(dest_folder.glob("*.tmp")) == []
+
+
+def test_download_html_page_is_not_cached(tmp_path):
+    """With no working candidate the error names the web page, and a retry fetches again."""
+    from stable_datasets.utils import download
+
+    dest_folder = tmp_path / "downloads"
+    dest_folder.mkdir()
+    url = "https://primary.example.com/images.zip"
+    seen = []
+    session = _html_then_file_session({url: b"  <html><body>sign in</body></html>"}, seen)
+
+    with patch("stable_datasets.utils.requests.Session", return_value=session):
+        with patch("stable_datasets.utils.FileLock"):
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs") as exc_info:
+                    download(url, dest_folder=dest_folder, progress_bar=False)
+                assert "returned a web page instead of images.zip" in str(exc_info.value.__cause__)
+
+    assert seen == [url, url]
+    assert list(dest_folder.iterdir()) == []
+
+
+def test_download_keeps_html_file_when_html_is_expected(tmp_path):
+    from stable_datasets.utils import download
+
+    dest_folder = tmp_path / "downloads"
+    dest_folder.mkdir()
+    url = "https://primary.example.com/index.html"
+    body = b"<!DOCTYPE html><html></html>"
+    session = _html_then_file_session({url: body}, [])
+
+    with patch("stable_datasets.utils.requests.Session", return_value=session):
+        with patch("stable_datasets.utils.FileLock"):
+            result = download(url, dest_folder=dest_folder, progress_bar=False)
+
+    assert result.read_bytes() == body
+
+
 def _failing_session(errors):
     """A fake ``requests.Session`` whose ``get`` raises each error in *errors* in turn."""
     errors = list(errors)
