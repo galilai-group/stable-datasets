@@ -514,6 +514,16 @@ class HostUnreachableError(RuntimeError):
     """
 
 
+class _HtmlPageError(RuntimeError):
+    """A host answered with HTTP 200 and a web page (quota, login or virus-scan notice) instead of the file."""
+
+
+def _is_html_page(first_bytes: bytes, filename: str) -> bool:
+    """Whether a download that starts with *first_bytes* is an HTML page although *filename* isn't one."""
+    starts_like_html = first_bytes.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html"))
+    return starts_like_html and Path(filename).suffix.lower() not in (".html", ".htm")
+
+
 def _is_network_error(error: Exception) -> bool:
     """Whether *error* means the host couldn't be reached or refused the download, not that the URL or file is wrong."""
     if isinstance(error, requests.HTTPError):
@@ -729,6 +739,11 @@ def download(
                                 for chunk in response.raw.stream(8192, decode_content=False):
                                     if not chunk:
                                         continue
+                                    if downloaded == 0 and _is_html_page(chunk, resolved_filename):
+                                        raise _HtmlPageError(
+                                            f"{candidate_url} returned a web page instead of {resolved_filename} "
+                                            "(a quota, login or virus-scan page?)"
+                                        )
                                     f.write(chunk)
                                     downloaded += len(chunk)
                                     bar.update(len(chunk))
@@ -741,6 +756,8 @@ def download(
                     break
                 except Exception as candidate_error:
                     errors.append((candidate_url, candidate_error))
+                    if isinstance(candidate_error, _HtmlPageError):
+                        tmp.unlink(missing_ok=True)  # nothing of the page is kept, so a retry starts clean
                     continue
             else:
                 attempted = ", ".join(url for url, _ in errors)
