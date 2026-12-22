@@ -2,15 +2,7 @@ import numpy as np
 from PIL import Image as PILImage
 from scipy.io import loadmat
 
-from stable_datasets.core.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Image,
-    Version,
-)
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
 from stable_datasets.core.utils import BaseDatasetBuilder
 
 
@@ -55,12 +47,9 @@ class OlivettiFaces(BaseDatasetBuilder):
                     "label": ClassLabel(num_classes=40),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate grayscale images and identity labels."""
 
         raw_faces = loadmat(data_path)["faces"]

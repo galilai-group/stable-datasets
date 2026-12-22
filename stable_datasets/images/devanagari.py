@@ -79,13 +79,9 @@ class Devanagari(BaseDatasetBuilder):
         return DatasetInfo(
             description="92,000 32x32 grayscale images of 36 Devanagari characters and 10 digits.",
             features=Features({"image": Image(), "label": ClassLabel(names=list(self.CLASS_NAMES))}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split not in ("train", "test"):
             raise ValueError(f"Unknown Devanagari split: {split!r}")
         prefix = f"DevanagariHandwrittenCharacterDataset/{split.title()}/"

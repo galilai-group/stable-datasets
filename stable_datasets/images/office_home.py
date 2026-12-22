@@ -95,17 +95,13 @@ class OfficeHome(BaseDatasetBuilder):
                 f"art, clipart, product and real world. Config '{self.config.name}': {self.config.description}"
             ),
             features=multi_domain_features(self.CLASS_NAMES, self.DOMAINS),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list[str]:
         return [Split.TRAIN, Split.TEST]
 
     def _split_generators(self):
-        info = self._normalize_download_info(self._source()["assets"]["archive"], asset_name="archive")
+        info = self._source()["assets"]["archive"]
         download_dir = getattr(self, "_raw_download_dir", None) or _default_dest_folder()
         archive_path = Path(bulk_download([info], dest_folder=download_dir)[0])
         return [
@@ -124,7 +120,7 @@ class OfficeHome(BaseDatasetBuilder):
                 raise ValueError(f"OfficeHome: unexpected class folder {class_name!r} in {member}.")
             yield key, member, label_feature.str2int(class_name), domain_feature.str2int(domain)
 
-    def _generate_examples(self, archive_path, split):
+    def _iter_examples(self, archive_path, split):
         with zipfile.ZipFile(archive_path) as archive:
             if self.config.name == _RANDOM:
                 # Both splits need the same test set, so hash the images once per builder.

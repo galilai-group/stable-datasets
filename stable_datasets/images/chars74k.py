@@ -66,7 +66,6 @@ class Chars74K(BaseDatasetBuilder):
                     "label": ClassLabel(names=self.LABELS),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             citation=self.SOURCE["citation"],
         )
@@ -256,7 +255,7 @@ class Chars74K(BaseDatasetBuilder):
 
         return selected
 
-    def _generate_examples(self, data_path, list_path, split):
+    def _iter_examples(self, data_path, list_path, split):
         """Generate images using the official Chars74K split."""
 
         if split not in ("train", "test"):

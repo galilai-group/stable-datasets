@@ -1,33 +1,38 @@
 [build-system]
-requires = ["setuptools", "setuptools-scm"]
+requires = ["setuptools>=70.1"]  # 70.1: setuptools.command.bdist_wheel (setup.py)
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "stable-datasets"
-description = "All dataset utilities in Numpy"
+description = "Datasets as Lance-backed arrays: fast random access, video, volumes and GPU decoding"
 authors = [
     {name = "Randall Balestriero"},
 ]
 requires-python = ">=3.10"
-license = {text = "MIT"}
+license = {file = "LICENSE"}
 readme = {file = "README.md", content-type = "text/markdown"}
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 dependencies = [
-    "numpy",
-    "scipy",
+    "numpy>=1.22",
     "loguru",
-    "pyarrow",
+    "pyarrow>=14",
+    "pylance",  # every cache is a Lance dataset
     "tqdm",
     "pillow",
     "pandas",
-    "rich",
     "filelock",
     "requests",
-    "gdown",
-    "scikit-learn",
+    "scipy",
     "rarfile",
-    "torch",
     "h5py",
-    "pre-commit>=4.5.0",
 ]
 
 dynamic = ["version"]
@@ -35,55 +40,64 @@ dynamic = ["version"]
 [tool.setuptools]
 packages = { find = { include = ["stable_datasets*"] } }
 
+[tool.setuptools.package-data]
+"stable_datasets.codecs" = ["csrc/*.c"]
+"stable_datasets.images" = ["*.png"]
+"stable_datasets.storage.sources" = ["csrc/*.c"]
+
 [tool.setuptools.dynamic]
 version = {attr = "stable_datasets.__version__"}
 
 [project.optional-dependencies]
 
-video = ["torchcodec"]
+# PyTorch DataLoader integration, samplers and torch output formats
+torch = ["torch"]
 
-# Benchmark dependencies (profiling + SSL evaluation suite)
-benchmarks = [
-    "psutil",
-    "datasets",
-    "torchvision",
-    # Pinned because upstream renames APIs between patch releases; Dependabot opens a PR for each new release.
-    "stable-pretraining==0.1.8",
-    "hydra-core>=1.3",
-    "hydra-submitit-launcher>=1.2",
-    "hydra-joblib-launcher>=1.2",
-    "omegaconf>=2.3",
-    "tabulate",
-]
+# Optional JAX backend (backend="jax")
+jax = ["jax"]
 
-# Development tools
+# Video decoding, Video(storage="frames") caches and the CPU H.264 decoder of video stores (av)
+video = ["av", "opencv-python-headless", "torch", "torchcodec"]
+
+# Fast JPEG/H.264 codecs (stable_datasets.codecs)
+fast = ["numba", "simplejpeg"]
+
+# Chunked N-D arrays compressed with zstd (stable_datasets.codecs.chunks)
+chunks = ["zstandard"]
+
+# Whole-slide images for TileStorage (TIFF pyramids); OpenSlide (openslide-python + the system library) is an alternative
+slides = ["tifffile", "imagecodecs"]
+
+# 3D volumes: zstd/lz4 chunks, NIfTI and DICOM readers (stable_datasets.storage.VolumeStorage)
+volumes = ["zstandard", "lz4", "nibabel", "pydicom"]
+
+# Remote object stores (S3, GCS, Azure, HTTP) through obstore: stable_datasets.storage.sources.ObjectSource
+remote = ["obstore>=0.8"]
+
+# Development tools. The tests also need every optional runtime extra.
 dev = [
+    "stable-datasets[all]",
     "pytest",
     "coverage",
     "pytest-cov",
-    "pytest-rich",
     "pytest-split",
-    "codecov",
+    "hypothesis",  # codec and storage fuzz/property tests
     "pre-commit",
     "ruff",
-    "transformers",
-    "wandb",
+    "torchaudio",
 ]
 
 # Documentation tools
 docs = [
     "sphinx",
     "sphinxawesome-theme",
-    "sphinx-gallery",
-    "sphinx-book-theme",
     "matplotlib",
-    "memory_profiler",
     "sphinx_design",
     "myst-parser",
 ]
 
 all = [
-
+    "stable-datasets[torch,jax,video,fast,chunks,slides,volumes,remote]",
 ]
 
 # =======================
@@ -95,7 +109,6 @@ all = [
 ###################
 
 [tool.pytest.ini_options]
-pythonpath = "stable_datasets"
 testpaths = ["stable_datasets/tests"]
 
 # Test discovery patterns
@@ -109,6 +122,7 @@ addopts = "--strict-markers"
 # Custom markers
 markers = [
     "large: downloads more than ~10 GB, so it never runs in CI; run it by hand before merging",
+    "gpu: needs a CUDA GPU; skipped where there is none",
 ]
 
 #####################
@@ -126,9 +140,6 @@ exclude_lines = [
     "pragma: no cover",
     "@runtime_checkable",
     "class .*Protocol",
-    "raise",
-    "except",
-    "register_parameter"
 ]
 
 #################
@@ -159,23 +170,25 @@ ignore = ["C901", "E501", "E741", "F402", "F823", "SIM1", "SIM300", "SIM212", "S
 # RUF013: Checks for the use of implicit Optional
 #  in type annotations when the default parameter value is None.
 # D101/D102/D103: public classes, methods and functions need a docstring (dataset builders only, see below).
-select = ["C", "E", "F", "I", "W", "RUF013", "PERF102", "PLC1802", "PLC0208", "SIM", "UP", "D101", "D102", "D103"]
+# TID251: banned imports (pyarrow outside the storage layer, see banned-api below).
+select = ["C", "E", "F", "I", "W", "RUF013", "PERF102", "PLC1802", "PLC0208", "SIM", "UP", "D101", "D102", "D103", "TID251"]
 extend-safe-fixes = ["UP006"]
 
 [tool.ruff.lint.per-file-ignores]
 # Only dataset builders are required to have docstrings for now.
-"!stable_datasets/{images,timeseries,video,tabular}/*.py" = ["D101", "D102", "D103"]
-# Stubs that open PRs replace with documented builders (#88, #40); drop these once they merge.
-"stable_datasets/images/patch_camelyon.py" = ["D101"]
-"stable_datasets/timeseries/brain_mnist.py" = ["D101"]
+"!stable_datasets/{images,timeseries,video}/*.py" = ["D101", "D102", "D103"]
+# Arrow is a Lance dependency: only the storage layer (storage and its backends, features, schema, and URI helpers) imports it.
+"stable_datasets/storage/**/*.py" = ["TID251"]
+"stable_datasets/core/features/*.py" = ["TID251"]
+"stable_datasets/core/{schema,_uri}.py" = ["TID251"]
+"stable_datasets/tests/**/*.py" = ["TID251"]
 
-# old: config
-# select = ["E4", "E7", "E9", "F", "D"]
-# ignore = ["D100", "D102", "D103", "D104", "D105", "D107"]
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"pyarrow".msg = "Arrow stays inside the storage layer; return numpy arrays or storage.backends.Columns"
 
 [tool.ruff.lint.isort]
 lines-after-imports = 2
-known-first-party = ["stable_worldmodel"]
+known-first-party = ["stable_datasets"]
 
 [tool.ruff.format]
 # Like Black, use double quotes for strings.
@@ -192,3 +205,14 @@ line-ending = "auto"
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
+# Release wheels (.github/workflows/release.yml): native C helpers with libjpeg-turbo linked in statically. They
+# do not depend on the Python version (py3-none-<platform>, setup.py), so one interpreter builds each platform's wheel.
+[tool.cibuildwheel]
+build = "cp312-*"
+skip = "*-musllinux_*"
+before-all = "bash .github/scripts/build_libjpeg.sh /tmp/libjpeg"
+environment = { SDS_LIBJPEG = "/tmp/libjpeg", SDS_REQUIRE_HELPERS = "1" }
+
+[tool.cibuildwheel.macos]
+environment = { SDS_LIBJPEG = "/tmp/libjpeg", SDS_REQUIRE_HELPERS = "1", MACOSX_DEPLOYMENT_TARGET = "11.0" }

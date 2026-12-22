@@ -1,12 +1,10 @@
-import io
 import json
-import tarfile
 
 import numpy as np
 import pytest
-from PIL import Image
 
 from stable_datasets.images.cct20 import CCT20
+from stable_datasets.tests.images._contract import image_bytes, write_tar
 
 
 # Same folder layout as the real archives.
@@ -30,40 +28,26 @@ IMAGES = {
 LABELS = {1: 0, 3: 1, 99: 14}
 
 
-def _jpeg_bytes(seed, grayscale):
-    """A small random JPEG, grayscale ('L') or RGB like the real camera-trap images."""
-    rng = np.random.default_rng(seed)
-    shape = (48, 64) if grayscale else (48, 64, 3)
-    buf = io.BytesIO()
-    Image.fromarray(rng.integers(0, 256, shape, dtype=np.uint8)).save(buf, format="JPEG")
-    return buf.getvalue()
-
-
-def _add_file(archive, name, data):
-    info = tarfile.TarInfo(name)
-    info.size = len(data)
-    archive.addfile(info, io.BytesIO(data))
-
-
 @pytest.fixture
 def fake_cct20(tmp_path, monkeypatch):
     """Write a miniature CCT20 (images + annotations archives) and make the builder use it offline."""
-    images_tar = tmp_path / "cct20_images_sm.tar.gz"
-    annotations_tar = tmp_path / "cct20_annotations.tar.gz"
-    with tarfile.open(images_tar, "w:gz") as images, tarfile.open(annotations_tar, "w:gz") as annotations:
-        image_id = 0
-        for split, rows in IMAGES.items():
-            data = {"images": [], "annotations": [], "categories": []}
-            for file_name, category_ids, location, grayscale in rows:
-                image_id += 1
-                _add_file(images, f"{IMAGES_DIR}/{file_name}", _jpeg_bytes(image_id, grayscale))
-                data["images"].append({"id": image_id, "file_name": file_name, "location": location})
-                for category_id in category_ids:
-                    annotation_id = len(data["annotations"])
-                    data["annotations"].append({"id": annotation_id, "image_id": image_id, "category_id": category_id})
-            _add_file(annotations, f"{ANNOTATIONS_DIR}/{split}_annotations.json", json.dumps(data).encode())
-
-    files = {"cct20_images_sm.tar.gz": images_tar, "cct20_annotations.tar.gz": annotations_tar}
+    images, annotations = {}, {}
+    image_id = 0
+    for split, rows in IMAGES.items():
+        data = {"images": [], "annotations": [], "categories": []}
+        for file_name, category_ids, location, grayscale in rows:
+            image_id += 1
+            images[f"{IMAGES_DIR}/{file_name}"] = image_bytes("L" if grayscale else "RGB", (64, 48), seed=image_id)
+            data["images"].append({"id": image_id, "file_name": file_name, "location": location})
+            for category_id in category_ids:
+                data["annotations"].append(
+                    {"id": len(data["annotations"]), "image_id": image_id, "category_id": category_id}
+                )
+        annotations[f"{ANNOTATIONS_DIR}/{split}_annotations.json"] = json.dumps(data).encode()
+    files = {
+        "cct20_images_sm.tar.gz": write_tar(tmp_path / "cct20_images_sm.tar.gz", images, "w:gz"),
+        "cct20_annotations.tar.gz": write_tar(tmp_path / "cct20_annotations.tar.gz", annotations, "w:gz"),
+    }
     monkeypatch.setattr(
         "stable_datasets.images.cct20.bulk_download",
         lambda infos, dest_folder: [files[info.filename] for info in infos],

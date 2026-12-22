@@ -108,10 +108,6 @@ class FSD50K(BaseDatasetBuilder):
                     "uploader": Value("string"),
                 }
             ),
-            supervised_keys=("series", "labels"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _candidate_splits(self) -> list:
@@ -124,7 +120,7 @@ class FSD50K(BaseDatasetBuilder):
             zip(
                 names,
                 bulk_download(
-                    [self._normalize_download_info(assets[n], asset_name=n) for n in names],
+                    [assets[n] for n in names],
                     dest_folder=self._raw_download_dir,
                 ),
             )
@@ -139,7 +135,7 @@ class FSD50K(BaseDatasetBuilder):
             SplitGenerator(name=Split.TEST, gen_kwargs={"audio_parts": eval_parts, "split": "eval", **common}),
         ]
 
-    def _generate_examples(self, audio_parts, ground_truth_path, metadata_path, split):
+    def _iter_examples(self, audio_parts, ground_truth_path, metadata_path, split):
         """Yield clips of one split.
 
         Args:

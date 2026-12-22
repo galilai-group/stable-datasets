@@ -9,6 +9,7 @@ from PIL import Image
 
 import stable_datasets.images.patch_camelyon as patch_camelyon
 from stable_datasets.images import PatchCamelyon
+from stable_datasets.tests.images._contract import assert_cache_reopens_offline
 
 
 PREFIX = "camelyonpatch_level_2_split_"
@@ -80,12 +81,14 @@ def test_patch_camelyon_builds_splits_from_release_files(tmp_path, monkeypatch):
     # The decompressed temporary image files are removed after the caches are built.
     assert not list(src.glob("*.tmp"))
 
-    # Cached splits are found without touching the downloads.
-    def no_download(*args, **kwargs):
-        raise AssertionError("cached splits should not trigger downloads")
-
-    monkeypatch.setattr(patch_camelyon, "bulk_download", no_download)
-    assert len(PatchCamelyon(split="test", **cache_kwargs)) == 2
+    assert_cache_reopens_offline(
+        PatchCamelyon,
+        cache_kwargs,
+        monkeypatch,
+        splits=("train", "validation", "test"),
+        unknown="val",
+        forbid=("stable_datasets.images.patch_camelyon.bulk_download",),
+    )
 
 
 def test_patch_camelyon_dataset():
@@ -108,15 +111,13 @@ def test_patch_camelyon_dataset():
     expected = {"train": (262144, 131072), "validation": (32768, 16369), "test": (32768, 16377)}
     slides = {}
     for split, (num_rows, num_positive) in expected.items():
-        table = PatchCamelyon(split=split).table
-        assert table.num_rows == num_rows, f"{split}: expected {num_rows} rows, got {table.num_rows}"
-        assert int(table.column("label").to_numpy().sum()) == num_positive, split
-        slides[split] = set(table.column("wsi").to_pylist())
+        ds = PatchCamelyon(split=split)
+        assert ds.num_rows == num_rows, f"{split}: expected {num_rows} rows, got {ds.num_rows}"
+        assert int(ds.column("label").sum()) == num_positive, split
+        slides[split] = set(ds.column("wsi"))
 
     # The official splits come from disjoint sets of slides.
     assert {split: len(names) for split, names in slides.items()} == {"train": 216, "validation": 54, "test": 129}
     assert not slides["train"] & slides["validation"]
     assert not slides["train"] & slides["test"]
     assert not slides["validation"] & slides["test"]
-
-    assert tuple(train.with_format("torch")[0]["image"].shape) == (3, 96, 96)

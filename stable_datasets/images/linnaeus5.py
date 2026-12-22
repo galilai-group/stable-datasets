@@ -48,12 +48,9 @@ class Linnaeus5(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._labels()),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Iterate over the RAR archive and yield images matching the split."""
 
         with rarfile.RarFile(data_path) as rf:

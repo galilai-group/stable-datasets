@@ -13,8 +13,10 @@ from .bsds500 import BSDS500
 from .caltech101 import Caltech101
 from .caltech101_silhouettes import Caltech101Silhouettes
 from .caltech256 import Caltech256
+from .camelyon16 import CAMELYON16
 from .cars3d import Cars3D
 from .cars196 import Cars196
+from .cassava import Cassava
 from .cct20 import CCT20
 from .chars74k import Chars74K
 from .cifar10 import CIFAR10
@@ -27,7 +29,6 @@ from .cifar100_c import CIFAR100C
 from .cifar100_n import CIFAR100N
 from .cinic10 import CINIC10
 from .citrus_leaves import CitrusLeaves
-from .clevrer import CLEVRER
 from .cmu_faces import CMUFaces
 from .coil20 import COIL20
 from .coil100 import COIL100
@@ -42,8 +43,6 @@ from .dsprites_noise import DSpritesNoise
 from .dsprites_scream import DSpritesScream
 from .dtd import DTD
 from .e_mnist import EMNIST
-
-# from .celeb_a import CelebA
 from .eth80 import ETH80
 from .eurosat import EuroSAT
 from .face_pointing import FacePointing
@@ -75,6 +74,7 @@ from .k_mnist import KMNIST
 from .k_mnist49 import KMNIST49
 from .kannada_mnist import KannadaMNIST
 from .kather_colorectal_histology import KatherColorectalHistology
+from .kits23 import KiTS23
 from .kitti_distance import KITTIDistance
 from .kth_tips import KTHTIPS
 from .lc25000 import LC25000
@@ -82,11 +82,10 @@ from .lfw import LFW
 from .linnaeus5 import Linnaeus5
 from .malaria import Malaria
 from .med_mnist import MedMNIST
+from .mnist import MNIST
 from .mnist_c import MNISTC
 from .mnist_m import MNISTM
 from .not_mnist import NotMNIST
-
-# from .mnist import MNIST
 from .office_home import OfficeHome
 from .olivetti_faces import OlivettiFaces
 from .omniglot import Omniglot
@@ -99,8 +98,6 @@ from .patternnet import PatternNet
 from .plant_village import PlantVillage
 from .plantdoc import PlantDoc
 from .q_mnist import QMNIST
-
-# from .places365_small import Places365Small
 from .rendered_sst2 import RenderedSST2
 from .rock_paper_scissor import RockPaperScissor
 from .scene8 import Scene8
@@ -136,8 +133,10 @@ __all__ = [
     "BSDS500",
     "Caltech101Silhouettes",
     "Caltech256",
+    "CAMELYON16",
     "Cars196",
     "Cars3D",
+    "Cassava",
     "CCT20",
     "Chars74K",
     "CIFAR10",
@@ -150,7 +149,6 @@ __all__ = [
     "CIFAR100N",
     "CINIC10",
     "CitrusLeaves",
-    "CLEVRER",
     "CMUFaces",
     "COIL20",
     "COIL100",
@@ -194,6 +192,7 @@ __all__ = [
     "TFFlowers",
     "Imagewoof",
     "KITTIDistance",
+    "KiTS23",
     "KMNIST",
     "KannadaMNIST",
     "KTHTIPS",
@@ -203,6 +202,7 @@ __all__ = [
     "Linnaeus5",
     "Malaria",
     "MedMNIST",
+    "MNIST",
     "MNISTM",
     "MNISTC",
     "NotMNIST",

@@ -62,13 +62,9 @@ class Shapes3D(BaseDatasetBuilder):
                     "orientation_idx": Value("int32"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         data = np.load(data_path)
         images = data["images"]
         labels = data["labels"]

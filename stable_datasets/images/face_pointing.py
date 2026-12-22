@@ -39,12 +39,9 @@ class FacePointing(BaseDatasetBuilder):
                     "angles": Sequence(Value("int32")),
                 }
             ),
-            supervised_keys=("image", "angles"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate examples from the tar.gz archive.
 
         Each archive contains images with filenames encoding person_id and angles.

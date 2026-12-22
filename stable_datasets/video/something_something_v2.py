@@ -87,7 +87,6 @@ class SomethingSomethingV2(BaseDatasetBuilder):
                     "split": Value("string"),
                 }
             ),
-            supervised_keys=("video", "label"),
             homepage=self.SOURCE["homepage"],
             license=self.SOURCE["license"],
             citation=self.SOURCE["citation"],
@@ -150,7 +149,7 @@ class SomethingSomethingV2(BaseDatasetBuilder):
             ),
         ]
 
-    def _generate_examples(
+    def _iter_examples(
         self,
         annotation_file: Path,
         videos_dir: Path,

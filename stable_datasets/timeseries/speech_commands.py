@@ -77,12 +77,9 @@ class SpeechCommands(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         del split
         with tarfile.open(data_path, "r:gz") as archive:
             for member in archive.getmembers():

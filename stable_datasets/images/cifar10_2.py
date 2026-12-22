@@ -8,7 +8,7 @@ import numpy as np
 
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
 from stable_datasets.core.utils import BaseDatasetBuilder
-from stable_datasets.images._cifar10 import CIFAR10_LABELS, validate_cifar10_arrays
+from stable_datasets.images._cifar import CIFAR10_LABELS, validate_cifar10_arrays
 
 
 class CIFAR10_2(BaseDatasetBuilder):
@@ -53,13 +53,9 @@ class CIFAR10_2(BaseDatasetBuilder):
                 "2,000 test images, all 32x32 RGB images in the CIFAR-10 label space."
             ),
             features=Features({"image": Image(), "label": ClassLabel(names=CIFAR10_LABELS)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path: str | Path, split: str):
+    def _iter_examples(self, data_path: str | Path, split: str):
         """Yield a CIFAR-10.2 NPZ split while validating its public contract."""
         with np.load(data_path, allow_pickle=False) as data:
             try:

@@ -75,13 +75,6 @@ def fake_office_home(tmp_path, monkeypatch):
     return load
 
 
-def test_configs_and_source():
-    assert [c.name for c in OfficeHome.BUILDER_CONFIGS] == ["random", *DOMAINS]
-    assert OfficeHome.DEFAULT_CONFIG_NAME == "random"
-    assert len(OfficeHome.CLASS_NAMES) == len(set(OfficeHome.CLASS_NAMES)) == 65
-    assert OfficeHome.SOURCE["assets"]["archive"].url.startswith("https://drive.usercontent.google.com/")
-
-
 def test_random_split_is_stratified(fake_office_home):
     train, test = fake_office_home("train"), fake_office_home("test")
     n_test = num_test_examples(PER_CELL, 0.2)

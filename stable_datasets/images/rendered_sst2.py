@@ -49,13 +49,10 @@ class RenderedSST2(BaseDatasetBuilder):
                     "label": ClassLabel(names=["negative", "positive"]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
             license="Unknown",
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         folder = {"train": "train", "validation": "valid", "test": "test"}[split]
         label_feature = self.info.features["label"]
         with tarfile.open(data_path, "r|gz") as archive:

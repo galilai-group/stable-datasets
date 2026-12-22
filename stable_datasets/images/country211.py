@@ -38,12 +38,9 @@ class Country211(BaseDatasetBuilder):
         return DatasetInfo(
             description="Country211 dataset for image classification by country.",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._class_names())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate examples from the tar archive."""
         with tarfile.open(data_path, "r:gz") as archive:
             # Navigate to the relevant split directory within the archive

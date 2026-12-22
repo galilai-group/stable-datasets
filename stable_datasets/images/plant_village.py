@@ -103,9 +103,6 @@ class PlantVillage(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._labels()),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     @classmethod
@@ -159,7 +156,7 @@ class PlantVillage(BaseDatasetBuilder):
             raise ValueError(f"PlantVillage split manifest references missing color image: {min(missing)!r}")
         return sorted(members[path] for path in paths)
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split not in self._candidate_splits():
             raise ValueError(f"Unknown PlantVillage split: {split}")
 

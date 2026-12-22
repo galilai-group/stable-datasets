@@ -45,12 +45,9 @@ class Fruits360(BaseDatasetBuilder):
             description="""Fruits-360 contains 100x100 RGB images of fruits, vegetables, nuts, seeds and mushrooms
                 on a white background, across 274 classes where varieties of the same fruit are distinct classes.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._labels())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Yield the JPEGs under ``<repo>/<Training|Test>/<class>/`` in the zip archive.
 
         Upstream has a few class folders that differ only in letter case (e.g. ``Blackberry 3`` and

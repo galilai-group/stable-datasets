@@ -38,12 +38,9 @@ class RockPaperScissor(BaseDatasetBuilder):
                     "label": ClassLabel(names=["rock", "paper", "scissors"]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Yield examples by streaming PNGs directly from the zip archive."""
         with zipfile.ZipFile(data_path, "r") as archive:
             for name in archive.namelist():

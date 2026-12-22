@@ -3,14 +3,7 @@ import zipfile
 
 from PIL import Image as PILImage
 
-from stable_datasets.core.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Version,
-)
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
 from stable_datasets.core.schema import Image as ImageFeature
 from stable_datasets.core.utils import BaseDatasetBuilder
 
@@ -59,13 +52,9 @@ class HorseOrHuman(BaseDatasetBuilder):
                     "label": ClassLabel(names=CLASS_NAMES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split not in ("train", "test"):
             raise ValueError(f"Unknown split: {split}")
 

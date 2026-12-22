@@ -1,6 +1,6 @@
 from io import BytesIO
 
-import pyarrow.parquet as pq
+import pyarrow.parquet as pq  # noqa: TID251 — HF release is parquet; stream batches without loading whole file
 from PIL import Image as PILImage
 from tqdm import tqdm
 
@@ -59,13 +59,12 @@ class TUBerlin(BaseDatasetBuilder):
                     "label": ClassLabel(num_classes=250),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             citation=self.SOURCE["citation"],
             license=self.SOURCE.get("license", None),
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         parquet_file = pq.ParquetFile(data_path)
         progress = tqdm(total=parquet_file.metadata.num_rows, desc=f"Processing {split} split")
 

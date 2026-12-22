@@ -1,25 +1,43 @@
 """Feature and metadata schema definitions.
 
-Each feature type maps itself to a PyArrow type for Arrow IPC serialization.
+Each feature type maps itself to a PyArrow type, the schema of its column in a Lance cache.
 """
 
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from collections.abc import Sequence as ABCSequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Literal, NewType, Protocol
+from typing import Any, Literal, Protocol
 
 import pyarrow as pa
 
-from .features import Array3D, Array4D, ClassLabel, FeatureType, Image, Sequence, Value, Video, VideoRef
+from .features import (
+    Array3D,
+    Array4D,
+    Audio,
+    ClassLabel,
+    FeatureType,
+    Image,
+    Mask,
+    Sequence,
+    Series,
+    Text,
+    Tokens,
+    Value,
+    Video,
+    VideoRef,
+    VideoStorage,
+    Volume,
+)
 
 
 __all__ = [
     "Array3D",
     "Array4D",
+    "Audio",
     "BuilderConfig",
     "ClassLabel",
     "DatasetInfo",
@@ -28,8 +46,11 @@ __all__ = [
     "FeatureType",
     "Features",
     "Image",
+    "Mask",
     "Sequence",
-    "URL",
+    "Series",
+    "Text",
+    "Tokens",
     "Value",
     "Version",
     "Video",
@@ -37,7 +58,8 @@ __all__ = [
     "VideoDecodeFn",
     "VideoDecodeFnBatched",
     "VideoRef",
-    "collect_dataset_citations",
+    "VideoStorage",
+    "Volume",
 ]
 
 
@@ -89,22 +111,15 @@ class DownloadInfo:
         if self.filename is not None and not isinstance(self.filename, str):
             raise TypeError("DownloadInfo.filename must be a string when provided.")
 
-    def all_urls(self) -> list[str]:
-        return [self.url, *self.fallbacks]
-
-
-URL = NewType("URL", str)
-
 
 @dataclass(frozen=True)
 class DatasetSource(Mapping[str, object]):
     """Typed source and download metadata for one dataset builder."""
 
-    homepage: URL | str
+    homepage: str
     assets: dict[str, DownloadInfo | str]
     citation: str
     license: str = ""
-    checksums: dict[str, str] | None = None
 
     def __post_init__(self):
         if not isinstance(self.homepage, str) or not self.homepage:
@@ -129,25 +144,8 @@ class DatasetSource(Mapping[str, object]):
                     f"DatasetSource.assets['{key}'] must be a URL string or DownloadInfo, got {type(value).__name__}."
                 )
 
-        normalized_checksums = None
-        if self.checksums is not None:
-            if not isinstance(self.checksums, Mapping):
-                raise TypeError("DatasetSource.checksums must be a mapping when provided.")
-            normalized_checksums = {}
-            for key, value in self.checksums.items():
-                if not isinstance(key, str) or not key:
-                    raise TypeError("DatasetSource.checksums keys must be non-empty strings.")
-                if not isinstance(value, str) or not value:
-                    raise TypeError("DatasetSource.checksums values must be non-empty strings.")
-                normalized_checksums[key] = value
-
         object.__setattr__(self, "homepage", str(self.homepage))
         object.__setattr__(self, "assets", MappingProxyType(normalized_assets))
-        object.__setattr__(
-            self,
-            "checksums",
-            None if normalized_checksums is None else MappingProxyType(normalized_checksums),
-        )
 
     def __getitem__(self, key: str) -> object:
         if key == "homepage":
@@ -158,8 +156,6 @@ class DatasetSource(Mapping[str, object]):
             return self.citation
         if key == "license":
             return self.license
-        if key == "checksums":
-            return self.checksums
         raise KeyError(key)
 
     def __iter__(self) -> Iterator[str]:
@@ -168,29 +164,15 @@ class DatasetSource(Mapping[str, object]):
         yield "citation"
         if self.license:
             yield "license"
-        if self.checksums is not None:
-            yield "checksums"
 
     def __len__(self) -> int:
-        return 3 + int(bool(self.license)) + int(self.checksums is not None)
+        return 3 + int(bool(self.license))
 
     def get(self, key: str, default=None):
         try:
             return self[key]
         except KeyError:
             return default
-
-
-def collect_dataset_citations(sources: Iterable[DatasetSource | Mapping[str, object]]) -> list[str]:
-    """Collect unique citation strings in stable first-seen order."""
-    citations = []
-    seen = set()
-    for source in sources:
-        citation = source["citation"] if isinstance(source, Mapping) else source.citation
-        if citation not in seen:
-            seen.add(citation)
-            citations.append(citation)
-    return citations
 
 
 class VideoDecodeFn(Protocol):
@@ -231,7 +213,7 @@ class VideoDecodeConfig:
     column: str = "video"
     sampling: Literal["uniform", "random", "center", "start"] = "uniform"
     frame_stride: int = 1
-    decoder: Literal["torchcodec", "decord", "cv2"] = "torchcodec"
+    decoder: Literal["torchcodec", "cv2"] = "torchcodec"
     output: Literal["torch", "numpy"] = "torch"
     layout: Literal["TCHW", "CTHW", "THWC"] = "TCHW"
     dtype: Literal["float32", "uint8"] = "float32"
@@ -240,10 +222,14 @@ class VideoDecodeConfig:
     crop: Literal["none", "center", "random"] = "none"
     pad: Literal["error", "repeat_last", "loop"] = "error"
     seed: int | None = None
+    dct_scale: str | int | float | None = "1/1"
     decode_fn: VideoDecodeFn | None = None
     decode_fn_batched: VideoDecodeFnBatched | None = None
 
     def __post_init__(self):
+        from ..codecs.jpeg import normalize_dct_scale
+
+        object.__setattr__(self, "dct_scale", normalize_dct_scale(self.dct_scale))
         if not isinstance(self.num_frames, int) or isinstance(self.num_frames, bool):
             raise TypeError("num_frames must be an int.")
         if self.num_frames < 1:
@@ -255,7 +241,7 @@ class VideoDecodeConfig:
         if not isinstance(self.column, str) or not self.column:
             raise TypeError("column must be a non-empty string.")
         _validate_literal("sampling", self.sampling, {"uniform", "random", "center", "start"})
-        _validate_literal("decoder", self.decoder, {"torchcodec", "decord", "cv2"})
+        _validate_literal("decoder", self.decoder, {"torchcodec", "cv2"})
         _validate_literal("output", self.output, {"torch", "numpy"})
         _validate_literal("layout", self.layout, {"TCHW", "CTHW", "THWC"})
         _validate_literal("dtype", self.dtype, {"float32", "uint8"})
@@ -297,17 +283,22 @@ class Features(OrderedDict):
         return pa.schema(fields)
 
     def fingerprint_data(self) -> str:
-        # Preserve the historical dict-style payload so cache keys stay stable.
-        return repr(dict(self))
+        """Return a string that changes when any feature changes.
+
+        Use the ``fingerprint_data`` of each feature, not its short ``repr``.
+        """
+        fields = ", ".join(f"{name!r}: {feat.fingerprint_data()}" for name, feat in self.items())
+        return f"{{{fields}}}"
 
 
 @dataclass
 class DatasetInfo:
-    """Metadata container for a dataset (description, features, citation, etc.)."""
+    """Metadata container for a dataset (description, features, citation, etc.).
+
+    ``homepage``, ``citation`` and ``license`` left empty are filled from the builder's ``SOURCE``."""
 
     features: Features
     description: str = ""
-    supervised_keys: tuple | None = None
     homepage: str = ""
     citation: str = ""
     license: str = ""
@@ -321,3 +312,55 @@ class BuilderConfig:
     name: str = "default"
     version: Version | None = None
     description: str = ""
+
+
+def infer_feature(arrow_type: pa.DataType) -> FeatureType:
+    """Infer a Feature type from an Arrow data type.
+
+    Covers common scalar, integer, float, string, binary, boolean, and
+    list types. Raises ``TypeError`` for types that cannot be mapped
+    unambiguously — callers should provide explicit ``features=`` instead.
+    """
+    # Integer types
+    _INT_MAP = {
+        pa.int8(): "int8",
+        pa.int16(): "int16",
+        pa.int32(): "int32",
+        pa.int64(): "int64",
+        pa.uint8(): "uint8",
+        pa.uint16(): "uint16",
+        pa.uint32(): "uint32",
+        pa.uint64(): "uint64",
+    }
+    if arrow_type in _INT_MAP:
+        return Value(_INT_MAP[arrow_type])
+
+    # Float types
+    if pa.types.is_float16(arrow_type):
+        return Value("float16")
+    if pa.types.is_float32(arrow_type):
+        return Value("float32")
+    if pa.types.is_float64(arrow_type):
+        return Value("float64")
+
+    # Boolean
+    if pa.types.is_boolean(arrow_type):
+        return Value("bool")
+
+    # String
+    if pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type):
+        return Value("string")
+
+    # Binary
+    if pa.types.is_binary(arrow_type) or pa.types.is_large_binary(arrow_type):
+        return Value("binary")
+
+    # List → Sequence
+    if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type):
+        inner = infer_feature(arrow_type.value_type)
+        return Sequence(inner)
+
+    raise TypeError(
+        f"Cannot infer Feature type for Arrow type {arrow_type!r}. "
+        f"Provide explicit features= to map() or add_column()."
+    )

@@ -27,7 +27,6 @@ def test_trashnet_metadata():
     builder = _builder()
     assert str(TrashNet.VERSION) == "1.0.0"
     assert set(TrashNet.SOURCE["assets"]) == set(SPLIT_COUNTS)
-    assert builder.info.supervised_keys == ("image", "label")
     assert set(builder.info.features) == {"image", "label"}
     assert isinstance(builder.info.features["image"], ImageFeature)
     assert isinstance(builder.info.features["label"], ClassLabel)
@@ -61,7 +60,7 @@ def test_trashnet_real_archive_and_dataset(tmp_path):
     for split, expected_counts in SPLIT_COUNTS.items():
         keys = []
         labels = Counter()
-        for key, sample in builder._generate_examples(**generators[split]):
+        for key, sample in builder._iter_examples(**generators[split]):
             assert isinstance(key, str)
             assert key in image_paths
             assert set(sample) == {"image", "label"}

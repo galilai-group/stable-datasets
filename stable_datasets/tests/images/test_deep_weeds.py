@@ -1,11 +1,8 @@
-import io
-import zipfile
-
 import numpy as np
 import pytest
-from PIL import Image
 
 from stable_datasets.images.deep_weeds import DeepWeeds
+from stable_datasets.tests.images._contract import image_bytes, write_zip
 
 
 # Same folder layout as the real GitHub archive: DeepWeeds-<commit>/labels/*.csv
@@ -29,14 +26,6 @@ SPLITS = {
 }
 
 
-def _jpeg_bytes(seed):
-    """A random 256x256 RGB JPEG, like a real DeepWeeds image."""
-    rng = np.random.default_rng(seed)
-    buf = io.BytesIO()
-    Image.fromarray(rng.integers(0, 256, (256, 256, 3), dtype=np.uint8)).save(buf, format="JPEG")
-    return buf.getvalue()
-
-
 def _csv(rows):
     """CSV text in the authors' format: header 'Filename,Label', one row per image."""
     return "Filename,Label\n" + "".join(f"{f},{label}\n" for f, label in rows)
@@ -45,21 +34,17 @@ def _csv(rows):
 @pytest.fixture
 def fake_deepweeds(tmp_path, monkeypatch):
     """Write a miniature DeepWeeds (images zip + repository zip) and make the builder use it offline."""
-    images_zip = tmp_path / "deepweeds_images.zip"
-    with zipfile.ZipFile(images_zip, "w") as z:
-        for i, name in enumerate(LABELS):
-            z.writestr(name, _jpeg_bytes(i))
-
-    repo_zip = tmp_path / "deepweeds_labels.zip"
-    with zipfile.ZipFile(repo_zip, "w") as z:
-        z.writestr(f"{REPO_DIR}/labels.csv", _csv(LABELS.items()))
-        for k in range(5):
-            splits = SPLITS.get(f"subset{k}", SPLITS["subset0"])
-            for split, names in splits.items():
-                # Deliberate conflict, like the real image 20170714-110407-3.jpg:
-                # the split CSV gives img0 a different label than labels.csv.
-                rows = [(n, (LABELS[n] + 1) % 9 if n == "img0.jpg" else LABELS[n]) for n in names]
-                z.writestr(f"{REPO_DIR}/{split}_subset{k}.csv", _csv(rows))
+    images_zip = write_zip(
+        tmp_path / "deepweeds_images.zip", {n: image_bytes(size=(256, 256), seed=i) for i, n in enumerate(LABELS)}
+    )
+    entries = {f"{REPO_DIR}/labels.csv": _csv(LABELS.items()).encode()}
+    for k in range(5):
+        for split, names in SPLITS.get(f"subset{k}", SPLITS["subset0"]).items():
+            # Deliberate conflict, like the real image 20170714-110407-3.jpg:
+            # the split CSV gives img0 a different label than labels.csv.
+            rows = [(n, (LABELS[n] + 1) % 9 if n == "img0.jpg" else LABELS[n]) for n in names]
+            entries[f"{REPO_DIR}/{split}_subset{k}.csv"] = _csv(rows).encode()
+    repo_zip = write_zip(tmp_path / "deepweeds_labels.zip", entries)
 
     files = {"deepweeds_images.zip": images_zip, "deepweeds_labels.zip": repo_zip}
     monkeypatch.setattr(

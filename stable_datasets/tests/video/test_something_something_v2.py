@@ -6,7 +6,7 @@ import zipfile
 import pytest
 
 from stable_datasets.core.schema import VideoRef
-from stable_datasets.video import SomethingSomethingV2, SSv2
+from stable_datasets.video import SomethingSomethingV2
 from stable_datasets.video.something_something_v2 import _EXTRACTION_SENTINEL
 
 
@@ -87,24 +87,6 @@ def test_ssv2_local_data_dir_builds_video_refs(tmp_path):
     assert row["split"] == "train"
 
 
-def test_ssv2_alias_and_test_answers(tmp_path):
-    data_dir = tmp_path / "raw"
-    _write_local_ssv2(data_dir)
-
-    ds = SSv2(
-        split="test",
-        data_dir=data_dir,
-        processed_cache_dir=tmp_path / "processed",
-        download_dir=tmp_path / "downloads",
-    )
-
-    row = ds[0]
-    assert row["video_id"] == "3"
-    assert row["label"] == 16
-    assert row["text"] == "Holding something"
-    assert row["template"] == "Holding something"
-
-
 def test_ssv2_zip_extraction_rejects_path_traversal(tmp_path):
     archive = tmp_path / "bad.zip"
     with zipfile.ZipFile(archive, "w") as zf:
@@ -141,10 +123,3 @@ def test_ssv2_label_extraction_uses_completion_sentinel(tmp_path):
     assert labels_dir == partial
     assert (labels_dir / _EXTRACTION_SENTINEL).exists()
     assert json.loads((labels_dir / "labels.json").read_text()) == {"Holding something": "16"}
-
-
-def test_ssv2_test_answer_csv_fallback_for_small_files(tmp_path):
-    answers = tmp_path / "test-answers.csv"
-    answers.write_text("3;Holding something\n")
-
-    assert _builder()._load_test_answers(answers) == {"3": "Holding something"}

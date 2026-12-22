@@ -110,10 +110,6 @@ class BreakHis(BaseDatasetBuilder):
                     "patient_id": Value("string"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _candidate_splits(self):
@@ -131,7 +127,7 @@ class BreakHis(BaseDatasetBuilder):
             for split in ("train", "test")
         ]
 
-    def _generate_examples(self, images_path, folds_path, split):
+    def _iter_examples(self, images_path, folds_path, split):
         """Stream the PNGs of one split of the selected fold out of the archive, in archive order."""
         groups = _read_fold(folds_path, self.config.name)
         idx = 0

@@ -55,12 +55,9 @@ class BelgiumTSC(BaseDatasetBuilder):
             description="""BelgiumTSC contains cropped RGB images of Belgian traffic signs in 62 classes, taken
                 from the BelgiumTS street-view database. Images vary in size and include a border around the sign.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._labels())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Yield the PPMs under ``<Training|Testing>/<class id>/`` in the zip archive, re-encoded as PNG.
 
         The label is the class folder. The per-class ``GT-*.csv`` files list a few images that are not in

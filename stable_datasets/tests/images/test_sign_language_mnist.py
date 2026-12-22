@@ -52,12 +52,12 @@ def make_custom_zip(path, files):
 # --------------------------------------------------
 
 
-def test_generate_examples(tmp_path):
+def test_iter_examples(tmp_path):
     zip_path = tmp_path / "sample.zip"
     make_test_zip(zip_path, [0, 10, 24])
 
     builder = object.__new__(SignLanguageMNIST)
-    samples = list(builder._generate_examples(zip_path, "train"))
+    samples = list(builder._iter_examples(zip_path, "train"))
 
     assert len(samples) == 3
     assert [sample["label"] for _, sample in samples] == [0, 9, 23]
@@ -103,8 +103,8 @@ def test_train_test_csv_selection(tmp_path):
 
     builder = object.__new__(SignLanguageMNIST)
 
-    train = list(builder._generate_examples(zip_path, "train"))
-    test = list(builder._generate_examples(zip_path, "test"))
+    train = list(builder._iter_examples(zip_path, "train"))
+    test = list(builder._iter_examples(zip_path, "test"))
 
     assert len(train) == 2
     assert len(test) == 1
@@ -120,7 +120,7 @@ def test_invalid_label(tmp_path):
     builder = object.__new__(SignLanguageMNIST)
 
     with pytest.raises(ValueError, match="Invalid label"):
-        list(builder._generate_examples(zip_path, "train"))
+        list(builder._iter_examples(zip_path, "train"))
 
 
 def test_invalid_csv_columns(tmp_path):
@@ -141,7 +141,7 @@ def test_invalid_csv_columns(tmp_path):
     builder = object.__new__(SignLanguageMNIST)
 
     with pytest.raises(ValueError, match="Invalid row"):
-        list(builder._generate_examples(zip_path, "train"))
+        list(builder._iter_examples(zip_path, "train"))
 
 
 def test_invalid_csv_header(tmp_path):
@@ -159,7 +159,7 @@ def test_invalid_csv_header(tmp_path):
     builder = object.__new__(SignLanguageMNIST)
 
     with pytest.raises(ValueError, match="Unexpected CSV header"):
-        list(builder._generate_examples(zip_path, "train"))
+        list(builder._iter_examples(zip_path, "train"))
 
 
 def test_missing_csv(tmp_path):
@@ -171,7 +171,7 @@ def test_missing_csv(tmp_path):
     builder = object.__new__(SignLanguageMNIST)
 
     with pytest.raises(ValueError, match="Missing official CSV"):
-        list(builder._generate_examples(zip_path, "test"))
+        list(builder._iter_examples(zip_path, "test"))
 
 
 def test_invalid_split(tmp_path):
@@ -181,7 +181,7 @@ def test_invalid_split(tmp_path):
     builder = object.__new__(SignLanguageMNIST)
 
     with pytest.raises(ValueError, match="Unsupported split"):
-        list(builder._generate_examples(zip_path, "validation"))
+        list(builder._iter_examples(zip_path, "validation"))
 
 
 def test_pixel_values(tmp_path):
@@ -197,7 +197,7 @@ def test_pixel_values(tmp_path):
 
     builder = object.__new__(SignLanguageMNIST)
 
-    samples = list(builder._generate_examples(zip_path, "train"))
+    samples = list(builder._iter_examples(zip_path, "train"))
     image = samples[0][1]["image"]
 
     assert image.size == (28, 28)
@@ -229,7 +229,7 @@ def test_invalid_pixel_value(tmp_path, invalid_value, expected_error):
     builder = object.__new__(SignLanguageMNIST)
 
     with pytest.raises(ValueError, match=expected_error):
-        list(builder._generate_examples(zip_path, "train"))
+        list(builder._iter_examples(zip_path, "train"))
 
 
 # --------------------------------------------------

@@ -93,7 +93,7 @@ class LFW(BaseDatasetBuilder):
     def _candidate_splits(self):
         return [Split.TRAIN, Split.TEST]
 
-    def _generate_examples(self, archive_path, pairs_path):
+    def _iter_examples(self, archive_path, pairs_path):
         pairs = self._read_pairs(pairs_path)
         needed = {key for first, second, _ in pairs for key in (first, second)}
 

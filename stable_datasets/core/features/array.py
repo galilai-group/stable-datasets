@@ -26,6 +26,8 @@ class _FixedShapeArray(FeatureType):
     def encode(self, value, *, cache_dir: Path | None = None) -> bytes | None:
         if value is None:
             return None
+        if isinstance(value, bytes):
+            return value
         import numpy as np
 
         arr = np.asarray(value, dtype=self.dtype)

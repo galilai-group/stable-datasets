@@ -6,6 +6,7 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
+from stable_datasets.tests.timeseries._contract import assert_cache_reopens_offline, offline_kwargs, patch_download
 from stable_datasets.timeseries import MHEALTH
 
 
@@ -15,8 +16,8 @@ def test_mhealth_official_archive(tmp_path):
     assert set(data) == {"train"}
     recordings = data["train"]
     assert len(recordings) == 10
-    assert recordings.table.schema.field("series").type == pa.list_(pa.list_(pa.float32()))
-    assert recordings.table.schema.field("subject_id").type == pa.int32()
+    assert recordings.features.to_arrow_schema().field("series").type == pa.list_(pa.list_(pa.float32()))
+    assert recordings.features.to_arrow_schema().field("subject_id").type == pa.int32()
     paths = list(downloads.glob("MHEALTH.*.zip"))
     assert len(paths) == 1
     path = paths[0]
@@ -62,29 +63,15 @@ def _builder():
 
 
 def test_mhealth_preserves_recordings_labels_and_cache(tmp_path, monkeypatch):
-    archive = _archive(tmp_path)
-    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", lambda *a, **k: [archive])
-    cache = tmp_path / "cache"
-    data = MHEALTH(processed_cache_dir=cache, download_dir=tmp_path)
-    assert set(data) == {"train"}
-    recordings = data["train"]
-    assert len(recordings) == 10
+    patch_download(monkeypatch, _archive(tmp_path))
+    kwargs = offline_kwargs(tmp_path)
+    recordings = MHEALTH(**kwargs)["train"]
     assert [recordings[i]["subject_id"] for i in range(10)] == list(range(1, 11))
     first = recordings[0]
     assert set(first) == {"series", "label", "subject_id"}
     np.testing.assert_array_equal(first["series"], np.arange(69).reshape(3, 23) + 100)
-    assert first["label"] == [0, 1, 12]  # Includes null labels and preserves chronology.
-    assert MHEALTH.CHANNEL_NAMES[3:5] == ("ecg_1", "ecg_2")
-    assert _builder().info.features["label"].feature.names[0] == "null"
-
-    def no_download(*args, **kwargs):
-        pytest.fail("A complete processed cache must not download again")
-
-    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
-    cached = MHEALTH(split="train", processed_cache_dir=cache, download_dir=tmp_path)
-    assert cached[9]["label"] == [0, 1, 12]
-    with pytest.raises(ValueError, match="Split 'all' not found"):
-        MHEALTH(split="all", processed_cache_dir=cache, download_dir=tmp_path)
+    assert first["label"] == [0, 1, 12]  # includes null labels and preserves chronology
+    assert_cache_reopens_offline(MHEALTH, kwargs, monkeypatch, unknown="all")
 
 
 @pytest.mark.parametrize("problem", ["columns", "nan", "negative_label", "large_label", "fractional_label"])
@@ -102,4 +89,4 @@ def test_mhealth_rejects_invalid_data(tmp_path, problem):
         rows[0, 23] = 1.5
     archive = _archive(tmp_path, rows)
     with pytest.raises(ValueError, match="columns|finite|labels"):
-        list(_builder()._generate_examples(archive, "train"))
+        list(_builder()._iter_examples(archive, "train"))

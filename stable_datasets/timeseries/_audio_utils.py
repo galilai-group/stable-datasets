@@ -36,6 +36,15 @@ def wav_bytes_to_series(data: bytes) -> np.ndarray:
     return series
 
 
+def wav_bytes_to_audio(data: bytes) -> dict:
+    """Decode WAV bytes into an ``Audio`` feature dict ``{"array": [T, C] float32, "sample_rate": int}``."""
+    sr, wav = wav_read(io.BytesIO(data))
+    arr = np.asarray(wav, dtype="float32")
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    return {"array": arr, "sample_rate": int(sr)}
+
+
 def wav_bytes_to_mono(data: bytes) -> tuple[np.ndarray, int]:
     """Decode a mono WAV into a float32 ``[T]`` array (raw PCM scale) and its sample rate.
 

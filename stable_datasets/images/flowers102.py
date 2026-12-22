@@ -55,9 +55,6 @@ class Flowers102(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._labels()),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -95,7 +92,7 @@ class Flowers102(BaseDatasetBuilder):
             ),
         ]
 
-    def _generate_examples(self, path_map, split):
+    def _iter_examples(self, path_map, split):
         images_path = path_map["images"]
         labels_path = path_map["labels"]
         setid_path = path_map["setid"]

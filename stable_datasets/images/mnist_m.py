@@ -65,13 +65,9 @@ class MNISTM(BaseDatasetBuilder):
                     "label": ClassLabel(names=[str(i) for i in range(10)]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         labels, images = self._read_split(data_path, split)
 
         for idx, (file_name, label) in enumerate(tqdm(labels, desc=f"Processing {split} split")):

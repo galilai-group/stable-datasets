@@ -7,6 +7,8 @@ from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, 
 from stable_datasets.core.schema import Image as ImageFeature
 from stable_datasets.core.utils import BaseDatasetBuilder
 
+from ._cifar import CIFAR10_LABELS
+
 
 # One archive holds all three splits. The DataShare REST endpoint sends Content-Length, which the
 # downloader uses to check completeness; the classic bitstream URL is the fallback.
@@ -52,23 +54,19 @@ class CINIC10(BaseDatasetBuilder):
             features=Features(
                 {
                     "image": ImageFeature(),
-                    "label": ClassLabel(names=self._labels()),
+                    "label": ClassLabel(names=CIFAR10_LABELS),
                     "origin": ClassLabel(names=["cifar10", "imagenet"]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Stream the archive, whose members are ``<train|valid|test>/<class>/<file>.png``.
 
         CIFAR-10 images are named ``cifar10-<train|test>-<idx>.png``, ImageNet images ``<wnid>_<idx>.png``.
         """
         prefix = self._SPLIT_DIRS[split] + "/"
-        label_to_idx = {name: idx for idx, name in enumerate(self._labels())}
+        label_to_idx = {name: idx for idx, name in enumerate(CIFAR10_LABELS)}
 
         # Streaming mode ("r|gz") reads the archive sequentially without building a member index.
         with tarfile.open(data_path, "r|gz") as tar:
@@ -87,19 +85,3 @@ class CINIC10(BaseDatasetBuilder):
             if img.mode == "RGB":
                 return raw
             return img.convert("RGB")
-
-    @staticmethod
-    def _labels():
-        # Same ten classes, in the same order, as CIFAR-10.
-        return [
-            "airplane",
-            "automobile",
-            "bird",
-            "cat",
-            "deer",
-            "dog",
-            "frog",
-            "horse",
-            "ship",
-            "truck",
-        ]
