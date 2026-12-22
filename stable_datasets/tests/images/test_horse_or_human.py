@@ -5,6 +5,7 @@ import zipfile
 
 import numpy as np
 import pytest
+import requests
 from PIL import Image
 
 from stable_datasets.images import HorseOrHuman
@@ -191,8 +192,18 @@ def test_metadata():
     assert info.features["label"].names == ["horses", "humans"]
 
 
+_TRAIN_URL = "https://storage.googleapis.com/learning-datasets/horse-or-human.zip"
+
+
 def test_real_data():
     """Load and validate all images from the real dataset."""
+    try:
+        head = requests.head(_TRAIN_URL, timeout=30)
+        if head.status_code in (403, 404):
+            pytest.skip(f"upstream dataset unavailable (HTTP {head.status_code})")
+    except requests.RequestException as exc:
+        pytest.skip(f"upstream dataset unreachable: {exc}")
+
     datasets = HorseOrHuman()
 
     assert set(datasets.keys()) == {"train", "test"}

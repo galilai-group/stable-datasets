@@ -4,6 +4,7 @@ import io
 import h5py
 import numpy as np
 import pandas as pd
+import pytest
 from PIL import Image
 
 import stable_datasets.images.patch_camelyon as patch_camelyon
@@ -88,7 +89,12 @@ def test_patch_camelyon_builds_splits_from_release_files(tmp_path, monkeypatch):
 
 
 def test_patch_camelyon_dataset():
-    train = PatchCamelyon(split="train")
+    try:
+        train = PatchCamelyon(split="train")
+    except RuntimeError as exc:
+        if "Failed to download" in str(exc):
+            pytest.skip(f"upstream download failed: {exc}")
+        raise
     assert len(train) == 262144, f"Expected 262144 training samples, got {len(train)}."
 
     sample = train[0]
