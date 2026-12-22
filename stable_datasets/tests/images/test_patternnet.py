@@ -3,9 +3,9 @@ from collections import Counter
 import numpy as np
 from PIL import Image
 
+from stable_datasets.core.schema import Version
 from stable_datasets.images import PatternNet
 from stable_datasets.images.patternnet import CLASS_NAMES
-from stable_datasets.schema import Version
 
 
 def test_patternnet_info():

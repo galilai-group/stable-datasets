@@ -5,7 +5,7 @@ import struct
 
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -15,8 +15,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.splits import SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 
 _BASE_URL = "https://raw.githubusercontent.com/facebookresearch/qmnist/94061367ec2e099ea18c553c75727ecf849ddb9b/"

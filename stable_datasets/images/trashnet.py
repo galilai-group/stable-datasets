@@ -1,6 +1,6 @@
 import zipfile
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -8,8 +8,8 @@ from stable_datasets.schema import (
     Features,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder, download
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder, download
 
 
 class TrashNet(BaseDatasetBuilder):

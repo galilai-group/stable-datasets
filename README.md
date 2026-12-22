@@ -47,9 +47,9 @@ from stable_datasets.images import CIFAR10
 ds = CIFAR10(split="train")
 sample = ds[0]
 
-print(sample.keys())          # dict_keys(["image", "label"])
+print(sample.keys())  # dict_keys(["image", "label"])
 print(type(sample["image"]))  # PIL.Image.Image
-print(sample["label"])        # integer class id
+print(sample["label"])  # integer class id
 
 ds_torch = ds.with_format("torch")
 torch_sample = ds_torch[0]
@@ -64,7 +64,7 @@ from stable_datasets.timeseries import AudioMNIST
 ds = AudioMNIST(split="train")
 sample = ds[0]
 
-print(sample.keys())          # series, label, speaker_id, ...
+print(sample.keys())  # series, label, speaker_id, ...
 print(len(sample["series"]))  # channels
 
 ds_np = ds.with_format("numpy")
@@ -196,9 +196,7 @@ From there, users either decode explicitly with their library of choice, or ask 
 If you want decoded tensors, use `set_video_decode(...)` with `VideoDecodeConfig`:
 
 ```python
-decoded = ds.set_video_decode(
-    VideoDecodeConfig(num_frames=16, sampling="random")
-)
+decoded = ds.set_video_decode(VideoDecodeConfig(num_frames=16, sampling="random"))
 frames = decoded[0]["video"]
 ```
 

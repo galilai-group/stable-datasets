@@ -72,7 +72,7 @@ def test_weizmann_dataset():
                 assert set(np.unique(mask).tolist()) == labels, f"{image_id}: mask labels {np.unique(mask)}."
 
     # Test 4: A second load comes from the cache and does not download again
-    with patch("stable_datasets.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
+    with patch("stable_datasets.core.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
         cached = WeizmannSegmentation(split="one_object")
     assert len(cached) == 100
 

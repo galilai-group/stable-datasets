@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 
-from stable_datasets.splits import Split
+from stable_datasets.core.splits import Split
 from stable_datasets.timeseries.SP500 import SP500
 
 

@@ -4,9 +4,9 @@ from collections import Counter
 
 from PIL import Image
 
+from stable_datasets.core.schema import ClassLabel
+from stable_datasets.core.schema import Image as ImageFeature
 from stable_datasets.images import TrashNet
-from stable_datasets.schema import ClassLabel
-from stable_datasets.schema import Image as ImageFeature
 
 
 LABEL_NAMES = ["cardboard", "glass", "metal", "paper", "plastic", "trash"]

@@ -28,8 +28,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.ipc as ipc
 
-from .backends.arrow_shards import ArrowBackend
-from .backends.protocol import StorageBackend
+from ..backends.arrow_shards import ArrowBackend
+from ..backends.protocol import StorageBackend
 from .cache import _CACHE_FORMAT_VERSION, _features_fingerprint
 from .formatting import get_formatter
 from .schema import (

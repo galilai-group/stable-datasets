@@ -3,8 +3,8 @@
 import posixpath
 import zipfile
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 from ._imagenet_rgb import to_rgb_bytes
 from ._imagenet_wnids import IN1K_CLASSES, WNID_TO_IDX

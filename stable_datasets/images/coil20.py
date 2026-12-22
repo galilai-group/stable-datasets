@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -14,8 +14,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class COIL20(BaseDatasetBuilder):

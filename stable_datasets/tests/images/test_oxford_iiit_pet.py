@@ -4,10 +4,10 @@ import tarfile
 import numpy as np
 from PIL import Image
 
+from stable_datasets.core.schema import ClassLabel
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.splits import Split
 from stable_datasets.images import OxfordIIITPet
-from stable_datasets.schema import ClassLabel
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.splits import Split
 
 
 def _builder():

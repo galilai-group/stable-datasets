@@ -8,8 +8,8 @@ import pytest
 from PIL import Image
 
 from stable_datasets import StableDataset, StableDatasetDict
+from stable_datasets.core.schema import ClassLabel, DatasetSource, DownloadInfo
 from stable_datasets.images import KatherColorectalHistology
-from stable_datasets.schema import ClassLabel, DatasetSource, DownloadInfo
 
 
 LABELS = [
@@ -88,7 +88,7 @@ def test_kather_fixture_loads_and_reuses_cache(tmp_path, monkeypatch, kather_arc
         calls.append(specs)
         return [kather_archive]
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", fake_bulk_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", fake_bulk_download)
     datasets = StableDatasetDict(KatherColorectalHistology(processed_cache_dir=cache_dir, download_dir=download_dir))
     # The release has no official test or validation split, so only train is exposed.
     assert list(datasets) == ["train"]
@@ -147,7 +147,7 @@ def test_kather_fixture_loads_and_reuses_cache(tmp_path, monkeypatch, kather_arc
     def unexpected_download(*_args, **_kwargs):
         pytest.fail("Cached Kather tiles must not be downloaded again")
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", unexpected_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", unexpected_download)
     cached = StableDatasetDict(KatherColorectalHistology(processed_cache_dir=cache_dir, download_dir=download_dir))
     # Loading the processed cache still exposes only the train split.
     assert list(cached) == ["train"]

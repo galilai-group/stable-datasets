@@ -65,7 +65,7 @@ def _patch_download(monkeypatch, archive_path):
         requested.extend(infos)
         return [archive_path] * len(infos)
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", fake_bulk_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", fake_bulk_download)
     return requested
 
 

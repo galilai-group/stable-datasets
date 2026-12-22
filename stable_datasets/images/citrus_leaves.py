@@ -2,9 +2,9 @@
 
 import zipfile
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class CitrusLeaves(BaseDatasetBuilder):

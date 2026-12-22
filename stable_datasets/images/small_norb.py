@@ -3,8 +3,17 @@ from zipfile import ZipFile
 import numpy as np
 from PIL import Image as PILImage
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Sequence, Value, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import (
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Image,
+    Sequence,
+    Value,
+    Version,
+)
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 def _read_binary_matrix_from_bytes(b: bytes):

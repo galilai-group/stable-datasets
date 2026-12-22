@@ -59,7 +59,7 @@ def test_bsds500_dataset():
     assert set(np.unique(bdry)) <= {0, 1}, f"Boundaries should be 0/1, got {np.unique(bdry)}."
 
     # Test 5: A second load comes from the cache and does not download again
-    with patch("stable_datasets.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
+    with patch("stable_datasets.core.utils.bulk_download", side_effect=AssertionError("Dataset was re-downloaded.")):
         cached = BSDS500(split="train")
     assert len(cached) == expected_sizes["train"]
 

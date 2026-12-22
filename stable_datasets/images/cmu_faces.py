@@ -5,7 +5,7 @@ import tarfile
 import zipfile
 from pathlib import PurePosixPath
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -14,8 +14,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _URL = "https://archive.ics.uci.edu/static/public/124/cmu+face+images.zip"

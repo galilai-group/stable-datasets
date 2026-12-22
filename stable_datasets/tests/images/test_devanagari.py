@@ -60,7 +60,7 @@ def test_cache_roundtrip(tmp_path, monkeypatch):
         assert dest_folder == tmp_path / "raw"
         return [path]
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", download)
     kwargs = {"download_dir": tmp_path / "raw", "processed_cache_dir": tmp_path / "cache"}
     ds = Devanagari(**kwargs)
     assert set(ds) == {"train", "test"}
@@ -72,7 +72,7 @@ def test_cache_roundtrip(tmp_path, monkeypatch):
     def no_download(*args, **kwargs):
         raise AssertionError("Cache reload must not download")
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", no_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
     cached = Devanagari(split="test", **kwargs)
     assert len(cached) == 4
     assert np.all(np.array(cached[0]["image"]) == 83)

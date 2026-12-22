@@ -696,7 +696,7 @@ def open_cache(
     layout = detect_cache_layout(cache_dir)
 
     if layout == "arrow-shards":
-        from .backends.arrow_shards import ArrowBackend
+        from ..backends.arrow_shards import ArrowBackend
 
         meta = validate_sharded_cache(cache_dir, features)
         backend = ArrowBackend(
@@ -707,7 +707,7 @@ def open_cache(
         return CacheOpenResult(backend=backend, num_rows=meta.num_rows, layout=layout, metadata=meta)
 
     if layout == "lance-rows":
-        from .backends.lance_rows import LanceBackend
+        from ..backends.lance_rows import LanceBackend
 
         meta = read_lance_cache_meta(cache_dir)
         lance_kwargs = {}
@@ -717,7 +717,7 @@ def open_cache(
         return CacheOpenResult(backend=backend, num_rows=meta.num_rows, layout=layout, metadata=meta)
 
     if layout == "lance-video-frames":
-        from .backends.lance_video_frames import LanceVideoFramesBackend
+        from ..backends.lance_video_frames import LanceVideoFramesBackend
 
         backend = LanceVideoFramesBackend(uri=cache_dir, **backend_kwargs)
         return CacheOpenResult(backend=backend, num_rows=backend.num_rows, layout=layout, metadata=backend.metadata)

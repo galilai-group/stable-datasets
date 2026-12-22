@@ -1,9 +1,9 @@
 import zipfile
 from pathlib import Path
 
-from stable_datasets.schema import BuilderConfig, DatasetInfo, DatasetSource, DownloadInfo, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
+from stable_datasets.core.schema import BuilderConfig, DatasetInfo, DatasetSource, DownloadInfo, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 from ._multi_domain import (
     ensure_rgb,

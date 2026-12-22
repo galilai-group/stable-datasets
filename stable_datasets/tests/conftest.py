@@ -24,7 +24,7 @@ def _stable_datasets_cache_dirs():
 
     Asks the library, so the cleanup follows ``STABLE_DATASETS_CACHE_DIR`` when it is set.
     """
-    from stable_datasets.utils import _default_dest_folder, _default_processed_cache_dir
+    from stable_datasets.core.utils import _default_dest_folder, _default_processed_cache_dir
 
     return [_default_dest_folder(), _default_processed_cache_dir()]
 
@@ -38,7 +38,7 @@ _unreachable_host_skips = []  # (test id, error message)
 
 def _host_unreachable_error(error):
     """The ``HostUnreachableError`` in *error*'s cause chain, if any."""
-    from stable_datasets.utils import HostUnreachableError
+    from stable_datasets.core.utils import HostUnreachableError
 
     seen = set()
     while error is not None and id(error) not in seen:
