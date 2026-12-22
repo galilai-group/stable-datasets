@@ -29,6 +29,7 @@ class DecodeSession:
     sampler: Sampler
     column: str
     windows: Any = None
+    shard_bytes: int | None = None
 
 
 class DecodeLoader:
@@ -103,6 +104,70 @@ class DecodeLoader:
         """Set the epoch on an :class:`EpochSampler` and reopen the session so the order changes."""
         self.epoch = int(epoch)
         self.session = self._open()
+
+    def explain(self) -> str:
+        """Describe the active decode pipeline, byte source, cache fit, and any thrashing warnings."""
+        from ..storage.sources import CachedSource
+        from .locality import check_windowed_cache_fit, source_bytes
+
+        layout = getattr(self.dataset.storage, "layout", type(self.dataset.storage).__name__)
+        session = self.session
+        if session is None:
+            n = len(self.dataset)
+            sampler = self._row_sampler(n)
+            return "\n".join(
+                [
+                    f"DecodeLoader(layout={layout}, mode=rows, samples={n}, batch_size={self.batch_size})",
+                    f"  sampler: {sampler!r}",
+                ]
+            )
+        lines = [
+            f"DecodeLoader(layout={layout}, column={session.column!r}, codec={type(session.codec).__name__}, "
+            f"device={self.device!r}, samples={len(session.index)}, batch_size={self.batch_size})",
+            f"  sampler: {session.sampler!r}",
+        ]
+        source = session.source
+        desc = source.describe() if hasattr(source, "describe") else type(source).__name__
+        lines.append(f"  source:  {desc}")
+        if hasattr(source, "stats"):
+            st = source.stats()
+            lines.append(f"  stats:   {st}")
+        if isinstance(source, CachedSource) and source.mode == "block":
+            size = source_bytes(source)
+            if size is not None and size > source.cache_limit:
+                ratio = source.cache_limit / size
+                lines.append(
+                    f"  cache:   bounded ({ratio:.0%} of dataset: "
+                    f"{source.cache_limit // (1 << 20)} MiB / {size // (1 << 20)} MiB, "
+                    f"block_size={source.block_size // 1024} KiB, eviction={source.eviction!r})"
+                )
+                sampler = session.sampler
+                if isinstance(sampler, EpochSampler) and sampler.order == "windowed":
+                    issue = check_windowed_cache_fit(
+                        source,
+                        sampler.layout,
+                        session.shard_bytes,
+                        dataset_bytes=size,
+                        num_streams=sampler.num_streams,
+                        window=sampler.window,
+                        world_size=sampler.world_size,
+                        ranks_per_node=sampler.ranks_per_node,
+                        warn=False,
+                    )
+                    if issue is not None:
+                        lines.append(f"  warning: {issue}")
+                elif isinstance(sampler, EpochSampler) and sampler.order == "uniform":
+                    if source.eviction == "lru":
+                        lines.append(
+                            "  warning: uniform random order on a bounded LRU block cache thrashes; "
+                            'use shuffle="windowed" (or "auto"), eviction="auto", or raise cache_limit'
+                        )
+                    else:
+                        lines.append(
+                            "  hint:    uniform random order on a bounded cache cannot reuse evicted blocks; "
+                            'use shuffle="windowed" (or "auto") for cache locality'
+                        )
+        return "\n".join(lines)
 
     def __len__(self) -> int:
         n = len(self.session.index) if self.session is not None else len(self.dataset)

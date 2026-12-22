@@ -23,6 +23,7 @@ ranges, and raw ``.tar`` / Parquet streaming (shard sample counts from the foote
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -411,6 +412,93 @@ def resolve_shuffle(
     return shuffle
 
 
+def default_shard_bytes(
+    source: Any,
+    *,
+    num_streams: int | None = None,
+    window: int = DEFAULT_WINDOW,
+) -> int:
+    """Default byte size of a virtual shard for :func:`layout_from_records`.
+
+    For a block-mode :class:`~stable_datasets.storage.sources.CachedSource`, sizes each shard as a whole multiple of
+    ``block_size`` (capped at ``8 * block_size``) so that ``num_streams * window`` active shards fit in half of
+    ``cache_limit`` — keeping the windowed working set resident even on a single node while staying invariant to
+    ``world_size`` for elastic resume.
+    """
+    cache = _cache_of(source)
+    if cache is None:
+        return 64 << 20
+    if cache.mode == "fragment":
+        return 1 << 62
+    bs = cache.block_size
+    streams = MAX_DEFAULT_STREAMS if num_streams is None else max(1, int(num_streams))
+    active = max(1, streams * max(1, int(window)))
+    budget = (cache.cache_limit // 2) // active
+    aligned = (budget // bs) * bs
+    return max(bs, min(8 * bs, aligned))
+
+
+def window_working_set_bytes(
+    layout: ShardLayout | None,
+    shard_bytes: int | None,
+    *,
+    num_streams: int | None = None,
+    window: int = DEFAULT_WINDOW,
+    world_size: int = 1,
+    ranks_per_node: int | None = None,
+) -> int | None:
+    """Active working set in bytes on one node for a windowed order, or ``None`` when unknown."""
+    if layout is None or shard_bytes is None or shard_bytes <= 0 or layout.num_shards <= 0:
+        return None
+    streams = default_num_streams(layout.num_shards) if num_streams is None else max(1, int(num_streams))
+    r_per_node = ranks_per_node if ranks_per_node is not None else (detect_ranks_per_node(world_size) or 1)
+    nodes = max(1, int(world_size) // max(1, int(r_per_node)))
+    streams_per_node = math.ceil(streams / nodes)
+    active = min(layout.num_shards, streams_per_node * max(1, int(window)))
+    return active * int(shard_bytes)
+
+
+def check_windowed_cache_fit(
+    source: Any,
+    layout: ShardLayout | None,
+    shard_bytes: int | None,
+    *,
+    dataset_bytes: int | Callable[[], int | None] | None = None,
+    num_streams: int | None = None,
+    window: int = DEFAULT_WINDOW,
+    world_size: int = 1,
+    ranks_per_node: int | None = None,
+    warn: bool = True,
+    stacklevel: int = 3,
+) -> str | None:
+    """Diagnostic message when a windowed order's active working set exceeds a ``CachedSource``'s ``cache_limit``
+    (and the dataset itself does not fit in cache), else ``None``."""
+    cache = _cache_of(source)
+    if cache is None or cache.mode != "block":
+        return None
+    size = _nbytes(dataset_bytes) if dataset_bytes is not None else source_bytes(source)
+    if size is not None and size <= cache.cache_limit:
+        return None
+    working = window_working_set_bytes(
+        layout,
+        shard_bytes,
+        num_streams=num_streams,
+        window=window,
+        world_size=world_size,
+        ranks_per_node=ranks_per_node,
+    )
+    if working is None or working <= cache.cache_limit:
+        return None
+    msg = (
+        f'shuffle="windowed" active working set ({_human(working)}) exceeds the node cache '
+        f"({_human(cache.cache_limit)} with {_human(cache.block_size)} blocks)"
+    )
+    fix = "lower block_size, shard_bytes, window, or num_streams, or raise cache_limit"
+    if warn:
+        warn_once("shuffle:window-exceeds-cache", msg, fix=fix, stacklevel=stacklevel)
+    return f"{msg}; {fix}"
+
+
 ShardsArg = ShardLayout | Callable[[], ShardLayout | None] | None
 
 
@@ -421,7 +509,9 @@ def resolve_layout(shards: ShardsArg) -> ShardLayout | None:
 __all__ = [
     "SHUFFLE_MODES",
     "ShardLayout",
+    "check_windowed_cache_fit",
     "default_num_streams",
+    "default_shard_bytes",
     "detect_ranks_per_node",
     "directory_bytes",
     "filesystem_type",
@@ -434,5 +524,6 @@ __all__ = [
     "order_key",
     "rank_slot",
     "resolve_shuffle",
+    "window_working_set_bytes",
     "windowed_epoch_order",
 ]

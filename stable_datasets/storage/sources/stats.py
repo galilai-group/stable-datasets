@@ -110,6 +110,11 @@ class CacheStats:
         """Fraction of block lookups served from local disk (0 when nothing was read)."""
         return self.hits / self.lookups if self.lookups else 0.0
 
+    @property
+    def read_amplification(self) -> float:
+        """Upstream bytes fetched per requested byte (0 when nothing was requested; <= 1.0 means no amplification)."""
+        return self.upstream_bytes / self.requested_bytes if self.requested_bytes > 0 else 0.0
+
     def __sub__(self, other: CacheStats) -> CacheStats:
         values = {}
         for f in fields(self):
@@ -128,6 +133,8 @@ class CacheStats:
             f"requested={_mb(self.requested_bytes)}, from cache={_mb(self.cached_bytes)}, "
             f"upstream={_mb(self.upstream_bytes)}, evictions={self.evictions}"
         )
+        if self.requested_bytes > 0:
+            text += f", amp={self.read_amplification:.2f}x"
         if self.coalesced:
             text += f", coalesced={self.coalesced}"
         if self.passthrough_bytes:
