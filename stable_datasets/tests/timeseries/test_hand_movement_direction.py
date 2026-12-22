@@ -7,7 +7,16 @@ from stable_datasets.timeseries import HandMovementDirection
 
 def test_hand_movement_direction_dataset(tmp_path):
     # Test 1: Check the splits and their sizes.
-    ds = HandMovementDirection(split=None, download_dir=str(tmp_path / "downloads"), processed_cache_dir=str(tmp_path))
+    try:
+        ds = HandMovementDirection(
+            split=None,
+            download_dir=str(tmp_path / "downloads"),
+            processed_cache_dir=str(tmp_path),
+        )
+    except RuntimeError as exc:
+        if "Failed to download" in str(exc):
+            pytest.skip(f"upstream HandMovementDirection download failed: {exc}")
+        raise
     assert set(ds) == {"train", "test"}
     train, test = ds["train"], ds["test"]
     assert (len(train), len(test)) == (160, 74)

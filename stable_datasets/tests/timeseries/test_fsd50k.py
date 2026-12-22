@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import urllib.error
 
 import numpy as np
 import pytest
@@ -201,10 +202,13 @@ def test_real_ground_truth_has_the_official_split_sizes(real_metadata):
 
 @pytest.mark.parametrize("split", ["train", "val", "eval"])
 def test_real_split_archive_holds_every_listed_clip(split, real_metadata, remote_file):
-    parts = [
-        remote_file(FSD50K.SOURCE["assets"][name].url)
-        for name, _ in (fsd50k._EVAL_AUDIO if split == "eval" else fsd50k._DEV_AUDIO)
-    ]
+    try:
+        parts = [
+            remote_file(FSD50K.SOURCE["assets"][name].url)
+            for name, _ in (fsd50k._EVAL_AUDIO if split == "eval" else fsd50k._DEV_AUDIO)
+        ]
+    except (TimeoutError, urllib.error.URLError, OSError) as exc:
+        pytest.skip(f"upstream FSD50K archive unreachable: {exc}")
     builder = object.__new__(FSD50K)
     FSD50K.__init__(builder)
     examples = builder._generate_examples(parts, real_metadata["ground_truth"], real_metadata["metadata"], split)

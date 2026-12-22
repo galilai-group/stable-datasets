@@ -7,7 +7,12 @@ from stable_datasets.timeseries import BasicMotions
 
 def test_basic_motions_dataset(tmp_path):
     # Test 1: Check the splits and their sizes.
-    ds = BasicMotions(split=None, download_dir=str(tmp_path / "downloads"), processed_cache_dir=str(tmp_path))
+    try:
+        ds = BasicMotions(split=None, download_dir=str(tmp_path / "downloads"), processed_cache_dir=str(tmp_path))
+    except RuntimeError as exc:
+        if "Failed to download" in str(exc):
+            pytest.skip(f"upstream BasicMotions download failed: {exc}")
+        raise
     assert set(ds) == {"train", "test"}
     train, test = ds["train"], ds["test"]
     assert (len(train), len(test)) == (40, 40)
