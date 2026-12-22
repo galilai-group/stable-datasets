@@ -1,14 +1,6 @@
 Tiny ImageNet
 ==============
 
-.. raw:: html
-
-	 <p style="display: flex; gap: 10px;">
-	 <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-	 <img src="https://img.shields.io/badge/Classes-200-green" alt="Classes: 200">
-	 <img src="https://img.shields.io/badge/Size-64x64-orange" alt="Image Size: 64x64">
-	 </p>
-
 Overview
 --------
 
@@ -49,10 +41,10 @@ Usage Example
 
 		from stable_datasets.images.tiny_imagenet import TinyImagenet
 
-		# First run will download + prepare cache, then return the split as a HF Dataset
+		# First run will download + prepare cache, then return the split as a StableDataset
 		ds = TinyImagenet(split="train")
 
-		# If you omit the split (split=None), you get a DatasetDict with all available splits
+		# If you omit the split (split=None), you get a StableDatasetDict with all available splits
 		ds_all = TinyImagenet(split=None)
 
 		sample = ds[0]
@@ -60,12 +52,6 @@ Usage Example
 
 		# Optional: make it PyTorch-friendly
 		ds_torch = ds.with_format("torch")
-
-Related Datasets
-----------------
-
-- `tiny_imagenet_c` : Corrupted version with common corruptions applied
-- CIFAR variants: smaller benchmarks with similar tasks (see `cifar10`, `cifar100`)
 
 References
 ----------

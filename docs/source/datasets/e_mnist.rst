@@ -1,14 +1,6 @@
 EMNIST
 ======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10--62-green" alt="Classes: 10-62">
-   <img src="https://img.shields.io/badge/Size-28x28-orange" alt="Image Size: 28x28">
-   </p>
-
 Overview
 --------
 

@@ -1,14 +1,6 @@
 Scream dSprites
 ===============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disentangled%20Representation-blue" alt="Task: Disentangled Representation Learning">
-   <img src="https://img.shields.io/badge/Factors-6-green" alt="Latent Factors: 6">
-   <img src="https://img.shields.io/badge/Size-64x64x3-orange" alt="Image Size: 64x64x3">
-   </p>
-
 Overview
 --------
 
@@ -104,27 +96,7 @@ The object is rendered by **pixel inversion** on top of the Scream background.
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.dsprites_scream import DSpritesScream
-
-    # First run will download + prepare cache, then return the split as a HF Dataset
-    ds = DSpritesScream(split="train")
-
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = DSpritesScream(split=None)
-
-    sample = ds[0]
-    print(sample.keys())
-
-    image = sample["image"]
-    factors = sample["label"]
-    factor_values = sample["label_values"]
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``DSpritesScream`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Why No Train/Test Split?
 ------------------------
@@ -138,13 +110,6 @@ Because the dataset is a complete Cartesian product of all factor combinations, 
 - Metric-based disentanglement scores
 - Robustness to structured background textures
 - Controlled interventions on latent variables
-
-Related Datasets
-----------------
-
-- **dSprites**: Original grayscale version
-- **dSprites-Color**: Variant with random object color
-- **dSprites-Noisy**: Variant with random background noise
 
 References
 ----------

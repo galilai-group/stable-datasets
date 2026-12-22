@@ -1,15 +1,6 @@
 BreakHis
 ========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-8-green" alt="Classes: 8">
-   <img src="https://img.shields.io/badge/Image%20Size-700x460-orange" alt="Image Size: 700x460 (74 images 700x456)">
-   <img src="https://img.shields.io/badge/Domain-Histopathology-red" alt="Domain: Histopathology">
-   </p>
-
 Overview
 --------
 

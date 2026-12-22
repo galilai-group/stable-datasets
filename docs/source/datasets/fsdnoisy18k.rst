@@ -1,14 +1,6 @@
 FSDnoisy18k
 ===========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Sound%20Event%20Classification-blue" alt="Task: Sound Event Classification">
-   <img src="https://img.shields.io/badge/Classes-20-green" alt="Classes: 20">
-   <img src="https://img.shields.io/badge/Audio-44.1%20kHz%20mono-orange" alt="Audio: 44.1 kHz mono">
-   </p>
-
 Overview
 --------
 

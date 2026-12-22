@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DATASET_DIRS = ("images", "timeseries", "video", "tabular")
+DATASET_DIRS = ("images", "timeseries", "video")
 TESTS_DIR = "stable_datasets/tests"
 DOCS_DATASETS_DIR = "docs/source/datasets"
 

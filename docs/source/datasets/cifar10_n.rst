@@ -1,14 +1,6 @@
 ﻿CIFAR-10N
 =========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-32x32-orange" alt="Image Size: 32x32">
-   </p>
-
 Overview
 --------
 
@@ -71,15 +63,6 @@ Usage Example
     print(sample["label"], sample["aggre_label"], sample["worse_label"])
     print(sample["random_label1"], sample["random_label2"], sample["random_label3"])
     print(test[0]["aggre_label"])  # None: no human annotations are provided for test images
-
-Related Datasets
-----------------
-
-- :doc:`cifar10`: CIFAR-10 with 10 classes
-- :doc:`cifar100`: CIFAR-100 with 100 fine-grained classes
-- :doc:`cifar10_c`: CIFAR-10-C corruption benchmark
-- :doc:`cifar100_c`: CIFAR-100-C corruption benchmark
-- :doc:`cifar100_n`: CIFAR-100 with real-world human annotations
 
 References
 ----------

@@ -1,14 +1,6 @@
 FSD50K
 ======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Multi--label%20Sound%20Event%20Recognition-blue" alt="Task: Multi-label Sound Event Recognition">
-   <img src="https://img.shields.io/badge/Classes-200-green" alt="Classes: 200">
-   <img src="https://img.shields.io/badge/Audio-44.1%20kHz%20mono-orange" alt="Audio: 44.1 kHz mono">
-   </p>
-
 Overview
 --------
 

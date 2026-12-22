@@ -1,14 +1,6 @@
 Rendered SST2
 =============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Sentiment%20Classification-blue" alt="Task: Sentiment Classification">
-   <img src="https://img.shields.io/badge/Classes-2-green" alt="Classes: 2">
-   <img src="https://img.shields.io/badge/Size-448x448-orange" alt="Image Size: 448x448">
-   </p>
-
 Overview
 --------
 
@@ -86,13 +78,6 @@ Usage Example
 
     # Optional: make it PyTorch-friendly
     train_torch = train_ds.with_format("torch")
-
-Related Datasets
-----------------
-
-- **SST-2 (GLUE)**: Text version of the binary sentiment classification task
-- **CIFAR-10**: Natural image classification dataset also used to evaluate CLIP
-- **Country211**: Geolocation image classification dataset introduced for CLIP evaluation
 
 References
 ----------

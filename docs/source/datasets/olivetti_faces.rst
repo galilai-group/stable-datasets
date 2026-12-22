@@ -44,19 +44,7 @@ Each example contains the following fields:
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import OlivettiFaces
-
-    train_ds = OlivettiFaces(split="train")
-    test_ds = OlivettiFaces(split="test")
-
-    sample = train_ds[0]
-
-    print("Training images:", len(train_ds))
-    print("Testing images:", len(test_ds))
-    print("Image size:", sample["image"].size)
-    print("Identity label:", sample["label"])
+``OlivettiFaces`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Dataset Details
 ---------------
@@ -80,7 +68,6 @@ disjoint.
 A 1-nearest-neighbor classifier achieved 88.75% accuracy on the
 80-image test split (71 correct predictions). This is a basic
 classification validation experiment, not a benchmark claim.
-
 
 References
 ----------

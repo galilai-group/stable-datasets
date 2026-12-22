@@ -1,15 +1,6 @@
 PACS
 ====
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Domain%20Generalization-blue" alt="Task: Domain Generalization">
-   <img src="https://img.shields.io/badge/Classes-7-green" alt="Classes: 7">
-   <img src="https://img.shields.io/badge/Domains-4-purple" alt="Domains: 4">
-   <img src="https://img.shields.io/badge/Size-227x227-orange" alt="Image Size: 227x227">
-   </p>
-
 Overview
 --------
 

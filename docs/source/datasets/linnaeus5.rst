@@ -1,14 +1,6 @@
 Linnaeus 5
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-5-green" alt="Classes: 5">
-   <img src="https://img.shields.io/badge/Size-256x256-orange" alt="Image Size: 256x256">
-   </p>
-
 Overview
 --------
 
@@ -43,26 +35,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.linnaeus5 import Linnaeus5
-
-    # First run will download + prepare cache, then return the split as a HF Dataset
-    ds_train = Linnaeus5(split="train")
-    ds_test = Linnaeus5(split="test")
-
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = Linnaeus5(split=None)
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label"}
-    print(f"Label: {sample['label']}") # e.g., 0 (Berry)
-
-    # Optional: make it PyTorch-friendly
-    ds_train_torch = ds_train.with_format("torch")
-    ds_test_torch = ds_test.with_format("torch")
+``Linnaeus5`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

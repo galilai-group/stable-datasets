@@ -1,5 +1,3 @@
-:orphan:
-
 Volume storage: chunked 3D volumes
 ==================================
 
@@ -16,5 +14,5 @@ chunks it intersects.
     loader = ds.decode_loader(2, sampler=Foreground(classes=[2], p=0.33), shuffle=True)
 
 ``examples/volumes.py`` runs decode-only batches on synthetic data. GPU gather and nvcomp helpers are on
-``stable_datasets.codecs``. Masked 3D pretraining pipelines live in
+``stable_datasets.codecs`` (see :doc:`decode_loading`). Masked 3D pretraining pipelines live in
 `stable-pretraining <https://github.com/sami-bg/stable-SSL>`_.

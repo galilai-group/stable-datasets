@@ -1,14 +1,6 @@
 Malaria Cell Images
 ===================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Cell%20Classification-blue" alt="Task: Cell Classification">
-   <img src="https://img.shields.io/badge/Classes-2-green" alt="Classes: 2">
-   <img src="https://img.shields.io/badge/Domain-Microscopy-orange" alt="Domain: Microscopy">
-   </p>
-
 Overview
 --------
 
@@ -137,7 +129,8 @@ training and validation, producing optimistic results. Group by the provided
 by ``source_image_id`` is weaker because a patient can contribute multiple images.
 
 For example, hold out 20% of the patient identifiers using
-`GroupShuffleSplit <https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html>`_:
+`GroupShuffleSplit <https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html>`_
+(``pip install scikit-learn``):
 
 .. code-block:: python
 

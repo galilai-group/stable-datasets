@@ -1,14 +1,6 @@
 KITTI Distance
 ==============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-4-green" alt="Classes: 4">
-   <img src="https://img.shields.io/badge/Size-375x1242x3-orange" alt="Image Size: ~375x1242x3">
-   </p>
-
 Overview
 --------
 KITTI Distance asks how far away the closest vehicle (car, van or truck) is in a single front-camera frame from the

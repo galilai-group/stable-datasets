@@ -1,14 +1,6 @@
 Brain Tumor MRI
 ===============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-4-green" alt="Classes: 4">
-   <img src="https://img.shields.io/badge/Size-Varies-orange" alt="Image Size: Varies">
-   </p>
-
 Overview
 --------
 
@@ -42,16 +34,7 @@ Each example ``ds[i]`` is a dictionary with these keys:
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import BrainTumorMRI
-
-    ds_train = BrainTumorMRI(split="train")
-    ds_test = BrainTumorMRI(split="test")
-
-    sample = ds_train[0]
-    image = sample["image"].convert("RGB").resize((224, 224))
-    print(sample["label"])
+``BrainTumorMRI`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

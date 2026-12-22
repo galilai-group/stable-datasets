@@ -1,14 +1,6 @@
 DeepWeeds
 =========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Weed%20Species%20Classification-blue" alt="Task: Weed Species Classification">
-   <img src="https://img.shields.io/badge/Classes-9-green" alt="Classes: 9">
-   <img src="https://img.shields.io/badge/Domain-Agriculture-orange" alt="Domain: Agriculture">
-   </p>
-
 Overview
 --------
 
