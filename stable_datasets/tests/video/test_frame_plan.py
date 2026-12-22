@@ -91,3 +91,31 @@ def test_a_clean_last_batch_and_other_devices_are_left_alone(pending):
     assert len(pending) == 1
     finish_deferred_h264("cuda:0")
     assert not pending
+
+
+def test_jpeg_clip_batch_geometry_defaults_and_clip_geometry():
+    from stable_datasets.codecs.video_decode import JpegClipBatch, _jpeg_clip_geometry
+
+    minimal = JpegClipBatch(frames=None)
+    assert minimal.scales is None and minimal.origins is None
+    plan = SimpleNamespace(
+        clip=np.arange(6).reshape(2, 3),
+        record=np.array([0, 1], np.int64),
+        spatial_boxes=np.array([[10, 20, 64, 64], [16, 0, 48, 80]], np.int64),
+    )
+    planner = SimpleNamespace(
+        records=SimpleNamespace(
+            meta={
+                "h": np.array([64, 48], np.int64),
+                "w": np.array([64, 80], np.int64),
+                "mcu_h": np.array([8, 16], np.int64),
+                "mcu_w": np.array([8, 16], np.int64),
+            }
+        )
+    )
+    origins, boxes, channels, scales, full_shapes = _jpeg_clip_geometry(plan, planner)
+    np.testing.assert_array_equal(origins, [[8, 16], [16, 0]])
+    np.testing.assert_array_equal(boxes, plan.spatial_boxes)
+    np.testing.assert_array_equal(channels, [3, 3])
+    np.testing.assert_array_equal(scales, [1, 1])
+    np.testing.assert_array_equal(full_shapes, [[64, 64], [48, 80]])

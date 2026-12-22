@@ -134,3 +134,15 @@ def test_a_batch_is_allocated_in_shared_memory_only_inside_a_worker_and_only_whe
     assert not handoff_empty((4, 3), torch.float32).is_shared()
     loader = torch.utils.data.DataLoader(_SharedProbe(), batch_size=None, num_workers=1)
     assert list(loader) == [[True, False]] * 2
+
+
+def test_read_into_preallocated_out_buffer_matches_fresh_read(tmp_path):
+    arrays = _arrays(lengths=[30, 80, 50, 200])
+    pack = series_pack(_dataset(tmp_path, arrays), "x")
+    rows = np.array([0, 1, 2, 3])
+    starts = np.array([0, 20, 10, 50])
+    expect, _ = pack.read(rows, starts, 64, pad_value=-3.0)
+    out = torch.full((4, 64, 3), 99.0, dtype=torch.float32)
+    got, _ = pack.read(rows, starts, 64, pad_value=-3.0, out=out)
+    assert got is out
+    torch.testing.assert_close(got, expect, rtol=0, atol=0)
