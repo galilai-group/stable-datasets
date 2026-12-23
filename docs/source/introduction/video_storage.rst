@@ -1,5 +1,3 @@
-:orphan:
-
 Video storage: MP4 or JPEG
 ==========================
 

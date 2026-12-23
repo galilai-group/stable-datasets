@@ -1,14 +1,6 @@
 Fashion-MNIST
 =============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-28x28-orange" alt="Image Size: 28x28">
-   </p>
-
 Overview
 --------
 
@@ -43,30 +35,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.fashion_mnist import FashionMNIST
-
-    # First run will download + prepare cache, then return the split as a HF Dataset
-    ds = FashionMNIST(split="train")
-
-    # If you omit the split (split=None), you get a DatasetDict with all available splits
-    ds_all = FashionMNIST(split=None)
-
-    sample = ds[0]
-    print(sample.keys())  # {"image", "label"}
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
-
-Related Datasets
-----------------
-
-- **MNIST**: Original handwritten digit dataset with the same dimensions
-- **KMNIST**: Kuzushiji-MNIST, a drop-in replacement with Japanese characters
-- **EMNIST**: Extended MNIST with letters and digits
+``FashionMNIST`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

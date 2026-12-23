@@ -1,15 +1,6 @@
 ImageNet-A
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Robustness%20Evaluation-blue" alt="Task: Robustness Evaluation">
-   <img src="https://img.shields.io/badge/Classes-200-green" alt="Classes: 200">
-   <img src="https://img.shields.io/badge/Size-Variable-orange" alt="Image Size: Variable">
-   <img src="https://img.shields.io/badge/Split-Test%20only-red" alt="Split: Test only">
-   </p>
-
 Overview
 --------
 
@@ -102,7 +93,7 @@ Usage Example
     # First run will download + prepare cache, then return the split
     ds = ImageNetA(split="test")
 
-    # If you omit the split (split=None), you get a DatasetDict with the single "test" split
+    # If you omit the split (split=None), you get a StableDatasetDict with the single "test" split
     ds_all = ImageNetA(split=None)
 
     sample = ds[0]
@@ -137,13 +128,6 @@ Usage Example
             correct += int(prediction == sample["label"])
 
     print(f"Top-1 accuracy: {correct / len(ds):.2%}")
-
-Related Datasets
-----------------
-
-- :doc:`tiny_imagenet_c`: Common corruptions applied to Tiny ImageNet
-- :doc:`cifar10_c`: Common corruptions applied to CIFAR-10
-- :doc:`cifar100_c`: Common corruptions applied to CIFAR-100
 
 References
 ----------

@@ -1,15 +1,6 @@
 Semeion
 =======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Handwritten%20Digit%20Classification-blue" alt="Task: Handwritten Digit Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-16x16-orange" alt="Image Size: 16x16">
-   <img src="https://img.shields.io/badge/Images-1593-purple" alt="Total Images: 1593">
-   </p>
-
 Overview
 --------
 
@@ -104,9 +95,6 @@ containing the following fields:
 
 Each example contains exactly one image and one class label.
 
-The dataset is configured with ``supervised_keys=("image", "label")``,
-allowing it to be used in supervised classification pipelines.
-
 Usage Example
 -------------
 
@@ -197,7 +185,6 @@ to inspect its dimensions and pixel values.
     if __name__ == "__main__":
         main()
 
-
 Implementation Details
 ----------------------
 
@@ -220,18 +207,6 @@ permutation of example indices and selects the appropriate
 indices for the requested split.
 
 Each example is returned with an image and an integer label.
-
-Related Datasets
-----------------
-
-- **MNIST**: A widely used handwritten digit recognition dataset
-  containing grayscale images of digits from 0 to 9.
-
-- **USPS**: A handwritten digit dataset containing 16x16 grayscale
-  digit images.
-
-- **EMNIST**: An extension of MNIST containing handwritten digits
-  and letters.
 
 References
 ----------

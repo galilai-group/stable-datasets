@@ -3,7 +3,7 @@
 Usage:
     python .github/scripts/check_new_datasets.py --base <sha> [--head <sha>]
 
-For each new module under ``stable_datasets/{images,timeseries,video,tabular}/``:
+For each new module under ``stable_datasets/{images,timeseries,video}/``:
 
 - a test file under ``stable_datasets/tests/`` imports it (or a class from it),
 - each builder class in it is mentioned on a page under ``docs/source/datasets/``,

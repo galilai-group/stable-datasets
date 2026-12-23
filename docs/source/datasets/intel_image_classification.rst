@@ -93,7 +93,6 @@ Source
 * Original dataset: https://www.kaggle.com/datasets/puneet6060/intel-image-classification
 * Download: https://www.kaggle.com/api/v1/datasets/download/puneet6060/intel-image-classification
 
-
 Class mapping
 -------------
 

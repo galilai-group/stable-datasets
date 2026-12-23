@@ -1,15 +1,6 @@
 CINIC-10
 ========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-32x32-orange" alt="Image Size: 32x32">
-   <img src="https://img.shields.io/badge/License-CC%20BY%204.0-lightgrey" alt="License: CC BY 4.0">
-   </p>
-
 Overview
 --------
 
@@ -48,15 +39,7 @@ About 0.1% of the ImageNet-derived images are grayscale in the release; the load
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import CINIC10
-
-    ds_train = CINIC10(split="train")
-    ds_test = CINIC10(split="test")
-
-    sample = ds_train[0]
-    print(sample.keys())  # {"image", "label", "origin"}
+``CINIC10`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

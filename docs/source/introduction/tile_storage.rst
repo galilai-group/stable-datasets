@@ -1,5 +1,3 @@
-:orphan:
-
 Tile storage: slides as a grid of tiles
 =======================================
 

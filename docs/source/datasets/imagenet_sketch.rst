@@ -1,15 +1,6 @@
 ImageNet-Sketch
 ===============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-1000-green" alt="Classes: 1000">
-   <img src="https://img.shields.io/badge/Size-50%2C889-orange" alt="Size: 50,889">
-   <img src="https://img.shields.io/badge/Domain-Sketches-red" alt="Domain: Sketches">
-   </p>
-
 Overview
 --------
 
@@ -94,13 +85,6 @@ Usage Example
             logits = model(batch["image"])
             correct += (logits.argmax(dim=1) == batch["label"]).sum().item()
     print(f"Top-1 accuracy: {correct / len(ds):.2%}")
-
-Related Datasets
-----------------
-
-- :doc:`imagenet_v2`: A fresh ImageNet-1K test set for natural distribution shift
-- :doc:`tiny_imagenet_c`: Tiny ImageNet with synthetic common corruptions
-- :doc:`cifar10_c`: CIFAR-10 with synthetic common corruptions
 
 References
 ----------

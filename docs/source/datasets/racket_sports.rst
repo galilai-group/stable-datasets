@@ -1,15 +1,6 @@
 RacketSports
 ============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Classification-blue" alt="Task: Classification">
-   <img src="https://img.shields.io/badge/Classes-4-green" alt="Classes: 4">
-   <img src="https://img.shields.io/badge/Channels-6-orange" alt="Channels: 6">
-   <img src="https://img.shields.io/badge/Length-30-purple" alt="Length: 30">
-   </p>
-
 Overview
 --------
 
@@ -52,15 +43,7 @@ Data Structure
 Usage Example
 -------------
 
-.. code-block:: python
-
-    import numpy as np
-    from stable_datasets.timeseries import RacketSports
-
-    train = RacketSports(split="train")
-    sample = train[0]
-    x = np.asarray(sample["series"])  # (30, 6)
-    print(x.shape, train.features["label"].names[sample["label"]])
+``RacketSports`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

@@ -34,14 +34,13 @@ FULL_SHARDS = 8
 # Changing these can affect every test.
 FULL_RUN_FILES = {
     "pyproject.toml",
-    "setup.cfg",
     "setup.py",
     ".github/workflows/testing.yaml",
     ".github/scripts/select_tests.py",
     ".github/scripts/dataset_files.py",
 }
 # Changing these can't affect any test.
-NO_TEST_PREFIXES = ("docs/", "examples/", "profiling/", ".github/")
+NO_TEST_PREFIXES = ("docs/", "examples/", ".github/")
 NO_TEST_FILES = {
     ".gitignore",
     ".gitattributes",

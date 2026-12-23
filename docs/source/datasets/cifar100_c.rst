@@ -1,15 +1,6 @@
 CIFAR-100-C
 ===========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Robustness%20Evaluation-blue" alt="Task: Robustness Evaluation">
-   <img src="https://img.shields.io/badge/Classes-100-green" alt="Classes: 100">
-   <img src="https://img.shields.io/badge/Size-32x32-orange" alt="Image Size: 32x32">
-   <img src="https://img.shields.io/badge/Corruptions-19-red" alt="Corruptions: 19">
-   </p>
-
 Overview
 --------
 
@@ -110,15 +101,6 @@ Usage Example
     # Evaluate robustness on CIFAR-100-C
     test_data = CIFAR100C(split="test")
     # ... evaluate on corrupted images ...
-
-Related Datasets
-----------------
-
-- :doc:`cifar100`: Original clean CIFAR-100 dataset for training
-- :doc:`cifar10`: Simplified version with 10 classes
-- :doc:`cifar10_c`: Corrupted version of CIFAR-10 for robustness evaluation
-- :doc:`cifar10_n`: CIFAR-10 with real-world human annotations
-- :doc:`cifar100_n`: CIFAR-100 with real-world human annotations
 
 References
 ----------

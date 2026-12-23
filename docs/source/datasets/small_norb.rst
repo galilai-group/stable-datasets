@@ -1,14 +1,6 @@
 SmallNORB
 =========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disentangled%20Representation-blue" alt="Task: Disentangled Representation Learning">
-   <img src="https://img.shields.io/badge/Factors-5-green" alt="Latent Factors: 5">
-   <img src="https://img.shields.io/badge/Size-96x96-orange" alt="Image Size: 96x96">
-   </p>
-
 Overview
 --------
 
@@ -95,30 +87,7 @@ When accessing an example using ``ds[i]``, you will receive a dictionary with th
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-    from stable_datasets.images.smallnorb import SmallNORB
-
-    # Load training split
-    ds = SmallNORB(split="train")
-    ds_test = SmallNORB(split="test")
-
-    # Load both splits
-    ds_all = SmallNORB(split=None)
-
-    sample = ds[0]
-    print(sample.keys())
-
-    left_image = sample["left_image"]
-    right_image = sample["right_image"]
-    label = sample["label"]
-
-    category, instance, elevation, azimuth, lighting = label
-
-    # Optional: make it PyTorch-friendly
-    ds_torch = ds.with_format("torch")
+``SmallNORB`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

@@ -1,14 +1,6 @@
 MedMNIST
 ========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Biomedical%20Image%20Classification-blue" alt="Task: Biomedical Image Classification">
-   <img src="https://img.shields.io/badge/Variants-2D%20%2B%203D-green" alt="Variants: 2D + 3D">
-   <img src="https://img.shields.io/badge/Size-28x28%20%2F%2028x28x28-orange" alt="Image Size: 28x28 / 28x28x28">
-   </p>
-
 Overview
 --------
 

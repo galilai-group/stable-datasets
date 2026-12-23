@@ -46,20 +46,7 @@ Each example has these fields:
 Usage Example
 -------------
 
-.. code-block:: python
-
-   from stable_datasets.images import GTSRB
-
-   train = GTSRB(split="train")
-   test = GTSRB(split="test")
-
-   print(len(train))  # 39209
-   print(len(test))   # 12630
-
-   sample = train[0]
-   print(sample.keys())
-   print(sample["image"].size)
-   print(sample["label"])
+``GTSRB`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Source and License
 ------------------

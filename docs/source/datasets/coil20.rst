@@ -38,15 +38,7 @@ Each ``ds[i]`` returns:
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import COIL20
-
-    ds = COIL20(split="train")
-    print(len(ds))  # 1440
-
-    sample = ds[0]
-    print(sample["image"].size, sample["label"], sample["view_id"])
+``COIL20`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 License and Terms of Use
 ------------------------

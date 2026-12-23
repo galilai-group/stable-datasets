@@ -1,14 +1,6 @@
 USPS
 ====
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Digit%20Classification-blue" alt="Task: Digit Classification">
-   <img src="https://img.shields.io/badge/Classes-10-green" alt="Classes: 10">
-   <img src="https://img.shields.io/badge/Size-16x16-orange" alt="Image Size: 16x16">
-   </p>
-
 Overview
 --------
 
@@ -90,13 +82,6 @@ platforms that use multiprocessing with the spawn start method.
 
     if __name__ == "__main__":
         main()
-
-Related Datasets
-----------------
-
-- **MNIST**: Handwritten digit recognition with 28 x 28 grayscale images.
-- **EMNIST**: Handwritten character recognition, including letters and digits.
-- **SVHN**: Digit recognition using natural images of house numbers.
 
 References
 ----------

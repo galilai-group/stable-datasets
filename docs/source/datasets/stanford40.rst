@@ -1,14 +1,6 @@
 Stanford40
 ==========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Action%20Classification-blue" alt="Task: Action Classification">
-   <img src="https://img.shields.io/badge/Classes-40-green" alt="Classes: 40">
-   <img src="https://img.shields.io/badge/Size-Variable-orange" alt="Image Size: Variable">
-   </p>
-
 Overview
 --------
 
@@ -96,12 +88,6 @@ platforms that use multiprocessing with the spawn start method.
 Images have variable sizes. Apply suitable resizing or cropping before
 stacking them into training batches.
 
-Related Datasets
-----------------
-
-- **PASCAL VOC Action Images**: Human action classification in still images.
-- **PPMI**: Images of people playing or holding musical instruments.
-
 References
 ----------
 
@@ -116,7 +102,6 @@ The official dataset page does not publish a license or terms of use. The
 images were collected from the web, so copyright remains with the original
 owners. Check with the data provider for applicable use terms, and cite the
 paper below when using the dataset.
-
 
 Citation
 --------

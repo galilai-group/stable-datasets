@@ -1,14 +1,6 @@
 AWA2
 ====
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Zero--Shot%20Learning-blue" alt="Task: Zero-Shot Learning">
-   <img src="https://img.shields.io/badge/Classes-50-green" alt="Classes: 50">
-   <img src="https://img.shields.io/badge/Animals-50%20Species-purple" alt="Animals: 50 Species">
-   </p>
-
 Overview
 --------
 

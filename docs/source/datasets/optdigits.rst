@@ -42,19 +42,7 @@ Each example contains the following fields:
 Usage Example
 -------------
 
-.. code-block:: python
-
-    from stable_datasets.images import Optdigits
-
-    train_ds = Optdigits(split="train")
-    test_ds = Optdigits(split="test")
-
-    sample = train_ds[0]
-
-    print("Training samples:", len(train_ds))
-    print("Testing samples:", len(test_ds))
-    print("Image size:", sample["image"].size)
-    print("Digit label:", sample["label"])
+``Optdigits`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 Dataset Details
 ---------------
@@ -83,7 +71,6 @@ entries in the original UCI training and test files.
 A 1-nearest-neighbor classifier achieved 97.89% accuracy on the
 1,797-sample test split (1,759 correct predictions). This is a basic
 classification validation experiment, not a benchmark claim.
-
 
 References
 ----------

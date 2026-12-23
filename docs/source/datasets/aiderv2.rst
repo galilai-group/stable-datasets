@@ -1,14 +1,6 @@
 AIDERv2
 =======
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disaster%20Image%20Classification-blue" alt="Task: Disaster Image Classification">
-   <img src="https://img.shields.io/badge/Classes-4-green" alt="Classes: 4">
-   <img src="https://img.shields.io/badge/Size-Variable-orange" alt="Image Size: Variable">
-   </p>
-
 Overview
 --------
 
@@ -67,25 +59,7 @@ Class Labels
 Usage Example
 -------------
 
-**Basic Usage**
-
-.. code-block:: python
-
-   from stable_datasets.images.aiderv2 import AIDERv2
-
-   # Load individual splits
-   train_ds = AIDERv2(split="train")
-   val_ds = AIDERv2(split="validation")
-   test_ds = AIDERv2(split="test")
-
-   sample = train_ds[0]
-   print(sample.keys())  # {"image", "label"}
-
-   # Inspect class names
-   print(train_ds.info.features["label"].names)
-
-   # Optional: make it PyTorch-friendly
-   train_torch = train_ds.with_format("torch")
+``AIDERv2`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

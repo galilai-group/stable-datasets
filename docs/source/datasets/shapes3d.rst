@@ -1,14 +1,6 @@
 Shapes3D
 ========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Disentangled%20Representation-blue" alt="Task: Disentangled Representation Learning">
-   <img src="https://img.shields.io/badge/Factors-6-green" alt="Latent Factors: 6">
-   <img src="https://img.shields.io/badge/Size-64x64-orange" alt="Image Size: 64x64">
-   </p>
-
 Overview
 --------
 

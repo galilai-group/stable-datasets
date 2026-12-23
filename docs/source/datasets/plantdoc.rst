@@ -1,14 +1,6 @@
 PlantDoc
 ========
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Plant%20Disease%20Classification-blue" alt="Task: Plant Disease Classification">
-   <img src="https://img.shields.io/badge/Classes-28-green" alt="Classes: 28">
-   <img src="https://img.shields.io/badge/Domain-Agriculture-orange" alt="Domain: Agriculture">
-   </p>
-
 Overview
 --------
 

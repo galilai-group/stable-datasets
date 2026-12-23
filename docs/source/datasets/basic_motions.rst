@@ -1,15 +1,6 @@
 BasicMotions
 ============
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Classification-blue" alt="Task: Classification">
-   <img src="https://img.shields.io/badge/Classes-4-green" alt="Classes: 4">
-   <img src="https://img.shields.io/badge/Channels-6-orange" alt="Channels: 6">
-   <img src="https://img.shields.io/badge/Length-100-purple" alt="Length: 100">
-   </p>
-
 Overview
 --------
 
@@ -51,15 +42,7 @@ Data Structure
 Usage Example
 -------------
 
-.. code-block:: python
-
-    import numpy as np
-    from stable_datasets.timeseries import BasicMotions
-
-    train = BasicMotions(split="train")
-    sample = train[0]
-    x = np.asarray(sample["series"])  # (100, 6)
-    print(x.shape, train.features["label"].names[sample["label"]])
+``BasicMotions`` loads like every other dataset; see :doc:`Getting Started <index>`.
 
 References
 ----------

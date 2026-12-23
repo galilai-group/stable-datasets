@@ -1,14 +1,6 @@
 Rock Paper Scissor
 ==================
 
-.. raw:: html
-
-   <p style="display: flex; gap: 10px;">
-   <img src="https://img.shields.io/badge/Task-Image%20Classification-blue" alt="Task: Image Classification">
-   <img src="https://img.shields.io/badge/Classes-3-green" alt="Classes: 3">
-   <img src="https://img.shields.io/badge/License-CC%20BY%202.0-yellow" alt="License: CC BY 2.0">
-   </p>
-
 Overview
 --------
 
@@ -117,8 +109,3 @@ Citation
         url={https://laurencemoroney.com/datasets.html}
     }
 
-Related Datasets
-----------------
-
-- Hand gesture recognition datasets
-- Sign language datasets
