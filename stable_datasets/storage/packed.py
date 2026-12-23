@@ -49,6 +49,9 @@ def image_session(
     storage_options: dict | None = None,
     source_options: dict | None = None,
     cache_dir: str | None = None,
+    cache_limit: int | str | None = None,
+    block_size: int | str | None = None,
+    cache_eviction: str | None = None,
     cache_options: dict | None = None,
     shuffle_options: dict | None = None,
     **kwargs,
@@ -56,13 +59,20 @@ def image_session(
     """A decode session over the restart-coded JPEG ``column``.
 
     It samples ``rows`` (physical rows; default every row of the dataset's view) with their ``tissue`` fractions, if
-    given. ``remote`` is where :func:`stage_pack` put the pack. ``cache_dir`` is a node-local block cache.
+    given. ``remote`` is where :func:`stage_pack` put the pack. ``cache_dir`` is a node-local block cache, tuned by
+    ``cache_limit``, ``block_size``, ``cache_eviction`` (``"auto"``, ``"lru"``, or ``"pin"``), and ``cache_options``.
     ``shuffle`` is ``False``, ``True`` / ``"uniform"``, ``"windowed"`` or ``"auto"``.
     """
     from ..codecs import RestartJpeg
     from ..loading.decode_loader import DecodeSession
-    from ..loading.locality import layout_from_records, source_bytes
-    from ..loading.sampling import SamplingIndex, coerce_sampler
+    from ..loading.locality import (
+        DEFAULT_WINDOW,
+        check_windowed_cache_fit,
+        default_shard_bytes,
+        layout_from_records,
+        source_bytes,
+    )
+    from ..loading.sampling import EpochSampler, SamplingIndex, coerce_sampler
     from .sources import CachedSource, open_source
 
     del kwargs
@@ -87,19 +97,27 @@ def image_session(
     )
     remote_args = {} if remote is None else {"store": store, "storage_options": storage_options}
     source = open_source(records.files, **remote_args, **(source_options or {}))
+    explicit_cache = {
+        k: v
+        for k, v in (("cache_limit", cache_limit), ("block_size", block_size), ("eviction", cache_eviction))
+        if v is not None
+    }
     if cache_dir is not None:
-        source = CachedSource(source, cache_dir, **(cache_options or {}))
-    elif cache_options:
-        raise TypeError("cache_options needs cache_dir")
+        merged_cache = dict(cache_options or {})
+        overlap = set(explicit_cache) & set(merged_cache)
+        if overlap:
+            raise TypeError(f"pass {', '.join(sorted(overlap))} directly or in cache_options, not both")
+        merged_cache.update(explicit_cache)
+        source = CachedSource(source, cache_dir, **merged_cache)
+    elif cache_options or explicit_cache:
+        raise TypeError("cache_limit, block_size, cache_eviction and cache_options need cache_dir")
     options = dict(shuffle_options or {})
     shard_bytes = options.pop("shard_bytes", None)
     if shard_bytes is None:
-        shard_bytes = (
-            1 << 62
-            if getattr(source, "mode", None) == "fragment"
-            else 8 * getattr(source, "block_size", 8 << 20)
-            if isinstance(source, CachedSource)
-            else 64 << 20
+        shard_bytes = default_shard_bytes(
+            source,
+            num_streams=options.get("num_streams"),
+            window=options.get("window", DEFAULT_WINDOW),
         )
     resolved = coerce_sampler(
         sampler,
@@ -115,7 +133,25 @@ def image_session(
         dataset_bytes=lambda: source_bytes(source),
         **options,
     )
-    return DecodeSession(RestartJpeg(dct_scale=dct_scale or "1/1"), records, index, source, resolved, column)
+    if isinstance(resolved, EpochSampler) and resolved.order == "windowed":
+        check_windowed_cache_fit(
+            source,
+            resolved.layout,
+            shard_bytes,
+            num_streams=resolved.num_streams,
+            window=resolved.window,
+            world_size=resolved.world_size,
+            ranks_per_node=resolved.ranks_per_node,
+        )
+    return DecodeSession(
+        RestartJpeg(dct_scale=dct_scale or "1/1"),
+        records,
+        index,
+        source,
+        resolved,
+        column,
+        shard_bytes=shard_bytes,
+    )
 
 
 def stage_pack(dataset, column: str, dest: str, *, store=None, storage_options: dict | None = None, **options):

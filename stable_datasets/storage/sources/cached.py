@@ -1,15 +1,17 @@
 """``CachedSource``: a node-wide, crash-safe block cache in front of any ``ByteSource``.
 
     remote = ObjectSource(["s3://bucket/pack.bin"])
-    source = CachedSource(remote, "/nvme/sds-cache", cache_limit="500GB")          # blocks of 8 MiB, LRU, shared by every process
+    source = CachedSource(remote, "/nvme/sds-cache", cache_limit="500GB")          # auto block_size (<= 4 MiB), shared by every process
     buf, start = source.read_ranges(fid, offset, size)                              # same contract as the upstream
 
 Reads of the same bytes are served from local disk after the first time, by every process of the node (DataLoader
 workers, ranks) through one cache directory: no ``/dev/shm`` segments, no daemon, no state in memory shared between
 processes. Two modes:
 
-* ``mode="block"`` (default). The unit is a block of ``block_size`` bytes (8 MiB; 4-16 MiB is the useful range) of a
-  file, keyed by ``(file, block index)``. A read fetches only the blocks its ranges touch, then serves them from disk.
+* ``mode="block"`` (default). The unit is a block of ``block_size`` bytes (auto-sized power-of-two up to 4 MiB so at
+  least 128 blocks fit within ``cache_limit``) of a file, keyed by ``(file, block index)``. A read fetches only the
+  blocks its ranges touch, then serves them from disk. With ``eviction="auto"`` (default), sparse misses that thrash a
+  bounded cache bypass block fills and read exact ranges upstream to avoid read amplification.
 * ``mode="fragment"``: the unit is a whole file (a Lance fragment, a pack). A read of a file that is not local yet is
   served straight from the upstream, so training never waits for a download, while a background thread copies the whole
   file; once it is local every later read is a hit. Use it for progressive warm-up of 50 GB-1 TB datasets with
@@ -51,6 +53,7 @@ import threading
 import time
 import uuid
 import weakref
+from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 
@@ -58,19 +61,30 @@ import numpy as np
 
 from ...core.fallbacks import warn_once
 from ._util import MiB, fmt_bytes, forget_runtime_after_fork
-from .ranges import as_ranges
+from .ranges import as_ranges, coalesce
 from .stats import CacheStats
 
 
 MARKER = ".sds-block-cache"
 FORMAT = 1
 MIN_BLOCK_SIZE = 4096
-DEFAULT_BLOCK_SIZE = 8 * MiB
+DEFAULT_BLOCK_SIZE = 4 * MiB
+MIN_CACHE_BLOCKS = 128
+READ_THROUGH_GAP = 16 * 1024
+EVICTION_POLICIES = ("auto", "lru", "pin")
+_MAX_GHOST_KEYS = 65_536
 OWNER = "stable_datasets.CachedSource"
 FULL = -1  # the unit index of a whole file (fragment mode)
 
 _UNITS = {"": 1, "B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12, "KIB": 1 << 10, "MIB": MiB}
 _UNITS |= {"GIB": 1 << 30, "TIB": 1 << 40, "K": 1 << 10, "M": MiB, "G": 1 << 30, "T": 1 << 40}
+
+
+def default_block_size(cache_limit: int) -> int:
+    """Power-of-two block size in ``[MIN_BLOCK_SIZE, DEFAULT_BLOCK_SIZE]`` that keeps at least
+    ``MIN_CACHE_BLOCKS`` blocks in the cache so a bounded cache holds a working set instead of thrashing."""
+    target = min(DEFAULT_BLOCK_SIZE, max(MIN_BLOCK_SIZE, int(cache_limit) // MIN_CACHE_BLOCKS))
+    return 1 << (target.bit_length() - 1)
 
 
 def parse_bytes(value: int | float | str) -> int:
@@ -137,6 +151,76 @@ class _Counters:
             return {name: getattr(self, name) for name in self.FIELDS}
 
 
+class _ThrashGuard:
+    """Detects when LRU eviction is causing net read amplification (re-fetching recently evicted blocks with sparse
+    reads) and temporarily switches misses to exact range read-through, re-probing periodically if locality returns."""
+
+    def __init__(self, cache_limit: int):
+        self.cache_limit = max(1, int(cache_limit))
+        self.lock = threading.Lock()
+        self.ghost: OrderedDict[str, None] = OrderedDict()
+        self.bypass = False
+        self.ema_fill = 0.0
+        self.ema_useful = 0.0
+        self.ghost_hits = 0
+        self.bypass_bytes = 0
+
+    def record_evicted(self, paths: Iterable[str]) -> None:
+        with self.lock:
+            for path in paths:
+                self.ghost[path] = None
+                self.ghost.move_to_end(path)
+            while len(self.ghost) > _MAX_GHOST_KEYS:
+                self.ghost.popitem(last=False)
+
+    def observe_admit(self, missing_paths: Iterable[str], fill_bytes: int, useful_bytes: int) -> bool:
+        """Record an admitting read. Returns True when this read tripped into bypass mode."""
+        with self.lock:
+            hits = 0
+            for p in missing_paths:
+                if p in self.ghost:
+                    hits += 1
+            step = max(fill_bytes, useful_bytes)
+            if step > 0:
+                decay = 0.5 ** (step / self.cache_limit)
+                self.ema_fill = self.ema_fill * decay + fill_bytes
+                self.ema_useful = self.ema_useful * decay + useful_bytes
+                if hits:
+                    self.ghost_hits += hits
+                elif self.ema_fill <= 1.5 * max(self.ema_useful, 1.0):
+                    self.ghost_hits = 0
+            if not self.bypass and self.ghost_hits >= 4 and self.ema_fill > 2.0 * max(self.ema_useful, 1.0):
+                self.bypass = True
+                self.bypass_bytes = 0
+                return True
+            return False
+
+    def should_bypass(self, miss_useful: int, miss_block_bytes: int) -> bool:
+        with self.lock:
+            if not self.bypass:
+                return False
+            # Dense reads (e.g. sequential whole-block workload) or periodic re-probe resume admission.
+            if miss_block_bytes > 0 and miss_useful * 2 >= miss_block_bytes:
+                self._resume_locked()
+                return False
+            if self.bypass_bytes >= 4 * self.cache_limit:
+                self._resume_locked()
+                return False
+            return True
+
+    def record_bypass(self, nbytes: int) -> None:
+        with self.lock:
+            self.bypass_bytes += int(nbytes)
+
+    def _resume_locked(self) -> None:
+        self.bypass = False
+        self.ghost.clear()
+        self.ghost_hits = 0
+        self.ema_fill = 0.0
+        self.ema_useful = 0.0
+        self.bypass_bytes = 0
+
+
 _instances: weakref.WeakSet[CachedSource] = weakref.WeakSet()
 
 
@@ -155,7 +239,13 @@ class CachedSource:
             stay within it. Default: 80% of the free space of the file system (for ``/dev/shm``, of its free memory).
             In-flight downloads add at most one block (or fragment) per downloading thread on top.
         mode: ``"block"`` or ``"fragment"`` (see the module docstring).
-        block_size: bytes per block in block mode (default 8 MiB; at least 4096).
+        block_size: bytes per block in block mode (``int`` or ``"4MB"``; at least 4096). Default ``None`` picks a
+            power-of-two size up to 4 MiB that fits at least 64 blocks in ``cache_limit`` so bounded caches do not
+            thrash on oversized blocks.
+        eviction: how misses behave once ``cache_limit`` is full (block mode):
+            ``"auto"`` (default) uses LRU while blocks earn their keep and falls back to exact range read-through if
+            evictions cause net read amplification; ``"lru"`` always caches and evicts LRU blocks; ``"pin"`` fills up to
+            ``cache_limit`` without evicting and serves further misses by exact range read-through.
         warm_blocking: fragment mode: wait for a file to be copied before serving its first read from the cache, instead
             of reading the upstream meanwhile.
         prefetch_batches: batches to prefetch ahead (0: none); ``prefetch_bytes``: bytes
@@ -176,7 +266,8 @@ class CachedSource:
         *,
         cache_limit: int | str | None = None,
         mode: str = "block",
-        block_size: int = DEFAULT_BLOCK_SIZE,
+        block_size: int | str | None = None,
+        eviction: str = "auto",
         warm_blocking: bool = False,
         prefetch_batches: int = 2,
         prefetch_bytes: int = 256 * MiB,
@@ -188,8 +279,8 @@ class CachedSource:
     ):
         if mode not in ("block", "fragment"):
             raise ValueError(f"mode must be 'block' or 'fragment', got {mode!r}")
-        if int(block_size) < MIN_BLOCK_SIZE:
-            raise ValueError(f"block_size must be at least {MIN_BLOCK_SIZE} bytes, got {block_size}")
+        if eviction not in EVICTION_POLICIES:
+            raise ValueError(f"eviction must be one of {EVICTION_POLICIES}, got {eviction!r}")
         for name, value in (("prefetch_batches", prefetch_batches), ("prefetch_bytes", prefetch_bytes)):
             if int(value) < 0:
                 raise ValueError(f"{name} must be >= 0, got {value}")
@@ -198,7 +289,7 @@ class CachedSource:
         self.upstream = upstream
         self.files = list(upstream.files)
         self.mode = mode
-        self.block_size = int(block_size)
+        self.eviction = eviction
         self.warm_blocking = bool(warm_blocking)
         self.prefetch_batches, self.prefetch_bytes = int(prefetch_batches), int(prefetch_bytes)
         self.prefetch_threads = int(prefetch_threads)
@@ -216,11 +307,19 @@ class CachedSource:
         self._init_runtime_state()
         self._claim_directory()
         self.cache_limit = self._resolve_limit(cache_limit)
+        if block_size is None:
+            resolved_block = default_block_size(self.cache_limit)
+        else:
+            resolved_block = parse_bytes(block_size)
+            if resolved_block < MIN_BLOCK_SIZE:
+                raise ValueError(f"block_size must be at least {MIN_BLOCK_SIZE} bytes, got {block_size}")
+        self.block_size = resolved_block
         if self.cache_limit < self.unit_size:
             raise ValueError(
                 f"cache_limit {fmt_bytes(self.cache_limit)} cannot hold one {'block' if mode == 'block' else 'fragment'} "
                 f"({fmt_bytes(self.unit_size)})"
             )
+        self._thrash = _ThrashGuard(self.cache_limit)
         self.rebuild_report: dict[str, int] | None = None
         self._open_live_lock()
         _instances.add(self)
@@ -251,6 +350,7 @@ class CachedSource:
         self._counters = _Counters()
         fd = self._live_fd
         self._init_runtime_state()
+        self._thrash = _ThrashGuard(self.cache_limit)
         self._live_fd = fd  # the same open file description: the node's "a process uses this cache" lock stays held
 
     def _claim_directory(self) -> None:
@@ -322,6 +422,7 @@ class CachedSource:
             "cache_limit": self.cache_limit,
             "mode": self.mode,
             "block_size": self.block_size,
+            "eviction": self.eviction,
             "warm_blocking": self.warm_blocking,
             "prefetch_batches": self.prefetch_batches,
             "prefetch_bytes": self.prefetch_bytes,
@@ -595,6 +696,7 @@ class CachedSource:
         headroom = self.cache_limit // 50 if self.cache_limit // 50 + need < self.cache_limit else 0
         target = self.cache_limit - need - headroom
         removed = freed = 0
+        evicted_paths: list[str] = []
         for path, size, _ in blocks:
             if used <= target:
                 break
@@ -602,6 +704,9 @@ class CachedSource:
                 used -= size
                 freed += size
                 removed += 1
+                evicted_paths.append(path)
+        if evicted_paths:
+            self._thrash.record_evicted(evicted_paths)
         self._counters.add(evictions=removed, evicted_bytes=freed)
         return used, used + need <= self.cache_limit
 
@@ -739,30 +844,32 @@ class CachedSource:
             f.write(data)
         return tmp
 
-    def _upstream_ranges(self, fid, offset, size) -> tuple[np.ndarray, np.ndarray]:
+    def _upstream_ranges(self, fid, offset, size, *, gap: int | None = None) -> tuple[np.ndarray, np.ndarray]:
         """Ranges of the upstream in a buffer this call owns. Several threads read through one source (the caller and
         the background fetchers), and a ``ByteSource`` may hand every ``read_ranges`` the same reused buffer
         (``LocalSource`` does), so the bytes are read straight into a private buffer with ``read_into`` when the upstream
         has it, and otherwise under a lock and copied."""
         fid, offset, size = as_ranges(fid, offset, size)
         start = np.concatenate(([0], np.cumsum(size)[:-1])).astype(np.int64)
+        kw = {"gap": gap} if gap is not None and hasattr(self.upstream, "coalesce_gap") else {}
         read_into = getattr(self.upstream, "read_into", None)
         if callable(read_into):
             buf = np.empty(int(size.sum()), np.uint8)
-            read_into(fid, offset, size, buf, start)
+            read_into(fid, offset, size, buf, start, **kw)
             return buf, start
         with self._upstream_lock:
-            buf, at = self.upstream.read_ranges(fid, offset, size)
+            buf, at = self.upstream.read_ranges(fid, offset, size, **kw)
             return np.array(buf, copy=True), np.asarray(at, np.int64)
 
     def _fetch_blocks(self, keys: list[tuple[int, int]]) -> list[bytes]:
-        """One upstream call for every block of ``keys``: the upstream coalesces and parallelises it."""
+        """One upstream call for every block of ``keys``: adjacent blocks coalesce at ``gap=0`` while skipped blocks
+        in between are never fetched and discarded."""
         extents = [self._extent(f, i) for f, i in keys]
         fid = np.array([f for f, _ in keys], np.int64)
         off = np.array([e[0] for e in extents], np.int64)
         size = np.array([e[1] for e in extents], np.int64)
         t0 = time.perf_counter()
-        buf, start = self._upstream_ranges(fid, off, size)
+        buf, start = self._upstream_ranges(fid, off, size, gap=0)
         out = [bytes(buf[s : s + n]) for s, n in zip(start.tolist(), size.tolist())]
         self._counters.add(fill_seconds=time.perf_counter() - t0, upstream_bytes=int(size.sum()), fills=len(keys))
         return out
@@ -778,7 +885,7 @@ class CachedSource:
                 for lo in range(0, size, chunk * parallel):
                     offs = np.arange(lo, min(size, lo + chunk * parallel), chunk, dtype=np.int64)
                     sizes = np.minimum(chunk, size - offs)
-                    buf, start = self._upstream_ranges(np.full(len(offs), fid, np.int64), offs, sizes)
+                    buf, start = self._upstream_ranges(np.full(len(offs), fid, np.int64), offs, sizes, gap=0)
                     for s, n in zip(start.tolist(), sizes.tolist()):
                         f.write(memoryview(buf)[s : s + n])
             self._counters.add(fill_seconds=time.perf_counter() - t0, upstream_bytes=size, fills=1)
@@ -787,20 +894,9 @@ class CachedSource:
             _unlink(tmp)
             raise
 
-    def _ensure(self, keys: list[tuple[int, int]], *, evict: bool = True) -> dict[tuple[int, int], bytes]:
-        """Make every unit of ``keys`` LOCAL; returns the bytes of the ones this call downloaded (so the caller need not
-        read them back, and still has them if a tiny budget evicts them at once). Missing units are claimed without
-        waiting, downloaded in one upstream call, committed, and released; units another thread or process is already
-        downloading are waited for afterwards, holding nothing."""
+    def _ensure_missing(self, missing: list[tuple[int, int]], *, evict: bool = True) -> dict[tuple[int, int], bytes]:
+        """Download and commit units already known to be missing, returning bytes downloaded by this call."""
         fetched: dict[tuple[int, int], bytes] = {}
-        missing = []
-        hits = 0
-        for key in keys:
-            if os.path.exists(self._blk(*key)):
-                hits += 1
-            else:
-                missing.append(key)
-        self._counters.add(hits=hits)
         if self.mode == "fragment":  # a file bigger than the budget is never copied: reads of it go to the upstream
             too_big = [key for key in missing if self._extent(*key)[1] > self.cache_limit]
             missing = [key for key in missing if key not in too_big]
@@ -841,6 +937,23 @@ class CachedSource:
             if data is not None:
                 fetched[key] = data
         return fetched
+
+    def _ensure(self, keys: list[tuple[int, int]], *, evict: bool = True) -> dict[tuple[int, int], bytes]:
+        """Make every unit of ``keys`` LOCAL; returns the bytes of the ones this call downloaded (so the caller need not
+        read them back, and still has them if a tiny budget evicts them at once). Missing units are claimed without
+        waiting, downloaded in one upstream call, committed, and released; units another thread or process is already
+        downloading are waited for afterwards, holding nothing."""
+        missing = []
+        hits = 0
+        for key in keys:
+            if os.path.exists(self._blk(*key)):
+                hits += 1
+            else:
+                missing.append(key)
+        self._counters.add(hits=hits)
+        if not missing:
+            return {}
+        return self._ensure_missing(missing, evict=evict)
 
     def _wait_or_fill(self, key: tuple[int, int], *, evict: bool) -> bytes | None:
         """Wait for another downloader of ``key`` to finish (it became LOCAL: ``None``), or take the download over if it
@@ -897,9 +1010,9 @@ class CachedSource:
         self._counters.add(requested_bytes=int(size.sum()))
         view = memoryview(buf).cast("B") if buf.dtype != np.uint8 else memoryview(buf)
         if self.mode == "fragment":
-            self._read_fragments(fid, offset, size, dst, view)
+            self._read_fragments(fid, offset, size, dst, view, gap=gap)
         else:
-            self._read_blocks(fid, offset, size, dst, view)
+            self._read_blocks(fid, offset, size, dst, view, gap=gap)
 
     def read_ranges(self, fid, offset, size, *, gap: int | None = None) -> tuple[np.ndarray, np.ndarray]:
         """The ranges' bytes in one buffer, and where each range starts in it (as ``LocalSource.read_ranges``). The
@@ -909,7 +1022,7 @@ class CachedSource:
             return np.empty(0, np.uint8), np.empty(0, np.int64)
         start = np.concatenate(([0], np.cumsum(size)[:-1])).astype(np.int64)
         buf = np.empty(int(size.sum()), np.uint8)
-        self.read_into(fid, offset, size, buf, start)
+        self.read_into(fid, offset, size, buf, start, gap=gap)
         return buf, start
 
     def _pieces(self, fid, offset, size, dst):
@@ -924,7 +1037,75 @@ class CachedSource:
         hi = np.minimum(offset[r] + size[r], (block + 1) * bs)
         return fid[r], block, lo - block * bs, hi - lo, dst[r] + (lo - offset[r])
 
-    def _read_blocks(self, fid, offset, size, dst, view) -> None:
+    def _read_through_gap(self, gap: int | None) -> int:
+        if gap is not None:
+            return int(gap)
+        return min(int(getattr(self.upstream, "coalesce_gap", READ_THROUGH_GAP)), READ_THROUGH_GAP)
+
+    def _warn_thrash_bypass(self) -> None:
+        warn_once(
+            f"cached-source:thrash-bypass:{self.cache_dir}",
+            f"CachedSource ({fmt_bytes(self.cache_limit)} cache, {fmt_bytes(self.block_size)} blocks) detected "
+            "eviction thrashing and is serving misses via exact range read-through to prevent read amplification",
+            fix='pass shuffle="windowed" (or "auto") for locality-aware sampling, lower block_size, or raise cache_limit',
+            stacklevel=4,
+        )
+
+    def _plan_misses(
+        self,
+        missing: list[tuple[int, tuple[int, int]]],
+        miss_useful: int,
+    ) -> tuple[list[tuple[int, tuple[int, int]]], list[tuple[int, tuple[int, int]]], bool]:
+        """Split missing ``(span_idx, key)`` pairs into ``(admit, bypass, evict)`` per ``self.eviction``."""
+        if self.eviction == "lru":
+            return missing, [], True
+        extents = [self._extent(*k)[1] for _, k in missing]
+        miss_block_bytes = sum(extents)
+        free = max(0, self.cache_limit - self.usage())
+        if self.eviction == "pin":
+            admit: list[tuple[int, tuple[int, int]]] = []
+            bypass: list[tuple[int, tuple[int, int]]] = []
+            rem = free
+            for item, nbytes in zip(missing, extents):
+                if nbytes <= rem:
+                    admit.append(item)
+                    rem -= nbytes
+                else:
+                    bypass.append(item)
+            return admit, bypass, False
+        # eviction == "auto"
+        single_batch_overflow = miss_block_bytes > self.cache_limit and miss_block_bytes > 2 * miss_useful
+        if single_batch_overflow or self._thrash.should_bypass(miss_useful, miss_block_bytes):
+            admit, bypass, rem = [], [], free
+            for item, nbytes in zip(missing, extents):
+                if nbytes <= rem:
+                    admit.append(item)
+                    rem -= nbytes
+                else:
+                    bypass.append(item)
+            if single_batch_overflow and bypass and free == 0:
+                self._warn_thrash_bypass()
+            return admit, bypass, False
+        return missing, [], True
+
+    def _try_read_local(self, key: tuple[int, int], pin, plen, pdst, view) -> bool:
+        """Read pieces of a LOCAL unit from disk without triggering an upstream fetch. Returns False on miss/damage."""
+        path = self._blk(*key)
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except FileNotFoundError:
+            return False
+        try:
+            for o, n, d in zip(pin.tolist(), plen.tolist(), pdst.tolist()):
+                if os.preadv(fd, [view[d : d + n]], o) != n:
+                    _unlink(path)
+                    return False
+            self._touch(path)
+            return True
+        finally:
+            os.close(fd)
+
+    def _read_blocks(self, fid, offset, size, dst, view, *, gap: int | None = None) -> None:
         pf, pb, pin, plen, pdst = self._pieces(fid, offset, size, dst)
         order = np.lexsort((pb, pf))
         pf, pb, pin, plen, pdst = pf[order], pb[order], pin[order], plen[order], pdst[order]
@@ -935,28 +1116,77 @@ class CachedSource:
         for g in range(0, len(starts), per_group):
             span = range(g, min(g + per_group, len(starts)))
             keys = [(int(pf[starts[i]]), int(pb[starts[i]])) for i in span]
-            fetched = self._ensure(keys)
-            cached = 0
+            # Pass 1: read all currently resident blocks BEFORE admitting misses, so committing misses never evicts
+            # a hit needed by this same call.
+            hits = 0
+            cached_bytes = 0
+            missing: list[tuple[int, tuple[int, int]]] = []
+            miss_useful = 0
             for i, key in zip(span, keys):
                 sl = slice(starts[i], stops[i])
-                data = fetched.get(key)
-                if data is not None:
-                    mv = memoryview(data)
-                    for o, n, d in zip(pin[sl].tolist(), plen[sl].tolist(), pdst[sl].tolist()):
-                        view[d : d + n] = mv[o : o + n]
+                n_bytes = int(plen[sl].sum())
+                if self._try_read_local(key, pin[sl], plen[sl], pdst[sl], view):
+                    hits += 1
+                    cached_bytes += n_bytes
                 else:
-                    cached += int(plen[sl].sum())
-                    self._read_local(key, pin[sl], plen[sl], pdst[sl], view)
-            self._counters.add(cached_bytes=cached)
+                    missing.append((i, key))
+                    miss_useful += n_bytes
+            if hits or cached_bytes:
+                self._counters.add(hits=hits, cached_bytes=cached_bytes)
+            if not missing:
+                if self.eviction == "auto" and cached_bytes:
+                    self._thrash.observe_admit((), 0, cached_bytes)
+                continue
+            admit, bypass, evict = self._plan_misses(missing, miss_useful)
+            if admit:
+                admit_keys = [k for _, k in admit]
+                admit_paths = [self._blk(*k) for k in admit_keys]
+                fetched = self._ensure_missing(admit_keys, evict=evict)
+                fill_bytes = sum(len(d) for d in fetched.values())
+                admit_useful = cached_bytes
+                for i, key in admit:
+                    sl = slice(starts[i], stops[i])
+                    admit_useful += int(plen[sl].sum())
+                    data = fetched.get(key)
+                    if data is not None:
+                        mv = memoryview(data)
+                        for o, n, d in zip(pin[sl].tolist(), plen[sl].tolist(), pdst[sl].tolist()):
+                            view[d : d + n] = mv[o : o + n]
+                    else:
+                        self._read_local(key, pin[sl], plen[sl], pdst[sl], view, gap=gap)
+                if self.eviction == "auto" and evict:
+                    if self._thrash.observe_admit(admit_paths, fill_bytes, admit_useful):
+                        self._warn_thrash_bypass()
+            if bypass:
+                self._counters.add(misses=len(bypass))
+                rfid, roff, rsize, rdst = [], [], [], []
+                for i, key in bypass:
+                    sl = slice(starts[i], stops[i])
+                    base, _ = self._extent(*key)
+                    count = stops[i] - starts[i]
+                    rfid.append(np.full(count, key[0], np.int64))
+                    roff.append(base + pin[sl])
+                    rsize.append(plen[sl])
+                    rdst.append(pdst[sl])
+                total_bypass = self._read_through_batch(
+                    np.concatenate(rfid),
+                    np.concatenate(roff),
+                    np.concatenate(rsize),
+                    np.concatenate(rdst),
+                    view,
+                    gap=gap,
+                )
+                if self.eviction == "auto":
+                    self._thrash.record_bypass(total_bypass)
 
-    def _read_local(self, key, pin, plen, pdst, view, *, retries: int = 3) -> None:
+    def _read_local(self, key, pin, plen, pdst, view, *, retries: int = 3, gap: int | None = None) -> None:
         """Read pieces of a LOCAL unit from disk. A unit evicted (or damaged) after it was found is fetched again."""
         path = self._blk(*key)
         for attempt in range(retries):
             try:
                 fd = os.open(path, os.O_RDONLY)
             except FileNotFoundError:
-                data = self._ensure([key]).get(key)
+                data = self._ensure([key], evict=(self.eviction != "pin")).get(key)
                 if data is None:
                     continue
                 mv = memoryview(data)
@@ -975,35 +1205,48 @@ class CachedSource:
             finally:
                 os.close(fd)
             _unlink(path)  # shorter than its block: not a block this class wrote whole
-        self._read_through(key, pin, plen, pdst, view)
-
-    def _read_through(self, key, pin, plen, pdst, view) -> None:
-        """Serve pieces from the upstream without caching them (the unit keeps vanishing under a tiny budget)."""
         start, _ = self._extent(*key)
         fid = np.full(len(pin), key[0], np.int64)
-        buf, at = self._upstream_ranges(fid, start + pin, plen)
-        mv = memoryview(buf)
-        for s, n, d in zip(at.tolist(), plen.tolist(), pdst.tolist()):
-            view[d : d + n] = mv[s : s + n]
-        self._counters.add(passthrough_bytes=int(plen.sum()), upstream_bytes=int(plen.sum()))
+        self._read_through_batch(fid, start + pin, plen, pdst, view, gap=gap)
 
-    def _read_fragments(self, fid, offset, size, dst, view) -> None:
+    def _read_through_batch(self, fid, offset, size, dst, view, *, gap: int | None = None) -> int:
+        """Serve exact ranges straight from upstream in one parallel call without caching them."""
+        c = coalesce(fid, offset, size, 0)
+        eff_gap = self._read_through_gap(gap)
+        t0 = time.perf_counter()
+        buf, at = self._upstream_ranges(c.fid, c.offset, c.size, gap=eff_gap)
+        elapsed = time.perf_counter() - t0
+        mv = memoryview(buf)
+        for r, delta, n, d in zip(c.read.tolist(), c.delta.tolist(), size.tolist(), dst.tolist()):
+            s = int(at[r]) + delta
+            view[d : d + n] = mv[s : s + n]
+        passthrough = int(size.sum())
+        fetched = (
+            int(coalesce(c.fid, c.offset, c.size, eff_gap).size.sum())
+            if hasattr(self.upstream, "coalesce_gap")
+            else int(c.size.sum())
+        )
+        self._counters.add(passthrough_bytes=passthrough, upstream_bytes=fetched, fill_seconds=elapsed)
+        return passthrough
+
+    def _read_fragments(self, fid, offset, size, dst, view, *, gap: int | None = None) -> None:
         cold = []
+        evict = self.eviction != "pin"
         for f in np.unique(fid).tolist():
             at = np.flatnonzero(fid == f)
             if os.path.exists(self._blk(f, FULL)):
                 self._counters.add(hits=1, cached_bytes=int(size[at].sum()))
-                self._read_local((f, FULL), offset[at], size[at], dst[at], view)
+                self._read_local((f, FULL), offset[at], size[at], dst[at], view, gap=gap)
             elif self.warm_blocking:
-                self._ensure([(f, FULL)])
-                self._read_local((f, FULL), offset[at], size[at], dst[at], view)
+                self._ensure([(f, FULL)], evict=evict)
+                self._read_local((f, FULL), offset[at], size[at], dst[at], view, gap=gap)
                 self._counters.add(cached_bytes=int(size[at].sum()))
             else:
                 self._counters.add(misses=1)
                 cold.append(f)
-                self._read_through((f, FULL), offset[at], size[at], dst[at], view)
+                self._read_through_batch(fid[at], offset[at], size[at], dst[at], view, gap=gap)
         if cold:
-            self._schedule([(f, FULL) for f in cold], evict=True)
+            self._schedule([(f, FULL) for f in cold], evict=evict)
 
     # ---- background fetching -----------------------------------------------------------------------------------
 
@@ -1058,12 +1301,22 @@ class CachedSource:
         fid, offset, size = fid[live], offset[live], size[live]
         if not len(fid) or self.prefetch_bytes == 0:
             return 0
+        bypassing = self.mode == "block" and (
+            (self.eviction == "pin" and self.usage() >= self.cache_limit)
+            or (self.eviction == "auto" and self._thrash.bypass)
+        )
+        if bypassing:
+            up_prefetch = getattr(self.upstream, "prefetch", None)
+            if callable(up_prefetch):
+                eff_gap = self._read_through_gap(gap)
+                return up_prefetch(fid, offset, size, gap=eff_gap)
+            return 0
         if self.mode == "fragment":
             keys = [(int(f), FULL) for f in dict.fromkeys(fid.tolist())]
         else:
             pf, pb, _, _, _ = self._pieces(fid, offset, size, np.zeros(len(fid), np.int64))
             keys = [(int(f), int(b)) for f, b in dict.fromkeys(zip(pf.tolist(), pb.tolist()))]
-        return self._schedule(keys, evict=True)
+        return self._schedule(keys, evict=(self.eviction != "pin"))
 
     def prefetch_pending(self) -> int:
         """Units scheduled in the background and not yet local."""
@@ -1099,11 +1352,12 @@ class CachedSource:
 
     def describe(self) -> str:
         unit = f"{fmt_bytes(self.block_size)} blocks" if self.mode == "block" else "whole-file fragments"
+        policy = f"eviction={self.eviction}" + (" [bypassing]" if self._thrash.bypass else "")
         inner = getattr(self.upstream, "describe", None)
         below = inner() if callable(inner) else type(self.upstream).__name__
         return (
-            f"CachedSource({self.mode} mode, {unit}, limit {fmt_bytes(self.cache_limit)} in {self.cache_dir}; "
-            f"upstream: {below})"
+            f"CachedSource({self.mode} mode, {unit}, {policy}, limit {fmt_bytes(self.cache_limit)} in "
+            f"{self.cache_dir}; upstream: {below})"
         )
 
     def __repr__(self) -> str:
@@ -1133,4 +1387,4 @@ class _FileLock:
             os.close(fd)
 
 
-__all__ = ["CachedSource", "parse_bytes"]
+__all__ = ["CachedSource", "EVICTION_POLICIES", "default_block_size", "parse_bytes"]
