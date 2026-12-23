@@ -8,14 +8,14 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from stable_datasets.cache import (
+from stable_datasets.core.cache import (
     read_shard,
     read_sharded_cache_meta,
     validate_sharded_cache,
     write_sharded_arrow_cache,
 )
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import (
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     Features,
@@ -23,8 +23,8 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 # Helpers

@@ -1,10 +1,10 @@
 import numpy as np
 import pytest
 
-from stable_datasets.cache import write_lance_video_frames_cache
-from stable_datasets.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.cache import write_lance_video_frames_cache
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version, Video
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 def test_video_frames_encode_points_to_specialized_layout(tmp_path):
@@ -62,7 +62,7 @@ def test_lance_video_frames_cache_segment_roundtrip(tmp_path):
     meta = write_lance_video_frames_cache(gen(), features, tmp_path / "frames", workers=1)
 
     from stable_datasets.backends.lance_video_frames import LanceVideoFramesBackend
-    from stable_datasets.dataset import StableDataset
+    from stable_datasets.core.dataset import StableDataset
 
     backend = LanceVideoFramesBackend(uri=meta.cache_dir, window_length=3, hop_size=2)
     assert backend.num_rows == 2

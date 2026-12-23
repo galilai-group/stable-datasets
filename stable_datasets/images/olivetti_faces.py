@@ -2,7 +2,7 @@ import numpy as np
 from PIL import Image as PILImage
 from scipy.io import loadmat
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     ClassLabel,
     DatasetInfo,
     DatasetSource,
@@ -11,7 +11,7 @@ from stable_datasets.schema import (
     Image,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class OlivettiFaces(BaseDatasetBuilder):

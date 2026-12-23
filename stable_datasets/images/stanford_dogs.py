@@ -3,9 +3,9 @@ import tarfile
 
 from PIL import Image as PILImage
 
-from stable_datasets.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
-from stable_datasets.schema import Image as ImageFeature
-from stable_datasets.utils import (
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
+from stable_datasets.core.schema import Image as ImageFeature
+from stable_datasets.core.utils import (
     BaseDatasetBuilder,
     _default_dest_folder,
     bulk_download,

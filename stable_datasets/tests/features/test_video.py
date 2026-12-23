@@ -3,9 +3,9 @@ from pathlib import Path
 import pytest
 
 from stable_datasets.backends.arrow_shards import ArrowBackend
-from stable_datasets.cache import write_lance_cache, write_sharded_arrow_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import DatasetInfo, Features, Value, Video, VideoDecodeConfig, VideoRef
+from stable_datasets.core.cache import write_lance_cache, write_sharded_arrow_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import DatasetInfo, Features, Value, Video, VideoDecodeConfig, VideoRef
 
 
 def _video_file(tmp_path: Path, name: str = "clip.mp4", data: bytes = b"fake mp4 bytes") -> Path:

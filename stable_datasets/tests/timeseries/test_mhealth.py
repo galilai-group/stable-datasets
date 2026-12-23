@@ -63,7 +63,7 @@ def _builder():
 
 def test_mhealth_preserves_recordings_labels_and_cache(tmp_path, monkeypatch):
     archive = _archive(tmp_path)
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", lambda *a, **k: [archive])
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", lambda *a, **k: [archive])
     cache = tmp_path / "cache"
     data = MHEALTH(processed_cache_dir=cache, download_dir=tmp_path)
     assert set(data) == {"train"}
@@ -80,7 +80,7 @@ def test_mhealth_preserves_recordings_labels_and_cache(tmp_path, monkeypatch):
     def no_download(*args, **kwargs):
         pytest.fail("A complete processed cache must not download again")
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", no_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
     cached = MHEALTH(split="train", processed_cache_dir=cache, download_dir=tmp_path)
     assert cached[9]["label"] == [0, 1, 12]
     with pytest.raises(ValueError, match="Split 'all' not found"):

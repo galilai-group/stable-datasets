@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
-from stable_datasets.cache import write_sharded_arrow_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Image, Value, Version
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.cache import write_sharded_arrow_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Image, Value, Version
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -506,7 +506,7 @@ class TestFeatureInference:
     def test_add_column_infers_int(self, tmp_path):
         ds = _make_ds(tmp_path, n=5)
         ds2 = ds.add_column("idx", list(range(5)))
-        from stable_datasets.schema import Value
+        from stable_datasets.core.schema import Value
 
         assert isinstance(ds2.features["idx"], Value)
 
@@ -516,14 +516,14 @@ class TestFeatureInference:
         ds = _make_ds(tmp_path, n=3)
         col = pa.array([[1, 2], [3, 4], [5, 6]])
         ds2 = ds.add_column("emb", col)
-        from stable_datasets.schema import Sequence
+        from stable_datasets.core.schema import Sequence
 
         assert isinstance(ds2.features["emb"], Sequence)
 
     def test_infer_fails_on_struct(self):
         import pyarrow as pa
 
-        from stable_datasets.dataset import _infer_feature
+        from stable_datasets.core.dataset import _infer_feature
 
         with pytest.raises(TypeError, match="Cannot infer"):
             _infer_feature(pa.struct([pa.field("a", pa.int32())]))

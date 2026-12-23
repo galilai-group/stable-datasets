@@ -4,9 +4,9 @@ from collections import Counter
 import numpy as np
 from PIL import Image
 
+from stable_datasets.core.schema import Version
+from stable_datasets.core.utils import download
 from stable_datasets.images.breakhis import _IMAGE_RE, FOLDS, MAGNIFICATIONS, TUMOR_TYPES, BreakHis, _read_fold
-from stable_datasets.schema import Version
-from stable_datasets.utils import download
 
 
 # (train, test) images in each official fold.

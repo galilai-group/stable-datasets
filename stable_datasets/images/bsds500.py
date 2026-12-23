@@ -6,8 +6,17 @@ import numpy as np
 import scipy.io as sio
 from PIL import Image as PILImage
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Sequence, Value, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import (
+    DatasetInfo,
+    DatasetSource,
+    DownloadInfo,
+    Features,
+    Image,
+    Sequence,
+    Value,
+    Version,
+)
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 _URL = "http://www2.eecs.berkeley.edu/Research/Projects/CS/vision/grouping/BSR/BSR_bsds500.tgz"

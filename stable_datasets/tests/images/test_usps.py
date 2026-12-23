@@ -107,7 +107,7 @@ def test_loading_and_cache_reuse(archives, tmp_path, monkeypatch):
         assert len(specs) == 2
         return list(archives)
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", fake_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", fake_download)
     kwargs = {
         "download_dir": tmp_path / "raw",
         "processed_cache_dir": tmp_path / "processed",
@@ -135,7 +135,7 @@ def test_loading_and_cache_reuse(archives, tmp_path, monkeypatch):
     def no_download(*args, **kwargs):
         pytest.fail("Loading a fully cached dataset must not download again")
 
-    monkeypatch.setattr("stable_datasets.utils.bulk_download", no_download)
+    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
     reopened = USPS(split="test", **kwargs)
     assert len(reopened) == 1
     assert reopened[0]["label"] == 4

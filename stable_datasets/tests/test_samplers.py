@@ -21,10 +21,10 @@ import pytest
 
 from stable_datasets.backends.arrow_shards import ArrowBackend
 from stable_datasets.backends.lance_rows import LanceBackend
-from stable_datasets.cache import write_lance_cache, write_sharded_arrow_cache
-from stable_datasets.dataset import StableDataset
+from stable_datasets.core.cache import write_lance_cache, write_sharded_arrow_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value
 from stable_datasets.samplers import ShardShuffleSampler
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Value
 
 
 def _make_multi_shard_arrow_ds(tmp_path, n: int = 40, batch_size: int = 10):

@@ -5,9 +5,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from stable_datasets import utils
-from stable_datasets.dataset import StableDataset, StableDatasetDict
-from stable_datasets.schema import (
+from stable_datasets.core import utils
+from stable_datasets.core.dataset import StableDataset, StableDatasetDict
+from stable_datasets.core.schema import (
     DatasetInfo,
     DatasetSource,
     DownloadInfo,
@@ -18,8 +18,8 @@ from stable_datasets.schema import (
     VideoDecodeConfig,
     collect_dataset_citations,
 )
-from stable_datasets.splits import Split, SplitGenerator
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.splits import Split, SplitGenerator
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class _TinyLocalBuilder(BaseDatasetBuilder):
@@ -237,7 +237,7 @@ def test_base_builder_processed_cache_dir_is_used(tmp_path):
 
 
 def test_base_builder_passes_download_dir_to_bulk_download(tmp_path, monkeypatch):
-    import stable_datasets.utils as utils
+    import stable_datasets.core.utils as utils
 
     seen = {}
 
@@ -425,7 +425,7 @@ def test_base_builder_empty_urls_raises(tmp_path):
 
 
 def test_base_builder_maps_val_to_validation(monkeypatch, tmp_path):
-    import stable_datasets.utils as utils
+    import stable_datasets.core.utils as utils
 
     class _ValSplit(BaseDatasetBuilder):
         VERSION = Version("0.0.0")
@@ -456,7 +456,7 @@ def test_base_builder_maps_val_to_validation(monkeypatch, tmp_path):
 
 
 def test_base_builder_deduplicates_urls(monkeypatch, tmp_path):
-    import stable_datasets.utils as utils
+    import stable_datasets.core.utils as utils
 
     class _SharedUrl(BaseDatasetBuilder):
         VERSION = Version("0.0.0")
@@ -491,7 +491,7 @@ def test_base_builder_deduplicates_urls(monkeypatch, tmp_path):
 
 
 def test_base_builder_deduplicates_downloadinfo_specs(monkeypatch, tmp_path):
-    import stable_datasets.utils as utils
+    import stable_datasets.core.utils as utils
 
     seen = {}
 
@@ -512,7 +512,7 @@ def test_base_builder_deduplicates_downloadinfo_specs(monkeypatch, tmp_path):
 
 
 def test_base_builder_accepts_mixed_asset_specs(monkeypatch, tmp_path):
-    import stable_datasets.utils as utils
+    import stable_datasets.core.utils as utils
 
     seen = {}
 
@@ -609,7 +609,7 @@ class _FakeRaw:
 
 def test_download_resume_sends_range_header(tmp_path, monkeypatch):
     """When a .tmp file exists, download should send a Range header."""
-    from stable_datasets.utils import download
+    from stable_datasets.core.utils import download
 
     dest_folder = tmp_path / "downloads"
     dest_folder.mkdir()
@@ -658,8 +658,8 @@ def test_download_resume_sends_range_header(tmp_path, monkeypatch):
     FakeSession.headers = MagicMock()
     FakeSession.headers.update = lambda d: None
 
-    with patch("stable_datasets.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
+        with patch("stable_datasets.core.utils.FileLock"):
             try:
                 download(url, dest_folder=dest_folder, progress_bar=False)
             except Exception:
@@ -671,7 +671,7 @@ def test_download_resume_sends_range_header(tmp_path, monkeypatch):
 
 def test_download_resume_fallback_on_200(tmp_path, monkeypatch):
     """When server returns 200 (ignoring Range), download starts over."""
-    from stable_datasets.utils import download
+    from stable_datasets.core.utils import download
 
     dest_folder = tmp_path / "downloads"
     dest_folder.mkdir()
@@ -719,8 +719,8 @@ def test_download_resume_fallback_on_200(tmp_path, monkeypatch):
     FakeSession.headers = MagicMock()
     FakeSession.headers.update = lambda d: None
 
-    with patch("stable_datasets.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
+        with patch("stable_datasets.core.utils.FileLock"):
             result = download(url, dest_folder=dest_folder, progress_bar=False)
 
     # File should contain the full content (not appended)
@@ -731,7 +731,7 @@ def test_download_keeps_bytes_of_content_encoded_file(tmp_path):
     """A .tgz served with ``Content-Encoding: gzip`` is saved as sent, not decompressed."""
     import gzip
 
-    from stable_datasets.utils import download
+    from stable_datasets.core.utils import download
 
     url = "https://example.com/archive.tgz"
     tar_bytes = b"tar archive contents " * 50
@@ -769,8 +769,8 @@ def test_download_keeps_bytes_of_content_encoded_file(tmp_path):
             pass
 
     session = FakeSession()
-    with patch("stable_datasets.utils.requests.Session", return_value=session):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=session):
+        with patch("stable_datasets.core.utils.FileLock"):
             result = download(url, dest_folder=tmp_path, progress_bar=False)
 
     assert result.read_bytes() == sent
@@ -779,7 +779,7 @@ def test_download_keeps_bytes_of_content_encoded_file(tmp_path):
 
 
 def test_download_uses_fallback_url(tmp_path):
-    from stable_datasets.utils import download
+    from stable_datasets.core.utils import download
 
     dest_folder = tmp_path / "downloads"
     dest_folder.mkdir()
@@ -820,8 +820,8 @@ def test_download_uses_fallback_url(tmp_path):
         def __exit__(self, *a):
             pass
 
-    with patch("stable_datasets.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
+        with patch("stable_datasets.core.utils.FileLock"):
             result = download(primary, dest_folder=dest_folder, progress_bar=False, fallbacks=[fallback])
 
     assert seen == [primary, fallback]
@@ -829,7 +829,7 @@ def test_download_uses_fallback_url(tmp_path):
 
 
 def test_download_raises_aggregated_error_when_all_candidates_fail(tmp_path):
-    from stable_datasets.utils import download
+    from stable_datasets.core.utils import download
 
     dest_folder = tmp_path / "downloads"
     dest_folder.mkdir()
@@ -850,8 +850,8 @@ def test_download_raises_aggregated_error_when_all_candidates_fail(tmp_path):
         def __exit__(self, *a):
             pass
 
-    with patch("stable_datasets.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
+        with patch("stable_datasets.core.utils.FileLock"):
             with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs"):
                 download(primary, dest_folder=dest_folder, progress_bar=False, fallbacks=[fallback])
 
@@ -892,8 +892,8 @@ def test_download_raises_host_unreachable_when_every_candidate_has_network_error
     fallback = "https://also-down.example.com/file.bin"
     session, seen = _failing_session([requests.ConnectionError("no route"), _http_error(503)])
 
-    with patch("stable_datasets.utils.requests.Session", return_value=session):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=session):
+        with patch("stable_datasets.core.utils.FileLock"):
             with pytest.raises(utils.HostUnreachableError, match="Failed to download from all candidate URLs"):
                 utils.download(primary, dest_folder=tmp_path, progress_bar=False, fallbacks=[fallback])
 
@@ -907,8 +907,8 @@ def test_download_404_is_not_host_unreachable(tmp_path):
     fallback = "https://moved.example.com/file.bin"
     session, _ = _failing_session([requests.ConnectionError("no route"), _http_error(404)])
 
-    with patch("stable_datasets.utils.requests.Session", return_value=session):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=session):
+        with patch("stable_datasets.core.utils.FileLock"):
             with pytest.raises(RuntimeError, match="Failed to download from all candidate URLs") as excinfo:
                 utils.download(primary, dest_folder=tmp_path, progress_bar=False, fallbacks=[fallback])
 
@@ -920,15 +920,15 @@ def test_download_403_is_host_unreachable(tmp_path):
     primary = "https://blocked.example.com/file.bin"
     session, _ = _failing_session([_http_error(403)])
 
-    with patch("stable_datasets.utils.requests.Session", return_value=session):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=session):
+        with patch("stable_datasets.core.utils.FileLock"):
             # Like a 429, a 403 usually means the host is turning automated downloads away.
             with pytest.raises(utils.HostUnreachableError, match="Failed to download from all candidate URLs"):
                 utils.download(primary, dest_folder=tmp_path, progress_bar=False)
 
 
 def test_download_validates_checksum_on_fallback(tmp_path):
-    from stable_datasets.utils import download
+    from stable_datasets.core.utils import download
 
     dest_folder = tmp_path / "downloads"
     dest_folder.mkdir()
@@ -968,8 +968,8 @@ def test_download_validates_checksum_on_fallback(tmp_path):
         def __exit__(self, *a):
             pass
 
-    with patch("stable_datasets.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
+        with patch("stable_datasets.core.utils.FileLock"):
             result = download(
                 primary,
                 dest_folder=dest_folder,
@@ -982,7 +982,7 @@ def test_download_validates_checksum_on_fallback(tmp_path):
 
 
 def test_checksum_validation_passes(tmp_path):
-    from stable_datasets.utils import download
+    from stable_datasets.core.utils import download
 
     dest_folder = tmp_path / "downloads"
     dest_folder.mkdir()
@@ -1026,15 +1026,15 @@ def test_checksum_validation_passes(tmp_path):
     FakeSession.headers = MagicMock()
     FakeSession.headers.update = lambda d: None
 
-    with patch("stable_datasets.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
+        with patch("stable_datasets.core.utils.FileLock"):
             result = download(url, dest_folder=dest_folder, progress_bar=False, checksum=checksum)
 
     assert result.read_bytes() == content
 
 
 def test_checksum_mismatch_deletes_and_raises(tmp_path):
-    from stable_datasets.utils import download
+    from stable_datasets.core.utils import download
 
     dest_folder = tmp_path / "downloads"
     dest_folder.mkdir()
@@ -1077,7 +1077,7 @@ def test_checksum_mismatch_deletes_and_raises(tmp_path):
     FakeSession.headers = MagicMock()
     FakeSession.headers.update = lambda d: None
 
-    with patch("stable_datasets.utils.requests.Session", return_value=FakeSession()):
-        with patch("stable_datasets.utils.FileLock"):
+    with patch("stable_datasets.core.utils.requests.Session", return_value=FakeSession()):
+        with patch("stable_datasets.core.utils.FileLock"):
             with pytest.raises(ValueError, match="Checksum mismatch"):
                 download(url, dest_folder=dest_folder, progress_bar=False, checksum=wrong_checksum)

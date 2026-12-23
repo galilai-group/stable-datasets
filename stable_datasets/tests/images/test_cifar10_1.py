@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
+from stable_datasets.core.splits import Split
 from stable_datasets.images import CIFAR10_1
 from stable_datasets.images import cifar10_1 as cifar10_1_module
-from stable_datasets.splits import Split
 
 
 def test_cifar10_1_public_release(tmp_path: Path):

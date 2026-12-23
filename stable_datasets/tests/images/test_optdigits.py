@@ -1,8 +1,8 @@
 import numpy as np
 from PIL import Image
 
+from stable_datasets.core.utils import download
 from stable_datasets.images import Optdigits
-from stable_datasets.utils import download
 
 
 def test_optdigits_dataset():

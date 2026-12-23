@@ -1,9 +1,9 @@
 __version__ = "0.0.0a1"
 
-from . import features, images, timeseries, video
-from .dataset import StableDataset, StableDatasetDict
-from .schema import (
+from . import images, timeseries, video
+from .core import (
     Array3D,
+    BaseDatasetBuilder,
     BuilderConfig,
     ClassLabel,
     DatasetInfo,
@@ -12,6 +12,8 @@ from .schema import (
     Features,
     Image,
     Sequence,
+    StableDataset,
+    StableDatasetDict,
     Value,
     Version,
     Video,
@@ -19,8 +21,8 @@ from .schema import (
     VideoDecodeFn,
     VideoDecodeFnBatched,
     VideoRef,
+    features,
 )
-from .utils import BaseDatasetBuilder
 
 
 __all__ = [

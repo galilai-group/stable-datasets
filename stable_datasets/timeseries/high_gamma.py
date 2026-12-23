@@ -1,7 +1,7 @@
 """High-Gamma dataset builder stub."""
 
-from stable_datasets.schema import DatasetInfo, DatasetSource, Version
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Version
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 class HighGamma(BaseDatasetBuilder):

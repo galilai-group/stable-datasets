@@ -9,8 +9,8 @@ import pytest
 from PIL import Image
 
 from stable_datasets import StableDataset, StableDatasetDict
+from stable_datasets.core.schema import ClassLabel, DatasetSource, DownloadInfo
 from stable_datasets.images import Malaria
-from stable_datasets.schema import ClassLabel, DatasetSource, DownloadInfo
 
 
 def _png_bytes(mode="RGB", size=(8, 6)):

@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 
-from stable_datasets.schema import Features, Value
+from stable_datasets.core.schema import Features, Value
 
 
 def test_features_is_explicitly_ordered():

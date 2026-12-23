@@ -1,6 +1,6 @@
 import numpy as np
 
-from stable_datasets.schema import (
+from stable_datasets.core.schema import (
     Array3D,
     BuilderConfig,
     ClassLabel,
@@ -13,7 +13,7 @@ from stable_datasets.schema import (
     Value,
     Version,
 )
-from stable_datasets.utils import BaseDatasetBuilder
+from stable_datasets.core.utils import BaseDatasetBuilder
 
 
 MEDMNIST_VERSION = Version("1.0.0")

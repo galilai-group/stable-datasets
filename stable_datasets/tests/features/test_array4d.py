@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from stable_datasets.features import Array4D
+from stable_datasets.core.features import Array4D
 
 
 def test_array4d_roundtrip():

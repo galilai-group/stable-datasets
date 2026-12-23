@@ -20,9 +20,9 @@ import pytest
 
 from stable_datasets.backends.arrow_shards import ArrowBackend
 from stable_datasets.backends.lance_rows import LanceBackend
-from stable_datasets.cache import write_lance_cache, write_sharded_arrow_cache
-from stable_datasets.dataset import StableDataset
-from stable_datasets.schema import ClassLabel, DatasetInfo, Features, Value
+from stable_datasets.core.cache import write_lance_cache, write_sharded_arrow_cache
+from stable_datasets.core.dataset import StableDataset
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, Features, Value
 
 
 BackendKind = str  # "arrow" | "lance"
@@ -291,15 +291,15 @@ class _TinyLanceBuilder:
 
 
 def _make_lance_builder_class():
-    from stable_datasets.schema import (
+    from stable_datasets.core.schema import (
         ClassLabel,
         DatasetInfo,
         Features,
         Value,
         Version,
     )
-    from stable_datasets.splits import Split, SplitGenerator
-    from stable_datasets.utils import BaseDatasetBuilder
+    from stable_datasets.core.splits import Split, SplitGenerator
+    from stable_datasets.core.utils import BaseDatasetBuilder
 
     class _LanceBuilder(BaseDatasetBuilder):
         VERSION = Version("0.0.0")
@@ -427,14 +427,14 @@ class TestBuilderStorageFormat:
         """The storage_format-aware cache_fingerprint must place Arrow
         and Lance caches at different directories so both can exist
         side-by-side without one clobbering the other."""
-        from stable_datasets.schema import (
+        from stable_datasets.core.schema import (
             DatasetInfo,
             Features,
             Value,
             Version,
         )
-        from stable_datasets.splits import Split, SplitGenerator
-        from stable_datasets.utils import BaseDatasetBuilder
+        from stable_datasets.core.splits import Split, SplitGenerator
+        from stable_datasets.core.utils import BaseDatasetBuilder
 
         class _ArrowVariant(BaseDatasetBuilder):
             VERSION = Version("0.0.0")

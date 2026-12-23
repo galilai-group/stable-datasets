@@ -5,7 +5,7 @@ import zipfile
 import numpy as np
 from PIL import Image
 
-import stable_datasets.utils as utils
+import stable_datasets.core.utils as utils
 from stable_datasets.images import GroceryStore
 
 
