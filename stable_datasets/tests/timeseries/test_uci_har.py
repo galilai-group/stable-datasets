@@ -4,9 +4,9 @@ import zipfile
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.compute as pc
 import pytest
 
+from stable_datasets.tests.timeseries._contract import assert_cache_reopens_offline, offline_kwargs, patch_download
 from stable_datasets.timeseries import UCIHAR
 
 
@@ -27,13 +27,13 @@ def test_uci_har_official_archive(tmp_path):
                 dataset = data[split]
                 assert len(dataset) == size
                 assert set(dataset[0]) == {"series", "label", "subject_id"}
-                assert dataset.table.schema.field("series").type == pa.list_(pa.list_(pa.float32()))
-                assert dataset.table.schema.field("subject_id").type == pa.int32()
-                series = dataset.table.column("series")
-                assert pc.list_value_length(series).unique().to_pylist() == [128]
-                assert pc.list_value_length(pc.list_flatten(series)).unique().to_pylist() == [9]
-                labels = dataset.table.column("label").to_numpy()
-                subjects = dataset.table.column("subject_id").to_numpy()
+                assert dataset.features.to_arrow_schema().field("series").type == pa.list_(pa.list_(pa.float32()))
+                assert dataset.features.to_arrow_schema().field("subject_id").type == pa.int32()
+                series = dataset.column("series")
+                assert {len(row) for row in series} == {128}
+                assert {len(step) for row in series for step in row} == {9}
+                labels = dataset.column("label")
+                subjects = dataset.column("subject_id")
                 np.testing.assert_array_equal(np.bincount(labels, minlength=6), expected_counts[split])
 
                 prefix = f"UCI HAR Dataset/{split}/"
@@ -86,38 +86,20 @@ def _builder():
 
 
 def test_uci_har_splits_values_and_cache(tmp_path, monkeypatch):
-    archive = _archive(tmp_path)
-
-    def download(specs, dest_folder):
-        assert len(specs) == 1  # The two splits share one download.
-        assert specs[0].checksum.startswith("sha256:")
-        return [archive]
-
-    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", download)
-    cache = tmp_path / "cache"
-    data = UCIHAR(processed_cache_dir=cache, download_dir=tmp_path)
-    assert set(data) == {"train", "test"}
+    requested = patch_download(monkeypatch, _archive(tmp_path))
+    kwargs = offline_kwargs(tmp_path)
+    data = UCIHAR(**kwargs)
+    assert len(requested) == 1, "the two splits share one download"
     assert [len(data[split]) for split in ("train", "test")] == [2, 1]
-    first = data["train"][0]
-    assert set(first) == {"series", "label", "subject_id"}
-    values = np.asarray(first["series"])
+    values = np.asarray(data["train"][0]["series"])
     assert values.shape == (128, 9)
     np.testing.assert_array_equal(values[:, 0], np.arange(128))
     np.testing.assert_array_equal(values[:, 8], np.arange(128) + 80000)
-    assert [row["label"] for row in data["train"]] == [0, 5]
-    assert data["test"][0]["label"] == 1
-    assert {row["subject_id"] for row in data["train"]} == {1, 3}
-    assert {row["subject_id"] for row in data["test"]} == {2}
-    assert _builder().info.features["series"].feature.feature.dtype == "float32"
-
-    def no_download(*args, **kwargs):
-        pytest.fail("A complete processed cache must not download again")
-
-    monkeypatch.setattr("stable_datasets.core.utils.bulk_download", no_download)
-    cached = UCIHAR(split="train", processed_cache_dir=cache, download_dir=tmp_path)
-    np.testing.assert_array_equal(cached[1]["series"], data["train"][1]["series"])
-    with pytest.raises(ValueError, match="Split 'validation' not found"):
-        UCIHAR(split="validation", processed_cache_dir=cache, download_dir=tmp_path)
+    assert [row["label"] for row in data["train"]] == [0, 5] and data["test"][0]["label"] == 1
+    assert {row["subject_id"] for row in data["train"]} == {1, 3} and {row["subject_id"] for row in data["test"]} == {
+        2
+    }
+    assert_cache_reopens_offline(UCIHAR, kwargs, monkeypatch, splits=("train", "test"))
 
 
 @pytest.mark.parametrize(
@@ -135,4 +117,4 @@ def test_uci_har_splits_values_and_cache(tmp_path, monkeypatch):
 def test_uci_har_rejects_invalid_data(tmp_path, member, content, message):
     archive = _archive(tmp_path, {f"UCI HAR Dataset/train/{member}": content})
     with pytest.raises(ValueError, match=message):
-        list(_builder()._generate_examples(archive, "train"))
+        list(_builder()._iter_examples(archive, "train"))

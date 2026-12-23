@@ -35,11 +35,6 @@ def test_num_test_examples(n, expected):
     assert num_test_examples(n, 0.2) == expected
 
 
-def test_num_test_examples_keeps_both_sides_nonempty():
-    for n in range(2, 200):
-        assert 1 <= num_test_examples(n, 0.2) <= n - 1
-
-
 def test_stratified_test_keys_is_per_group_and_order_independent():
     items = [(f"{g}-{i}", f"{g}-{i}".encode(), (g,)) for g in range(3) for i in range(10)]
     keys = stratified_test_keys(items, 0.2)

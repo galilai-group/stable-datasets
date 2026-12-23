@@ -1,15 +1,7 @@
 import numpy as np
 from PIL import Image as PILImage
 
-from stable_datasets.core.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Image,
-    Version,
-)
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
 from stable_datasets.core.utils import BaseDatasetBuilder
 
 
@@ -61,12 +53,9 @@ class Optdigits(BaseDatasetBuilder):
                     "label": ClassLabel(num_classes=10),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate 8x8 grayscale images and digit labels."""
 
         data = np.loadtxt(

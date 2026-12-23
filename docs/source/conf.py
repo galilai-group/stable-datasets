@@ -52,6 +52,49 @@ autodoc_default_options = {
     "ignore-module-all": True,
 }
 
+# The docs build installs only the `docs` extra. Optional runtime dependencies (torch, numba, the GPU/video/storage
+# extras) are mocked so autodoc can still import every module.
+autodoc_mock_imports = [
+    "torch",
+    "torchvision",
+    "torchaudio",
+    "torchcodec",
+    "triton",
+    "numba",
+    "jax",
+    "jaxlib",
+    "simplejpeg",
+    "cv2",
+    "av",
+    "zstandard",
+    "lz4",
+    "nibabel",
+    "pydicom",
+    "tifffile",
+    "imagecodecs",
+    "obstore",
+    "hydra",
+    "omegaconf",
+    "stable_pretraining",
+]
+
+
+def _allow_union_annotations():
+    """Let a mocked class take part in ``torch.Tensor | None`` annotations, which are evaluated at import."""
+    import importlib
+
+    mock = importlib.import_module("sphinx.ext.autodoc.mock")
+    mock._MockObject.__or__ = lambda self, other: self
+    mock._MockObject.__ror__ = lambda self, other: self
+
+
+_allow_union_annotations()
+
+# A bare ``bytes`` / ``path`` in a type annotation is looked up by suffix, and ``VideoRef.bytes`` / ``Staged.bytes`` (or
+# several ``path`` fields) all match it. Those are attributes, not the builtin the annotation names, so the ambiguity
+# is not a documentation error.
+suppress_warnings = ["ref.python"]
+
 napoleon_google_docstring = True
 napoleon_numpy_docstring = True
 napoleon_include_init_with_doc = True

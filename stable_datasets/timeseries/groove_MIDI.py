@@ -48,14 +48,11 @@ class GrooveMIDI(BaseDatasetBuilder):
                     "midi_filename": Value("string"),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
         archive_path = bulk_download(
-            [self._normalize_download_info(self._source()["assets"]["archive"], asset_name="archive")],
+            [self._source()["assets"]["archive"]],
             dest_folder=self._raw_download_dir,
         )[0]
         return [
@@ -64,10 +61,7 @@ class GrooveMIDI(BaseDatasetBuilder):
             SplitGenerator(name=Split.TEST, gen_kwargs={"data_path": archive_path, "split": "test"}),
         ]
 
-    def _candidate_splits(self) -> list:
-        return [Split.TRAIN, Split.VALIDATION, Split.TEST]
-
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         with zipfile.ZipFile(data_path) as archive:
             with archive.open("groove/info.csv") as fh:
                 rows = list(csv.DictReader(io.TextIOWrapper(fh, encoding="utf-8")))

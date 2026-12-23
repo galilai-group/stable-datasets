@@ -96,10 +96,6 @@ class KITTIDistance(BaseDatasetBuilder):
                     "distance": Value("float32"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:
@@ -117,7 +113,7 @@ class KITTIDistance(BaseDatasetBuilder):
             for name, key in ((Split.TRAIN, "train"), (Split.VALIDATION, "val"), (Split.TEST, "test"))
         ]
 
-    def _generate_examples(self, path_map, image_ids, split):
+    def _iter_examples(self, path_map, image_ids, split):
         distances = _read_closest_vehicle_distances(path_map["labels"])
 
         with zipfile.ZipFile(path_map["images"], "r") as archive:

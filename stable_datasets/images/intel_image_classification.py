@@ -5,14 +5,7 @@ from pathlib import PurePosixPath
 
 from PIL import Image as PILImage
 
-from stable_datasets.core.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Version,
-)
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
 from stable_datasets.core.schema import Image as ImageFeature
 from stable_datasets.core.splits import Split
 from stable_datasets.core.utils import BaseDatasetBuilder
@@ -65,9 +58,6 @@ class IntelImageClassification(BaseDatasetBuilder):
                     "label": ClassLabel(names=list(self.CLASS_NAMES)),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     @classmethod
@@ -136,7 +126,7 @@ class IntelImageClassification(BaseDatasetBuilder):
 
         return result
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split not in self._candidate_splits():
             raise ValueError(f"Unknown Intel Image Classification split: {split}")
 

@@ -5,15 +5,7 @@ import tarfile
 
 from PIL import Image as PILImage
 
-from stable_datasets.core.schema import (
-    ClassLabel,
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Value,
-    Version,
-)
+from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
 from stable_datasets.core.schema import Image as ImageFeature
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder, bulk_download
@@ -110,10 +102,6 @@ class CCT20(BaseDatasetBuilder):
                     "location": Value("int32"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -121,7 +109,7 @@ class CCT20(BaseDatasetBuilder):
         assets = self._source()["assets"]
         names = list(assets)
         files = bulk_download(
-            [self._normalize_download_info(assets[name], asset_name=name) for name in names],
+            [assets[name] for name in names],
             dest_folder=self._raw_download_dir,
         )
         paths = dict(zip(names, files))  # e.g. paths["images"] = local path of the images archive
@@ -139,7 +127,7 @@ class CCT20(BaseDatasetBuilder):
             for split, annotation_file in _SPLIT_FILES.items()
         ]
 
-    def _generate_examples(self, images_path, annotations_path, annotation_file):
+    def _iter_examples(self, images_path, annotations_path, annotation_file):
         with tarfile.open(annotations_path) as archive:
             member = f"eccv_18_annotation_files/{annotation_file}_annotations.json"
             keep = _single_label_images(json.load(archive.extractfile(member)))

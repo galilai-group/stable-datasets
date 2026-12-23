@@ -2,13 +2,7 @@
 
 import pandas as pd
 
-from stable_datasets.core.schema import (
-    DatasetInfo,
-    DatasetSource,
-    Features,
-    Value,
-    Version,
-)
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder, download
 
@@ -53,8 +47,6 @@ class Forex(BaseDatasetBuilder):
                     "volume": Value("int64"),
                 }
             ),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -82,7 +74,7 @@ class Forex(BaseDatasetBuilder):
             Split.TEST,
         ]
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         df = pd.read_parquet(data_path)
 
         df.columns = df.columns.str.lower()

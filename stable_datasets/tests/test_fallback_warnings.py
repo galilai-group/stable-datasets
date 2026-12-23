@@ -1,0 +1,395 @@
+"""``PerformanceWarning``: every fallback warns once per reason with a fix and shows up in ``explain()``, and the
+``os.pread`` thread pool works on a node with no compiler. What has no slower equivalent (the ``jpeg_restart`` C helper,
+PyAV) raises with what to install."""
+
+from __future__ import annotations
+
+import io
+import os
+import threading
+import time
+import warnings
+
+import numpy as np
+import pytest
+import torch
+from PIL import Image
+
+from stable_datasets import PerformanceWarning, load_dataset
+from stable_datasets.codecs import (
+    ImagePrep,
+    image_prep_stats,
+    jpeg_restart,
+    registry,
+    reset_image_prep_stats,
+    video_decode,
+)
+from stable_datasets.codecs import volume as volume_codec
+from stable_datasets.core import _native
+from stable_datasets.core._native import HelperUnavailableError
+from stable_datasets.core.fallbacks import active_fallbacks, reset_fallbacks, warn_once
+from stable_datasets.storage.sources import LocalSource, preads
+from stable_datasets.tests.test_quarantine_fast_pass import Scrape, baseline, progressive, restart_coded, rotated
+
+
+def messages(rec):
+    return [str(w.message) for w in rec if issubclass(w.category, PerformanceWarning)]
+
+
+@pytest.fixture
+def no_compiler(monkeypatch, tmp_path):
+    """Call it to turn this process into a clean SLURM node: no ``cc`` and no prebuilt or cached helper."""
+
+    def activate():
+        empty = tmp_path / "empty-bin"
+        empty.mkdir(exist_ok=True)
+        cache = str(tmp_path / "native-cache")
+        monkeypatch.setenv("PATH", str(empty))
+        monkeypatch.setenv("SDS_NATIVE_CACHE", cache)
+        monkeypatch.delenv("NATIVE_CFLAGS", raising=False)
+        monkeypatch.setattr(_native, "prebuilt", lambda *a, **k: None)
+        monkeypatch.setattr(_native, "cache_dirs", lambda: [cache])
+        monkeypatch.setattr(jpeg_restart, "_restart_lib", None)
+        monkeypatch.setattr(jpeg_restart, "_restart_err", None)
+
+    return activate
+
+
+def c_helpers_built() -> bool:
+    try:
+        jpeg_restart._restart()
+        preads._lib()
+    except OSError:
+        return False
+    return True
+
+
+# ---- the helper -------------------------------------------------------------------------------------------------
+
+
+def test_warn_once_fires_once_per_key_with_the_fix():
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        assert warn_once("k1", "thing is slow", fix="pip install fast-thing") is True
+        assert warn_once("k1", "thing is slow", fix="pip install fast-thing") is False
+        assert warn_once("k2", "other thing is slow") is True
+    text = messages(rec)
+    assert len(text) == 2
+    assert text[0] == "stable_datasets: thing is slow; pip install fast-thing"
+    assert "other thing is slow" in text[1] and ";" not in text[1]
+
+
+def test_reset_makes_every_reason_warn_again_and_a_filtered_warning_is_still_recorded():
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        warn_once("k", "m")
+        reset_fallbacks()
+        assert active_fallbacks() == {}
+        warn_once("k", "m")
+    assert len(messages(rec)) == 2 and rec[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", PerformanceWarning)
+        warn_once("quiet", "silenced but listed", fix="do x")
+    assert "quiet" in active_fallbacks()
+
+
+def test_warn_once_from_many_threads_warns_once():
+    results, barrier = [], threading.Barrier(16)
+
+    def run():
+        barrier.wait()
+        results.append(warn_once("racy", "m"))
+
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        threads = [threading.Thread(target=run) for _ in range(16)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+    assert sum(results) == 1 and len(messages(rec)) == 1
+
+
+# ---- no _native: the os.pread thread pool -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def blobs(tmp_path):
+    rng = np.random.default_rng(0)
+    files, data = [], []
+    for i, size in enumerate((50_000, 8_000, 120_000)):
+        d = rng.integers(0, 256, size, dtype=np.uint8)
+        (tmp_path / f"f{i}.bin").write_bytes(d.tobytes())
+        files.append(str(tmp_path / f"f{i}.bin"))
+        data.append(d)
+    return files, data
+
+
+def gather(buf, at, size):
+    return np.concatenate([buf[a : a + n] for a, n in zip(at, size)])
+
+
+def random_ranges(data, n, seed=1):
+    rng = np.random.default_rng(seed)
+    fid = rng.integers(0, len(data), n)
+    size = np.array([rng.integers(1, min(4000, len(data[f]))) for f in fid])
+    offset = np.array([rng.integers(0, len(data[f]) - s + 1) for f, s in zip(fid, size)])
+    return fid, offset, size
+
+
+def test_pread_fallback_matches_the_c_helper_byte_for_byte(blobs, no_compiler):
+    files, data = blobs
+    fid, offset, size = random_ranges(data, 200)
+    want = np.concatenate([data[f][o : o + s] for f, o, s in zip(fid, offset, size)])
+    c_buf = None
+    if c_helpers_built():
+        src_c = LocalSource(files, threads=4)
+        c_buf = gather(*src_c.read_ranges(fid, offset, size), size)
+        src_c.close()
+        assert not active_fallbacks()
+    no_compiler()
+    src = LocalSource(files, threads=4)
+    with pytest.warns(PerformanceWarning, match="os.pread thread pool") as rec:
+        buf, at = src.read_ranges(fid, offset, size)
+    assert src._preads.lib is None
+    np.testing.assert_array_equal(gather(buf, at, size), want)
+    if c_buf is not None:
+        np.testing.assert_array_equal(gather(buf, at, size), c_buf)
+    assert len(messages(rec)) == 1
+    assert "install a C compiler" in messages(rec)[0]
+    src.close()
+    with warnings.catch_warnings(record=True) as again:
+        warnings.simplefilter("always")
+        for _ in range(3):
+            extra = LocalSource(files, threads=2)
+            extra.read_ranges([0], [0], [10])
+            extra.close()
+    assert not messages(again), "warns once per process, not per source"
+    assert list(active_fallbacks()) == ["native:pread_many"]
+
+
+def test_cpu_canvas_decode_falls_back_to_numpy_with_a_warning(no_compiler):
+    no_compiler()
+    canvas = np.zeros((8, 8, 3), np.uint8)
+    one = np.zeros(1, np.int64)
+    with pytest.warns(PerformanceWarning, match="about 20x slower") as rec:
+        assert not jpeg_restart.decode_mcus(np.zeros(4, np.uint8), np.zeros(4, np.uint8), one, one, one, canvas, 24, 3)
+    assert "install a C compiler" in messages(rec)[0]
+    assert "native:jpeg_restart:decode" in active_fallbacks()
+    assert not canvas.any()
+
+
+def test_pread_fallback_releases_the_gil_and_bounds_its_threads(blobs, no_compiler, monkeypatch):
+    files, data = blobs
+    no_compiler()
+    real, seen = os.preadv, set()
+
+    def slow(fd, bufs, offset):
+        seen.add(threading.get_ident())
+        time.sleep(0.02)
+        return real(fd, bufs, offset)
+
+    monkeypatch.setattr(os, "preadv", slow)
+    fid, offset, size = random_ranges(data, 32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", PerformanceWarning)
+        src = LocalSource(files, threads=8)
+        t0 = time.perf_counter()
+        buf, at = src.read_ranges(fid, offset, size, gap=-1)
+        elapsed = time.perf_counter() - t0
+    want = np.concatenate([data[f][o : o + s] for f, o, s in zip(fid, offset, size)])
+    np.testing.assert_array_equal(gather(buf, at, size), want)
+    assert elapsed < 0.4, f"32 reads of 20 ms on 8 threads took {elapsed:.2f}s: they ran one after another"
+    assert 2 <= len(seen) <= 8
+    src.close()
+
+
+def test_pread_fallback_handles_short_reads_and_short_files(blobs, no_compiler, monkeypatch):
+    files, data = blobs
+    no_compiler()
+    real = os.preadv
+
+    def dribble(fd, bufs, offset):
+        return real(fd, [memoryview(bufs[0])[:7]], offset)
+
+    monkeypatch.setattr(os, "preadv", dribble)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", PerformanceWarning)
+        src = LocalSource(files, threads=3)
+        buf, at = src.read_ranges([2, 2], [100, 5000], [300, 41])
+        np.testing.assert_array_equal(
+            gather(buf, at, [300, 41]), np.concatenate([data[2][100:400], data[2][5000:5041]])
+        )
+        with pytest.raises(OSError, match="ended early"):
+            src.read_ranges([1], [7_990], [100])
+        src.close()
+
+
+def test_pread_fallback_is_correct_under_concurrent_callers(blobs, no_compiler):
+    files, data = blobs
+    no_compiler()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", PerformanceWarning)
+        reader = preads.PreadMany(threads=4)
+    fds = np.array([os.open(f, os.O_RDONLY) for f in files], np.int64)
+    errors = []
+
+    def worker(seed):
+        try:
+            for r in range(10):
+                fid, offset, size = random_ranges(data, 40, seed=seed * 100 + r)
+                dst = np.concatenate(([0], np.cumsum(size)))[:-1]
+                buf = np.zeros(int(size.sum()), np.uint8)
+                reader(fds[fid], offset, dst, size, buf)
+                want = np.concatenate([data[f][o : o + s] for f, o, s in zip(fid, offset, size)])
+                np.testing.assert_array_equal(buf, want)
+        except BaseException as e:  # noqa: BLE001 - reported on the main thread
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(s,)) for s in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    [os.close(int(fd)) for fd in fds]
+    assert not errors, errors[0]
+
+
+# ---- no libjpeg / no gcc: the zero-compile JPEG paths -------------------------------------------------------------
+
+
+def photo(seed, h=48, w=64):
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[:h, :w]
+    base = np.stack([xx * 255 // w, yy * 255 // h, (xx + yy) * 255 // (h + w)], -1)
+    return np.clip(base + rng.normal(0, 6, (h, w, 3)), 0, 255).astype(np.uint8)
+
+
+def jpeg_bytes(a, **kw):
+    b = io.BytesIO()
+    Image.fromarray(a).save(b, "JPEG", **kw)
+    return b.getvalue()
+
+
+def restart_interval(data):
+    at = data.find(b"\xff\xdd")
+    return int.from_bytes(data[at + 4 : at + 6], "big") if 0 <= at < data.find(b"\xff\xda") else 0
+
+
+def assert_install_hint(err):
+    assert "jpeg_restart" in str(err.value)
+    assert "install a C compiler" in str(err.value) and "libjpeg-turbo8-dev" in str(err.value)
+
+
+def test_without_the_c_helper_encode_recode_and_image_prep_raise_with_the_install_hint(no_compiler, monkeypatch):
+    data = jpeg_bytes(photo(3), quality=80, progressive=True)
+    buf, off = np.frombuffer(data, np.uint8), np.array([0, len(data)], np.int64)
+    no_compiler()
+    with pytest.raises(OSError) as err:
+        jpeg_restart.encode(photo(0)[None], 88, 3)
+    assert_install_hint(err)
+    for _ in range(2):
+        with pytest.raises(OSError, match="install a C compiler"):
+            jpeg_restart.to_restart(buf, off)
+    with pytest.raises(OSError, match="install a C compiler"):
+        ImagePrep()(data)
+    assert not active_fallbacks()
+    monkeypatch.setattr(jpeg_restart, "numba", None)
+    monkeypatch.setattr(jpeg_restart, "_restart_err", None)
+    with pytest.raises(OSError, match="pip install numba"):
+        jpeg_restart.to_restart(buf, off)
+
+
+def test_without_the_helper_a_restart_coded_frame_still_passes_and_anything_else_raises(no_compiler):
+    coded, plain, odd = restart_coded(1), baseline(2), rotated(orientation=6, size=(48, 32))
+    reset_image_prep_stats()
+    no_compiler()
+    assert ImagePrep(max_side=64)(coded) == coded
+    assert image_prep_stats() == {"passthrough": 1, "recode": 0, "decoded": 0}
+    for data in (plain, odd, progressive()):
+        with pytest.raises(OSError, match="install a C compiler"):
+            ImagePrep(max_side=64)(data)
+
+
+def test_a_failing_recode_raises_instead_of_silently_re_encoding_lossily(monkeypatch):
+    def cannot(*args, **kwargs):
+        raise OSError("no C helper")
+
+    reset_image_prep_stats()
+    monkeypatch.setattr(jpeg_restart, "to_restart", cannot)
+    with pytest.raises(OSError, match="no C helper"):
+        ImagePrep(max_side=64)(baseline(4))
+    assert image_prep_stats() == {"passthrough": 0, "recode": 0, "decoded": 0}
+    assert not active_fallbacks()
+
+
+@pytest.mark.parametrize("on_error", ["skip", "quarantine"])
+def test_a_missing_helper_stops_materialize_instead_of_dropping_every_image(
+    on_error, monkeypatch, tmp_path, no_compiler
+):
+    monkeypatch.setattr(Scrape, "items", [baseline(i) for i in range(4)])
+    kw = {"processed_cache_dir": str(tmp_path / "processed"), "download_dir": str(tmp_path / "downloads")}
+    canonical = load_dataset(Scrape, split="train", **kw).download()
+    no_compiler()
+    with pytest.raises(HelperUnavailableError, match="install a C compiler"):
+        canonical.materialize(path=tmp_path / "q", max_side=16, on_error=on_error)
+
+
+# ---- GPU / codec accelerator fallbacks ----------------------------------------------------------------------------
+
+
+def test_unavailable_decode_entry_warns_once_with_the_reason():
+    entry = registry.register_decode(
+        "test-codec",
+        ("sig",),
+        "cuda",
+        name="test.gpu_decode",
+        fn=lambda *a, **k: None,
+        available=lambda: False,
+        overwrite=True,
+    )
+    try:
+        with pytest.warns(PerformanceWarning, match=r"test\.gpu_decode") as rec:
+            sel = registry.select_decode("test-codec", ("sig",), "cuda")
+        assert not sel.matched and "unavailable" in sel.fallback_reason
+        assert len(messages(rec)) == 1
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", PerformanceWarning)
+            registry.select_decode("test-codec", ("sig",), "cuda")
+        assert "decode:test.gpu_decode" in active_fallbacks()
+    finally:
+        registry.DECODE.pop(entry.key, None)
+
+
+@pytest.mark.skipif(torch.cuda.is_available(), reason="needs a host without CUDA")
+def test_a_cuda_decoder_on_a_cpu_host_warns_for_each_builtin_gpu_path_once():
+    cuda = registry.list_decode(device="cuda")
+    assert cuda
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        for _ in range(2):
+            for entry in cuda:
+                registry.select_decode(entry.codec, entry.signature, "cuda")
+    names = {entry.name for entry in cuda if entry.available is not None}
+    assert len(messages(rec)) == len(names)
+    assert all("no CUDA device" in message and "GPU node" in message for message in messages(rec))
+
+
+def test_gpu_h264_batch_the_triton_decoder_cannot_take_warns_once_per_reason(monkeypatch):
+    def refuse(*a):
+        raise ValueError("videos of several coded sizes")
+
+    monkeypatch.setattr(video_decode, "prepare_h264_batch", refuse)
+    monkeypatch.setattr(video_decode, "_canvas_shape", lambda *a: (0, 1, 1, 1))
+    monkeypatch.setattr(video_decode, "fast_decode_h264_cpu", lambda *a, **k: "cpu canvas")
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        for _ in range(3):
+            assert video_decode.fast_decode_h264_cuda(None, None, None, None) == "cpu canvas"
+    assert len(messages(rec)) == 1
+    assert "several coded sizes" in messages(rec)[0] and "decoding it on the CPU" in messages(rec)[0]
+
+
+def test_nvcomp_decompression_falls_back_to_the_cpu_with_one_warning(monkeypatch):
+    monkeypatch.setattr(volume_codec, "nvcomp_available", lambda: False)
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        for _ in range(3):
+            assert volume_codec._gpu_decompress([b"x"], "zstd") is None
+    assert len(messages(rec)) == 1 and "nvidia-nvcomp" in messages(rec)[0]

@@ -74,10 +74,6 @@ class FER2013(BaseDatasetBuilder):
                 (angry, disgust, fear, happy, sad, surprise, neutral), from the ICML 2013 Challenges in Representation
                 Learning Kaggle competition.""",
             features=Features({"image": ImageFeature(), "label": ClassLabel(names=self._labels())}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
     def _candidate_splits(self) -> list:
@@ -90,7 +86,7 @@ class FER2013(BaseDatasetBuilder):
             for name, key in ((Split.TRAIN, "train"), (Split.VALIDATION, "val"), (Split.TEST, "test"))
         ]
 
-    def _generate_examples(self, csv_path, split):
+    def _iter_examples(self, csv_path, split):
         with open(csv_path, newline="") as f:
             reader = csv.reader(f)
             columns = {name.strip(): i for i, name in enumerate(next(reader))}

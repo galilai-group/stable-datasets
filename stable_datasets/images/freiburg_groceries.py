@@ -91,10 +91,6 @@ class FreiburgGroceries(BaseDatasetBuilder):
             features=Features(
                 {"image": ImageFeature(), "label": ClassLabel(names=list(self.LABELS)), "image_id": Value("string")}
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
     def _candidate_splits(self):
@@ -163,7 +159,7 @@ class FreiburgGroceries(BaseDatasetBuilder):
             raise ValueError("Empty Freiburg split manifest.")
         return rows
 
-    def _generate_examples(self, data_path, rows):
+    def _iter_examples(self, data_path, rows):
         # The official .tar.gz asset is actually an uncompressed tar archive.
         with tarfile.open(data_path, "r:*") as archive:
             members = {}

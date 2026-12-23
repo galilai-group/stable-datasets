@@ -48,9 +48,6 @@ class Imagenette(BaseDatasetBuilder):
         return DatasetInfo(
             description="Imagenette with train/validation splits.",
             features=Features({"image": Image(encode_format="JPEG"), "label": ClassLabel(names=_IN10_CLASSES)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -60,7 +57,7 @@ class Imagenette(BaseDatasetBuilder):
             SplitGenerator(name=Split.VALIDATION, gen_kwargs={"data_path": archive_path, "split": "val"}),
         ]
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         mode = "r|*" if self.streaming else "r:*"
         with tarfile.open(Path(data_path), mode) as archive:
             for member in archive:

@@ -67,13 +67,9 @@ class ETH80(BaseDatasetBuilder):
                     "image_id": Value("string"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split not in self.SPLIT_SLICES:
             raise ValueError(f"Unknown ETH80 split: {split!r}")
         pattern = re.compile(r"([a-z]+)([1-9]\d*)-(\d{3}-\d{3})\.png")

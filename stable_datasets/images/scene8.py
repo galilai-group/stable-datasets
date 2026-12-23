@@ -51,13 +51,9 @@ class Scene8(BaseDatasetBuilder):
             features=Features(
                 {"image": Image(), "label": ClassLabel(names=list(self.CLASS_NAMES)), "image_id": Value("string")}
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE.homepage,
-            citation=self.SOURCE.citation,
-            license=self.SOURCE.license,
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         if split != Split.TRAIN:
             raise ValueError("Scene8 only exposes the original unsplit collection as 'train'.")
         with zipfile.ZipFile(data_path) as archive:

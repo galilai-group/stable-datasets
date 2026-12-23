@@ -104,10 +104,7 @@ class DeepWeeds(BaseDatasetBuilder):
                     ),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
             license="CC BY 4.0",
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -115,7 +112,7 @@ class DeepWeeds(BaseDatasetBuilder):
         assets = self._source()["assets"]
         names = list(assets)
         files = bulk_download(
-            [self._normalize_download_info(assets[name], asset_name=name) for name in names],
+            [assets[name] for name in names],
             dest_folder=self._raw_download_dir,
         )
         paths = dict(zip(names, files))  # e.g. paths["images"] = local path of the zip file
@@ -151,7 +148,7 @@ class DeepWeeds(BaseDatasetBuilder):
             ),
         ]
 
-    def _generate_examples(self, images_path, labels_path, split_file):
+    def _iter_examples(self, images_path, labels_path, split_file):
         with zipfile.ZipFile(labels_path) as repo:
             labels = {row["Filename"]: int(row["Label"]) for row in _read_csv(repo, "labels.csv")}
             filenames = [row["Filename"] for row in _read_csv(repo, split_file)]

@@ -5,11 +5,7 @@ from PIL import Image as PILImage
 
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Version
 from stable_datasets.core.schema import Image as ImageFeature
-from stable_datasets.core.utils import (
-    BaseDatasetBuilder,
-    _default_dest_folder,
-    bulk_download,
-)
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 
 # Breed names in label-index order. Official labels are 1-based and follow the
@@ -93,9 +89,6 @@ class StanfordDogs(BaseDatasetBuilder):
                     "label": ClassLabel(names=_STANFORD_DOGS_CLASS_NAMES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _load_split_labels(self, split):
@@ -111,7 +104,7 @@ class StanfordDogs(BaseDatasetBuilder):
             mat = loadmat(io.BytesIO(archive.extractfile(f"{split}_list.mat").read()))
         return {str(f[0][0]): int(label[0]) - 1 for f, label in zip(mat["file_list"], mat["labels"])}
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         split_labels = self._load_split_labels(split)
 
         found = 0

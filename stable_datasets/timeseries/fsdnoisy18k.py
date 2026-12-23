@@ -84,10 +84,6 @@ class FSDnoisy18k(BaseDatasetBuilder):
                     "license": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
     def _candidate_splits(self) -> list:
@@ -97,7 +93,7 @@ class FSDnoisy18k(BaseDatasetBuilder):
         assets = self._source()["assets"]
         names = ["train_audio", "test_audio", "meta", "doc"]
         train_audio, test_audio, meta, doc = bulk_download(
-            [self._normalize_download_info(assets[n], asset_name=n) for n in names],
+            [assets[n] for n in names],
             dest_folder=self._raw_download_dir,
         )
         common = {"meta_path": meta, "doc_path": doc}
@@ -106,7 +102,7 @@ class FSDnoisy18k(BaseDatasetBuilder):
             SplitGenerator(name=Split.TEST, gen_kwargs={"audio_path": test_audio, "split": "test", **common}),
         ]
 
-    def _generate_examples(self, audio_path, meta_path, doc_path, split):
+    def _iter_examples(self, audio_path, meta_path, doc_path, split):
         rows = _load_ground_truth(meta_path, split)
         licenses = _load_clip_licenses(doc_path)
         label_ids = {name: idx for idx, (name, _) in enumerate(FSDNOISY18K_VOCABULARY)}

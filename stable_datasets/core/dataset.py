@@ -5,70 +5,77 @@ Provides :class:`StableDataset` (single split) and
 ``__getitem__``, ``__getitems__``, ``__iter__``, ``.features``, and
 ``.train_test_split()``.
 
-Architecture: three layers with strict boundaries::
+Architecture: three roles (backend, formatter, dataset) with strict boundaries::
 
-    StorageBackend  -> row access, iteration, pickling (returns Arrow types)
+    StorageBackend  -> row access, iteration, pickling (returns Columns: column -> Python values)
         |
-    Formatter       -> Arrow -> user type (PIL / torch / numpy / raw)
+    Formatter       -> stored value -> user type (PIL / torch / numpy / raw)
         |
     StableDataset   -> orchestrates backend + formatter + indices + transform
 
 :class:`StableDataset` depends only on the :class:`StorageBackend`
-protocol, never on a concrete implementation or on-disk layout.
+protocol, never on a concrete implementation or on-disk layout. Arrow stays
+inside the backends: nothing here imports pyarrow.
 """
 
 from __future__ import annotations
 
+import operator
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-import pyarrow as pa
-import pyarrow.ipc as ipc
 
-from ..backends.arrow_shards import ArrowBackend
-from ..backends.protocol import StorageBackend
-from .cache import _CACHE_FORMAT_VERSION, _features_fingerprint
-from .formatting import get_formatter
+from ..storage.backends.protocol import StorageBackend
+from ..storage.backends.table import TableBackend
+from ..storage.base import Storage, storage_of
+from .features.video import decode_frame_blobs, decode_store_window
+from .formatting import Formatter
+from .quarantine import QuarantineReport
+from .quarantine import report as quarantine_report
+from .quarantine import retry as retry_quarantined
 from .schema import (
-    Array3D,
     DatasetInfo,
     Features,
-    Image,
-    Sequence,
+    Value,
     Video,
     VideoDecodeConfig,
     VideoRef,
 )
 
 
-class StableDataset:
-    """A single-split dataset backed by Arrow.
+# Rows per batched take when a view or a per-row operation reads rows in order.
+_ROW_CHUNK_SIZE = 1024
 
-    Users interact with rows, columns, and transforms — never with files or
-    shards.  All storage details are delegated to ``ArrowBackend``.
+
+class StableDataset:
+    """A single-split dataset over a storage backend.
+
+    Users interact with rows and columns — never with files or
+    fragments.  All storage details are delegated to the backend.
 
     Construction:
 
-    1. **File-backed** (typical) — pass ``backend=ArrowBackend(shard_paths=...)``.
-    2. **In-memory** — pass ``backend=ArrowBackend(table=table)``.
+    1. **Cached** (typical) — pass the backend of a Lance cache (``open_cache``).
+    2. **In-memory** — :meth:`from_dict` (columns of Python or numpy values).
     3. **Indexed view** — pass ``_indices=array`` to create a virtual view
        sharing the same backend.  Zero data copying.
     """
+
+    # A dataset whose store is not on disk yet holds the recipe that builds it here (see stable_datasets.core.lazy).
+    _binding = None
 
     def __init__(
         self,
         features: Features,
         info: DatasetInfo,
         *,
-        # Storage — pass exactly one of: backend, shard_paths, table
+        # Storage backend
         backend: StorageBackend | None = None,
-        shard_paths: list[Path] | None = None,
-        shard_row_counts: list[int] | None = None,
-        table: pa.Table | None = None,
         num_rows: int | None = None,
+        storage: Storage | None = None,
         # Index indirection
         _indices: np.ndarray | None = None,
         # Format control
@@ -80,21 +87,11 @@ class StableDataset:
     ):
         self._features = features
         self._info = info
+        self._storage = storage
 
-        # Build backend from convenience args if not provided directly
-        self._backend: StorageBackend
-        if backend is not None:
-            self._backend = backend
-        elif shard_paths is not None:
-            self._backend = ArrowBackend(
-                shard_paths=shard_paths,
-                shard_row_counts=shard_row_counts,
-                schema=features.to_arrow_schema(),
-            )
-        elif table is not None:
-            self._backend = ArrowBackend(table=table, schema=features.to_arrow_schema())
-        else:
-            raise ValueError("Must provide one of: backend, shard_paths, table")
+        if backend is None:
+            raise ValueError("Must provide a StorageBackend via backend=... (or use StableDataset.from_dict)")
+        self._backend: StorageBackend = backend
 
         # Index indirection
         self._indices = np.asarray(_indices, dtype=np.int64) if _indices is not None else None
@@ -105,15 +102,12 @@ class StableDataset:
         self._video_decode_config = _video_decode_config
         self._transform = _transform
         self._cache_dir = Path(_cache_dir) if _cache_dir is not None else self._infer_cache_dir()
-        self._formatter = get_formatter(
+        self._formatter = Formatter(
             _format_type,
             features,
             decode_images=_decode_images,
             cache_dir=self._cache_dir,
         )
-
-        # Precompute whether we have binary columns (Image/Array3D/Video).
-        self._has_binary_cols = any(isinstance(f, (Image, Array3D, Video)) for f in features.values())
 
         # Cache row count
         if self._indices is not None:
@@ -131,6 +125,7 @@ class StableDataset:
             "info": self._info,
             "backend": self._backend,
             "num_rows": self._num_rows,
+            "storage": self._storage,
             "_indices": self._indices,
             "_format_type": self._format_type,
             "_decode_images": self._decode_images,
@@ -140,20 +135,14 @@ class StableDataset:
         }
 
     def __setstate__(self, state):
-        self.__init__(
-            features=state["features"],
-            info=state["info"],
-            backend=state["backend"],
-            num_rows=state["num_rows"],
-            _indices=state.get("_indices"),
-            _format_type=state.get("_format_type"),
-            _decode_images=state.get("_decode_images", True),
-            _video_decode_config=state.get("_video_decode_config"),
-            _transform=state.get("_transform"),
-            _cache_dir=state.get("_cache_dir"),
-        )
+        self.__init__(**state)
 
     # -- Public API -----------------------------------------------------------
+
+    @property
+    def storage(self) -> Storage:
+        """The storage layout of the cache this dataset reads (stable_datasets.storage)."""
+        return self._storage if self._storage is not None else storage_of(self._features)
 
     @property
     def features(self) -> Features:
@@ -171,16 +160,17 @@ class StableDataset:
     def num_rows(self) -> int:
         return len(self)
 
-    @property
-    def table(self) -> pa.Table:
-        """Materialize and return the full Arrow table.
+    @classmethod
+    def from_dict(cls, data: Mapping, features: Features, info: DatasetInfo | None = None) -> StableDataset:
+        """An in-memory dataset from columns: name -> list or numpy array of stored values, typed by ``features``."""
+        return cls(features, info or DatasetInfo(features=features), backend=TableBackend.from_columns(data, features))
 
-        For single-file datasets this is a cheap mmap. For multi-file
-        datasets this concatenates all files — prefer ``__getitem__``
-        or ``__iter__`` for row access. Use this for bulk operations
-        like column mutations.
-        """
-        return self._backend.table
+    def column(self, name: str) -> np.ndarray | list:
+        """One column's stored values, undecoded, in this view's row order: a numpy array for numbers and
+        booleans (without nulls), else a list (bytes for images, dicts for video references)."""
+        if name not in self._features:
+            raise KeyError(name)
+        return self._backend.column(name, self._indices)
 
     def __len__(self) -> int:
         if self._num_rows is not None:
@@ -189,54 +179,24 @@ class StableDataset:
 
     def __getitem__(self, idx):
         """Return a decoded row dict (int index) or a new indexed view (slice)."""
-        if isinstance(idx, int):
-            n = len(self)
-            if idx < 0:
-                idx += n
-            if idx < 0 or idx >= n:
-                raise IndexError(f"Index {idx} out of range for dataset of length {n}")
-            physical = int(self._indices[idx]) if self._indices is not None else idx
-            row = self._backend.get_row(physical)
-            row = self._formatter.format_row(row)
-            row = self._apply_video_decode_row(row, sample_index=idx)
-            if self._transform is not None:
-                row = self._transform(row)
-            return row
-
         if isinstance(idx, slice):
             indices = np.arange(*idx.indices(len(self)), dtype=np.int64)
             if self._indices is not None:
                 indices = self._indices[indices]
             return self._view_with_indices(indices)
-        raise TypeError(f"Unsupported index type: {type(idx)}")
+        try:
+            idx = self._normalize_index(operator.index(idx))
+        except TypeError:
+            raise TypeError(f"Unsupported index type: {type(idx)}") from None
+        physical = int(self._indices[idx]) if self._indices is not None else idx
+        row = self.storage.read_row(self, physical)
+        row = self.storage.format_row(self, row, sample_index=idx)
+        if self._transform is not None:
+            row = self._transform(row)
+        return row
 
     def __getitems__(self, indices: list[int]) -> list[dict]:
-        """Batched sample loading (called by PyTorch DataLoader).
-
-        Policy is backend-sensitive. ArrowBackend's ``slice(i, 1)`` on
-        an mmap'd table is zero-copy and unbeatable per-row, while its
-        ``take`` rebuilds chunk offsets -- so for binary columns the
-        per-row loop wins. LanceBackend inverts this: every call
-        crosses the Python<->Rust async boundary at fixed cost, so the
-        batched ``take`` path amortizes it and the per-row loop is
-        catastrophic. Backends advertise their preference via
-        ``prefer_batched_take``; when absent it defaults to False
-        (Arrow's shape).
-        """
-        prefer_batched = getattr(self._backend, "prefer_batched_take", False)
-        if self._has_binary_cols and not prefer_batched:
-            rows = []
-            sample_indices = []
-            for idx in indices:
-                normalized = self._normalize_index(int(idx))
-                physical = int(self._indices[normalized]) if self._indices is not None else normalized
-                rows.append(self._formatter.format_row(self._backend.get_row(physical)))
-                sample_indices.append(normalized)
-            rows = self._apply_video_decode_batch(rows, sample_indices=sample_indices)
-            if self._transform is not None:
-                rows = [self._transform(row) for row in rows]
-            return rows
-
+        """Batched sample loading via ``self.storage``."""
         idx_array = np.asarray(indices, dtype=np.int64)
         sample_indices = [self._normalize_index(int(idx)) for idx in idx_array.tolist()]
         if self._indices is not None:
@@ -244,47 +204,37 @@ class StableDataset:
         else:
             idx_array = np.asarray(sample_indices, dtype=np.int64)
 
-        batch_table = self._backend.take(idx_array)
-        rows = self._formatter.format_batch(batch_table)
-        rows = self._apply_video_decode_batch(rows, sample_indices=sample_indices)
-
-        if self._transform is not None:
-            rows = [self._transform(row) for row in rows]
-
-        return rows
+        return self._format_table(self.storage.read_rows(self, idx_array), sample_indices)
 
     def __iter__(self):
         """Iterate over all rows, yielding decoded dicts."""
         if self._backend.is_file_backed and self._indices is None:
             yield from self._iter_batches_formatted(self._backend.iter_batches())
         else:
-            for i in range(len(self)):
-                yield self[i]
-
-    def iter_epoch(self, *, shuffle_shards: bool = True, seed: int | None = None):
-        """Iterate with optional shard-level shuffling."""
-        if self._indices is not None:
-            for i in range(len(self)):
-                yield self[i]
-        elif self._backend.is_file_backed:
-            yield from self._iter_batches_formatted(self._backend.iter_batches(shuffle=shuffle_shards, seed=seed))
-        else:
-            yield from self
+            yield from self._iter_positions(range(len(self)))
 
     def _iter_batches_formatted(self, batch_iter):
-        """Format Arrow batches in bulk and yield individual rows."""
+        """Format batches of columns in bulk and yield individual rows."""
         sample_offset = 0
         for batch in batch_iter:
-            # Use batch formatting: one to_pydict() + column-wise decode
-            rows = self._formatter.format_batch(batch)
-            sample_indices = list(range(sample_offset, sample_offset + len(rows)))
-            rows = self._apply_video_decode_batch(rows, sample_indices=sample_indices)
-            sample_offset += len(rows)
-            if self._transform is not None:
-                for row in rows:
-                    yield self._transform(row)
-            else:
-                yield from rows
+            sample_indices = list(range(sample_offset, sample_offset + batch.num_rows))
+            sample_offset += batch.num_rows
+            yield from self._format_table(batch, sample_indices)
+
+    def _iter_positions(self, positions, chunk_size: int = _ROW_CHUNK_SIZE):
+        """Yield the rows at the logical ``positions`` via ``self.storage``."""
+        positions = np.asarray(positions, dtype=np.int64)
+        for start in range(0, len(positions), chunk_size):
+            chunk = positions[start : start + chunk_size]
+            physical = self._indices[chunk] if self._indices is not None else chunk
+            yield from self._format_table(self.storage.read_rows(self, physical), chunk.tolist())
+
+    def _format_table(self, columns, sample_indices: list[int]) -> list[dict]:
+        """Format, decode and transform a batch of rows (backend :class:`Columns`)."""
+        rows = self.storage.format_columns(self, columns, sample_indices)
+        if self._transform is not None:
+            rows = [self._transform(row) for row in rows]
+        return rows
 
     # -- Selection / shuffling / filtering ------------------------------------
 
@@ -316,14 +266,13 @@ class StableDataset:
         Returns an indexed view — no data is materialized.
         """
         if not batched:
-            matching = [i for i in range(len(self)) if fn(self[i])]
+            matching = [i for i, row in enumerate(self._iter_positions(range(len(self)))) if fn(row)]
         elif self._backend.is_file_backed and self._indices is None:
             # Sequential scan via iter_batches — avoids take() overhead
             matching = []
             row_offset = 0
             for batch in self._backend.iter_batches():
-                batch_dict = batch.to_pydict()
-                mask = fn(batch_dict)
+                mask = fn(dict(batch))
                 for i, keep in enumerate(mask):
                     if keep:
                         matching.append(row_offset + i)
@@ -336,9 +285,7 @@ class StableDataset:
                 idx_array = np.arange(start, end, dtype=np.int64)
                 if self._indices is not None:
                     idx_array = self._indices[idx_array]
-                batch_table = self._backend.take(idx_array)
-                batch_dict = batch_table.to_pydict()
-                mask = fn(batch_dict)
+                mask = fn(dict(self._backend.take(idx_array)))
                 for i, keep in enumerate(mask):
                     if keep:
                         matching.append(start + i)
@@ -370,9 +317,9 @@ class StableDataset:
         """Apply a function to every row/batch and return a new dataset.
 
         This is a **materializing operation** — output is written
-        incrementally to Arrow IPC files via the sharded cache pipeline,
+        incrementally to a Lance cache,
         so memory usage stays bounded regardless of dataset size.
-        Use ``with_transform`` for lazy per-row transforms during iteration.
+        Use ``with_transform`` for a callable applied to each sample during iteration.
 
         Non-batched: ``fn(row_dict) -> row_dict`` (or ``fn(row_dict, idx)``
         if ``with_indices=True``).
@@ -385,10 +332,11 @@ class StableDataset:
             Output schema. If None, columns matching input features keep
             their types; new columns are inferred from Arrow types.
             Provide explicitly when the output schema is ambiguous.
-        cache_dir : path, optional
+        cache_dir : str or pathlib.Path, optional
             Where to write the output cache. If None, uses a temp directory.
         """
-        from .cache import write_sharded_arrow_cache
+        from ..storage.rows import write_lance_cache
+        from .cache import open_cache
 
         remove_set = set(remove_columns) if remove_columns else set()
 
@@ -412,34 +360,34 @@ class StableDataset:
                     # Infer from the probe value
                     val = probe_row[col_name]
                     if isinstance(val, int):
-                        features[col_name] = _infer_feature(pa.int64())
+                        features[col_name] = Value("int64")
                     elif isinstance(val, float):
-                        features[col_name] = _infer_feature(pa.float64())
+                        features[col_name] = Value("float64")
                     elif isinstance(val, str):
-                        features[col_name] = _infer_feature(pa.string())
+                        features[col_name] = Value("string")
                     else:
-                        features[col_name] = _infer_feature(pa.binary())
+                        features[col_name] = Value("binary")
 
-        # Build output generator that feeds write_sharded_arrow_cache
+        # Build output generator that feeds write_lance_cache
         def _map_gen():
             out_idx = 0
             if not batched:
-                for i in range(len(self)):
-                    physical = int(self._indices[i]) if self._indices is not None else i
-                    row = self._backend.get_row(physical)
-                    out = fn(row, i) if with_indices else fn(row)
-                    if remove_set:
-                        out = {k: v for k, v in out.items() if k not in remove_set}
-                    yield out_idx, out
-                    out_idx += 1
+                for start in range(0, len(self), _ROW_CHUNK_SIZE):
+                    positions = np.arange(start, min(start + _ROW_CHUNK_SIZE, len(self)), dtype=np.int64)
+                    physical = self._indices[positions] if self._indices is not None else positions
+                    for i, row in zip(positions.tolist(), self._backend.take(physical).rows()):
+                        out = fn(row, i) if with_indices else fn(row)
+                        if remove_set:
+                            out = {k: v for k, v in out.items() if k not in remove_set}
+                        yield out_idx, out
+                        out_idx += 1
             else:
                 for start in range(0, len(self), batch_size):
                     end = min(start + batch_size, len(self))
                     idx_array = np.arange(start, end, dtype=np.int64)
                     if self._indices is not None:
                         idx_array = self._indices[idx_array]
-                    batch_table = self._backend.take(idx_array)
-                    batch_dict = batch_table.to_pydict()
+                    batch_dict = dict(self._backend.take(idx_array))
                     if with_indices:
                         out = fn(batch_dict, list(range(start, end)))
                     else:
@@ -457,7 +405,7 @@ class StableDataset:
         else:
             cache_dir = Path(cache_dir)
 
-        meta = write_sharded_arrow_cache(
+        write_lance_cache(
             _map_gen(),
             features,
             cache_dir,
@@ -471,67 +419,151 @@ class StableDataset:
             },
         )
 
-        return StableDataset(
-            features=features,
-            info=self._info,
-            shard_paths=meta.shard_paths,
-            shard_row_counts=meta.shard_row_counts,
-            num_rows=meta.num_rows,
-            _format_type=self._format_type,
-            _decode_images=self._decode_images,
-            _video_decode_config=self._video_decode_config,
-            _transform=self._transform,
-            _cache_dir=self._cache_dir,
+        opened = open_cache(cache_dir, features)
+        return self._derive(
+            features=features, backend=opened.backend, num_rows=opened.num_rows, storage=None, _indices=None
         )
+
+    # -- Materializing a task's copy ------------------------------------------
+
+    def materialize(
+        self,
+        spec: Mapping | None = None,
+        *,
+        inplace: bool = False,
+        path: Path | str | None = None,
+        into: Path | str | None = None,
+        storage: Storage | None = None,
+        free_source: bool = False,
+        overwrite: bool = False,
+        workers: int | None = None,
+        on_error: str = "raise",
+        max_corrupt_ratio: float | None = None,
+        **opts,
+    ) -> StableDataset:
+        """A lossy or task-specific copy of this dataset, made once and reused.
+
+        Signature::
+
+            materialize(spec=None, *, inplace=False, path=None, into=None, storage=None,
+                        free_source=False, overwrite=False, workers=None, on_error="raise",
+                        max_corrupt_ratio=None, **opts)
+
+        The first positional argument is ``spec``, a dict of per-column prep options. It is not a path and not a
+        ``Storage``. A layout object is the keyword ``storage=`` (``ResizedImageStorage``, ``VideoStorage``,
+        ``VolumeStorage``, ...). ``storage.spec(features)`` becomes the spec, so a caller that already holds a layout
+        writes ``ds.materialize(storage=layout, inplace=True)``. ``spec``, ``storage`` and ``**opts`` are three ways to
+        pass the same options; combining two of them raises ``TypeError``.
+
+        ``inplace=False`` (the default) writes a new store at ``path`` (None picks a directory next to this dataset's
+        cache). ``inplace=True`` rewrites this dataset's own Lance store one fragment at a time, so the disk never
+        holds two full copies. ``into`` (only with ``inplace=True``) writes a sibling store instead, and
+        ``free_source=True`` deletes each source fragment once it is converted. ``path`` is illegal when
+        ``inplace=True``.
+
+        Flat keywords cover one media column (``ds.materialize(max_side=256, path=...)``). An existing store is reused
+        when its source and options match, and raises ``ValueError`` when they do not unless ``overwrite=True``.
+
+        ``on_error="skip"`` / ``"quarantine"`` drop the rows that cannot be converted (the latter records them in the
+        store's ``quarantine.jsonl``; see :meth:`quarantine_report`); ``max_corrupt_ratio`` aborts when too many fail.
+        """
+        if storage is not None:
+            if spec is not None or opts:
+                raise TypeError("pass the options as storage=, spec= or keywords, not several")
+            spec = storage.spec(self.features)
+        if spec is not None and opts:
+            raise TypeError("pass the options as spec= or as keywords, not both")
+        resolved = spec if spec is not None else opts
+        if inplace:
+            if path is not None:
+                raise TypeError("inplace materialize rewrites the current store; pass into= for a sibling, not path=")
+            from .reencode import reencode_dataset
+
+            return reencode_dataset(
+                self,
+                resolved,
+                into=into,
+                free_source=free_source,
+                overwrite=overwrite,
+                workers=workers,
+                on_error=on_error,
+                max_corrupt_ratio=max_corrupt_ratio,
+            )
+        if into is not None or free_source:
+            raise TypeError("into= and free_source= apply to inplace=True")
+        return self._materialize(
+            path,
+            resolved,
+            overwrite=overwrite,
+            workers=workers,
+            on_error=on_error,
+            max_corrupt_ratio=max_corrupt_ratio,
+        )
+
+    def _materialize(self, path, spec, *, overwrite, workers, on_error, max_corrupt_ratio) -> StableDataset:
+        from .materialize import materialize_dataset
+
+        return materialize_dataset(
+            self,
+            path,
+            spec,
+            overwrite=overwrite,
+            workers=workers,
+            on_error=on_error,
+            max_corrupt_ratio=max_corrupt_ratio,
+        )
+
+    # -- Quarantine -----------------------------------------------------------
+
+    def quarantine_report(self, *, top: int = 5) -> QuarantineReport:
+        """What a build or materialize with ``on_error="quarantine"`` set aside: the number of items, how many are
+        retryable and how many permanent, the ``top`` most frequent error classes, and the path of the store's
+        ``quarantine.jsonl``. See :mod:`stable_datasets.core.quarantine`."""
+        if self._cache_dir is None:
+            raise ValueError("an in-memory dataset has no quarantine")
+        return quarantine_report(self._cache_dir, top=top)
+
+    def retry_quarantined(self, fetch: Callable[[dict], dict | None] | None = None) -> StableDataset:
+        """Try the retryable quarantined items again and return the dataset with those that now work appended (this
+        dataset does not change; row order is not kept). ``fetch(entry)`` returns an item's full example, or None to
+        leave it; without it an item is retried from its recorded file path. ``quarantine.jsonl`` keeps the ones that
+        still fail."""
+        from .cache import open_cache
+
+        if retry_quarantined(self, fetch) == 0:
+            return self
+        opened = open_cache(self._cache_dir, self._features)
+        return self._derive(backend=opened.backend, num_rows=opened.num_rows, storage=opened.storage, _indices=None)
 
     # -- Column mutations -----------------------------------------------------
 
-    def _logical_table(self) -> pa.Table:
-        """Return the table reflecting the current logical view.
-
-        If this dataset has an indices mapping, materializes only the
-        selected rows. Column mutations use this table to respect
-        indexed views.
-        """
-        tbl = self.table
-        if self._indices is not None:
-            tbl = tbl.take(self._indices)
-        return tbl
+    def _logical_rows(self):
+        """This view's rows in memory (a :class:`TableBackend`), for column mutations."""
+        return self._backend.materialize(self._indices)
 
     def add_column(self, name: str, column) -> StableDataset:
         """Return a new dataset with an additional column.
 
-        ``column`` can be a ``pa.Array``, a Python list, or a numpy array.
+        ``column`` can be a Python list or a numpy array.
         """
-        if not isinstance(column, pa.Array):
-            column = pa.array(column)
-        tbl = self._logical_table().append_column(name, column)
-        new_features = Features({**self._features, name: _infer_feature(column.type)})
-        return self._with_table(tbl, new_features)
+        backend = self._logical_rows().with_column(name, column)
+        return self._with_backend(backend, Features({**self._features, name: backend.feature_of(name)}))
 
     def remove_columns(self, columns: list[str] | str) -> StableDataset:
         """Return a new dataset without the specified columns."""
         if isinstance(columns, str):
             columns = [columns]
-        tbl = self._logical_table().drop_columns(columns)
         new_features = Features({k: v for k, v in self._features.items() if k not in columns})
-        return self._with_table(tbl, new_features)
+        return self._with_backend(self._logical_rows().drop_columns(columns), new_features)
 
     def rename_column(self, old_name: str, new_name: str) -> StableDataset:
         """Return a new dataset with a column renamed."""
-        tbl = self._logical_table()
-        names = [new_name if n == old_name else n for n in tbl.column_names]
-        tbl = tbl.rename_columns(names)
-        new_features = Features({(new_name if k == old_name else k): v for k, v in self._features.items()})
-        return self._with_table(tbl, new_features)
+        return self.rename_columns({old_name: new_name})
 
     def rename_columns(self, mapping: dict[str, str]) -> StableDataset:
         """Return a new dataset with columns renamed per the mapping."""
-        tbl = self._logical_table()
-        names = [mapping.get(n, n) for n in tbl.column_names]
-        tbl = tbl.rename_columns(names)
         new_features = Features({mapping.get(k, k): v for k, v in self._features.items()})
-        return self._with_table(tbl, new_features)
+        return self._with_backend(self._logical_rows().rename_columns(mapping), new_features)
 
     # -- Format and transform pipeline ----------------------------------------
 
@@ -540,15 +572,17 @@ class StableDataset:
 
         Supported: ``None`` (PIL/numpy/Python), ``"torch"``, ``"numpy"``, ``"raw"``.
         """
-        return self._shallow_copy(_format_type=format_type)
+        return self._derive(_format_type=format_type)
 
     def with_transform(self, fn: Callable | None) -> StableDataset:
-        """Return a view with a transform applied after format conversion."""
-        return self._shallow_copy(_transform=fn)
+        """Return a view with ``fn`` applied to each whole sample dict after format conversion.
+
+        This is the explicit whole-sample hook: ``fn`` receives and returns the dict of columns."""
+        return self._derive(_transform=fn)
 
     def set_decode(self, decode: bool) -> StableDataset:
         """Control whether Image columns are decoded or left as raw bytes."""
-        return self._shallow_copy(_decode_images=decode)
+        return self._derive(_decode_images=decode)
 
     def set_video_decode(
         self,
@@ -559,9 +593,16 @@ class StableDataset:
 
         Passing ``None`` with no keyword arguments disables video decoding on
         the returned view.
+
+        For a ``Video(storage="frames")`` column, each sample is a frame
+        window. ``num_frames`` sets the window length and ``frame_stride``
+        sets the step between frames in a window. The output fields
+        (``resize``, ``crop``, ``dtype``, ``scale``, ``layout``,
+        ``output``) apply to the decoded window. ``None`` keeps the
+        current window.
         """
         if config is None and not kwargs:
-            return self._shallow_copy(_video_decode_config=None)
+            return self._derive(_video_decode_config=None)
         if config is None:
             next_config = VideoDecodeConfig(**kwargs)
         elif isinstance(config, VideoDecodeConfig):
@@ -576,157 +617,75 @@ class StableDataset:
                 f"or keyword arguments, got {type(config).__name__}."
             )
         self._validate_video_decode_config(next_config)
-        return self._shallow_copy(_video_decode_config=next_config)
+        if self._features[next_config.column].storage not in ("frames", *Video.STORES):
+            return self._derive(_video_decode_config=next_config)
+        if self._indices is not None:
+            raise ValueError("Set the video decode of a windowed video dataset before you select rows.")
+        backend = self._backend.with_window(
+            window_length=next_config.num_frames,
+            frame_skip=next_config.frame_stride - 1,
+        )
+        return self._derive(_video_decode_config=next_config, backend=backend, num_rows=backend.num_rows)
 
-    def make_sampler(self, kind: str = "shard_shuffle", **kwargs):
-        """Return a backend-aware ``torch.utils.data.Sampler`` for this dataset.
+    @property
+    def is_built(self) -> bool:
+        """Whether this dataset's store is on disk (False only for a dataset built lazily that no one has read yet)."""
+        return True
 
-        Convenience wrapper around the classes in
-        :mod:`stable_datasets.samplers`. Use as::
+    def download(self) -> StableDataset:
+        """This dataset with its store on disk: a dataset built lazily downloads and builds it now (it would on first
+        access anyway); one that is on disk is returned as it is."""
+        return self
 
-            sampler = ds.make_sampler("shard_shuffle", seed=42)
-            loader = DataLoader(ds, batch_size=128, sampler=sampler, ...)
+    def _adopt(self, other: StableDataset) -> None:
+        """Read ``other``'s store from now on: an in-place materialize replaced the one this dataset was reading."""
+        self.__dict__.update(
+            _features=other._features,
+            _info=other._info,
+            _storage=other._storage,
+            _backend=other._backend,
+            _num_rows=other._num_rows,
+            _cache_dir=other._cache_dir,
+            _indices=None,
+        )
+        self._formatter = Formatter(
+            self._format_type, self._features, decode_images=self._decode_images, cache_dir=self._cache_dir
+        )
 
-        ``DataLoader(ds, shuffle=True)`` (full-random via
-        :class:`~torch.utils.data.RandomSampler`) continues to work
-        unchanged; this is strictly opt-in for users who want an
-        iteration order matched to the backend's I/O layout.
-
-        Parameters
-        ----------
-        kind : str, default ``"shard_shuffle"``
-            Currently the only supported kind.
-        **kwargs :
-            Forwarded to the underlying sampler class (e.g.
-            ``seed``, ``within_shard``).
-        """
-        from stable_datasets.samplers import ShardShuffleSampler
-
-        if kind == "shard_shuffle":
-            return ShardShuffleSampler(self, **kwargs)
-        raise ValueError(f"Unknown sampler kind: {kind!r}")
-
-    def as_iterable(
+    def decode_loader(
         self,
+        batch_size: int,
         *,
-        shuffle: bool = False,
-        seed: int = 0,
-        buffer_size: int = 10_000,
-        transform: Callable | None = None,
+        frames: int | None = None,
+        stride: int = 1,
+        windows=None,
+        columns=None,
+        **kwargs,
     ):
-        """Return a ``StableIterableDataset`` wrapping this dataset."""
-        from .iterable import StableIterableDataset
+        """A decode-only batch loader: sampling, byte fetch and decode, with no augmentation pipeline.
 
-        return StableIterableDataset(
-            self,
-            shuffle=shuffle,
-            seed=seed,
-            buffer_size=buffer_size,
-            transform=transform,
-        )
+        ``frames`` and ``stride`` select a clip window on a video store (or a frame window on a video-frames store).
+        ``windows`` is a :class:`~stable_datasets.loading.sampling.ClipWindows` and replaces those two. ``columns``
+        limits the keys of a row-backed batch. ``device`` is ``"cpu"`` or ``"cuda"``. Layout-specific keywords
+        (``mpp``, ``level``, ``sampler``, ``shuffle``, ...) are forwarded to the storage's decode session.
+        """
+        from ..loading.decode_loader import DecodeLoader
 
-    def flatten_indices(self, cache_dir: Path | None = None) -> StableDataset:
-        """Materialize an indexed view into a new contiguous Arrow file."""
-        if self._indices is None:
-            return self
-
-        if cache_dir is None:
-            cache_dir = Path(tempfile.mkdtemp(prefix=".flatten_"))
-        else:
-            cache_dir = Path(cache_dir)
-            cache_dir.mkdir(parents=True, exist_ok=True)
-
-        materialized = self._backend.take(self._indices)
-
-        out_path = cache_dir / "shard-00000.arrow"
-        schema = self._features.to_arrow_schema()
-        with pa.OSFile(str(out_path), "wb") as sink:
-            writer = ipc.new_file(sink, schema)
-            batch_size = 10_000
-            for start in range(0, materialized.num_rows, batch_size):
-                end = min(start + batch_size, materialized.num_rows)
-                writer.write_table(materialized.slice(start, end - start))
-            writer.close()
-
-        import json
-
-        meta = {
-            "cache_format_version": _CACHE_FORMAT_VERSION,
-            "layout": "arrow-shards",
-            "schema_fingerprint": _features_fingerprint(self._features),
-            "num_rows": materialized.num_rows,
-            "num_shards": 1,
-            "shard_filenames": ["shard-00000.arrow"],
-            "shard_row_counts": [materialized.num_rows],
-        }
-        (cache_dir / "_metadata.json").write_text(json.dumps(meta, indent=2))
-
-        backend = ArrowBackend(
-            shard_paths=[out_path],
-            shard_row_counts=[materialized.num_rows],
-            schema=schema,
-        )
-        return StableDataset(
-            features=self._features,
-            info=self._info,
-            backend=backend,
-            num_rows=materialized.num_rows,
-            _format_type=self._format_type,
-            _decode_images=self._decode_images,
-            _video_decode_config=self._video_decode_config,
-            _transform=self._transform,
-            _cache_dir=self._cache_dir,
-        )
+        return DecodeLoader(self, batch_size, frames=frames, stride=stride, windows=windows, columns=columns, **kwargs)
 
     # -- Internal helpers -----------------------------------------------------
 
+    def _derive(self, **changes) -> StableDataset:
+        """A new dataset in this one's state (the constructor arguments of ``__getstate__``) except ``changes``."""
+        return StableDataset(**{**self.__getstate__(), **changes})
+
     def _view_with_indices(self, indices: np.ndarray) -> StableDataset:
-        """Return a new StableDataset sharing the same backend."""
-        return StableDataset(
-            features=self._features,
-            info=self._info,
-            backend=self._backend,
-            _indices=np.asarray(indices, dtype=np.int64),
-            _format_type=self._format_type,
-            _decode_images=self._decode_images,
-            _video_decode_config=self._video_decode_config,
-            _transform=self._transform,
-            _cache_dir=self._cache_dir,
-        )
+        return self._derive(_indices=indices)
 
-    def _shallow_copy(self, **overrides) -> StableDataset:
-        """Return a shallow copy with optional attribute overrides.
-
-        ``num_rows`` is forwarded from the current instance. Backends
-        with process-local lazy state, such as :class:`LanceBackend`,
-        can keep dataset handles unopened until the copy is used.
-        """
-        kw = {
-            "features": self._features,
-            "info": self._info,
-            "backend": self._backend,
-            "num_rows": self._num_rows,
-            "_indices": self._indices,
-            "_format_type": self._format_type,
-            "_decode_images": self._decode_images,
-            "_video_decode_config": self._video_decode_config,
-            "_transform": self._transform,
-            "_cache_dir": self._cache_dir,
-        }
-        kw.update(overrides)
-        return StableDataset(**kw)
-
-    def _with_table(self, table: pa.Table, features: Features | None = None) -> StableDataset:
-        """Return a new in-memory dataset from a modified table."""
-        return StableDataset(
-            features=features or self._features,
-            info=self._info,
-            backend=ArrowBackend(table=table, schema=(features or self._features).to_arrow_schema()),
-            _format_type=self._format_type,
-            _decode_images=self._decode_images,
-            _video_decode_config=self._video_decode_config,
-            _transform=self._transform,
-            _cache_dir=self._cache_dir,
+    def _with_backend(self, backend: TableBackend, features: Features) -> StableDataset:
+        """A new in-memory dataset over modified rows."""
+        return self._derive(
+            features=features, backend=backend.typed(features), num_rows=None, storage=None, _indices=None
         )
 
     def _normalize_index(self, idx: int) -> int:
@@ -741,6 +700,14 @@ class StableDataset:
         feat = self._features.get(config.column)
         if not isinstance(feat, Video):
             raise ValueError(f"Video decode column {config.column!r} must exist and be a Video feature.")
+        if feat.storage in ("frames", *Video.STORES):
+            if config.decode_fn is not None or config.decode_fn_batched is not None:
+                raise ValueError(f"Video(storage={feat.storage!r}) decodes its own frames. Do not set decode_fn.")
+            if config.sampling != "uniform" or config.pad != "error":
+                raise ValueError(
+                    f"Video(storage={feat.storage!r}) yields each frame window as a sample. Use the default sampling "
+                    "and pad."
+                )
 
     def _apply_video_decode_row(self, row: dict, *, sample_index: int | None) -> dict:
         config = self._video_decode_config
@@ -789,6 +756,15 @@ class StableDataset:
         *,
         sample_index: int | None,
     ):
+        storage = self._features[config.column].storage
+        if storage == "frames":
+            value = row[config.column]
+            frames = decode_frame_blobs(value) if isinstance(value, list) else np.asarray(value)
+            return _format_decoded_video_frames(frames, config, sample_index=sample_index)
+        if storage in Video.STORES:
+            value = row[config.column]
+            frames = decode_store_window(value) if isinstance(value, Mapping) else np.asarray(value)
+            return _format_decoded_video_frames(frames, config, sample_index=sample_index)
         ref = self._coerce_video_ref(row[config.column], config)
         if config.decode_fn is not None:
             return config.decode_fn(
@@ -824,8 +800,6 @@ def _decode_video_builtin(
 ):
     if config.decoder == "cv2":
         frames = _decode_video_cv2(ref, config, sample_index=sample_index)
-    elif config.decoder == "decord":
-        frames = _decode_video_decord(ref, config, sample_index=sample_index)
     elif config.decoder == "torchcodec":
         frames = _decode_video_torchcodec(ref, config, sample_index=sample_index)
     else:  # pragma: no cover - VideoDecodeConfig validates this.
@@ -877,24 +851,6 @@ def _decode_video_cv2(
         cap.release()
 
 
-def _decode_video_decord(
-    ref: VideoRef,
-    config: VideoDecodeConfig,
-    *,
-    sample_index: int | None,
-) -> np.ndarray:
-    try:
-        from decord import VideoReader, cpu
-    except ImportError as exc:
-        raise ImportError("VideoDecodeConfig(decoder='decord') requires decord.") from exc
-    path = ref.path
-    if path is None:
-        raise ValueError("decord video decoding requires a filesystem path.")
-    reader = VideoReader(str(path), ctx=cpu(0))
-    indices = _sample_video_indices(len(reader), config, sample_index=sample_index)
-    return reader.get_batch(indices.astype(np.int64).tolist()).asnumpy()
-
-
 def _decode_video_torchcodec(
     ref: VideoRef,
     config: VideoDecodeConfig,
@@ -902,33 +858,24 @@ def _decode_video_torchcodec(
     sample_index: int | None,
 ) -> np.ndarray:
     try:
-        import cv2
         import torch
         from torchcodec.decoders import VideoDecoder
     except ImportError as exc:
-        raise ImportError(
-            "VideoDecodeConfig(decoder='torchcodec') requires torchcodec, torch, and opencv-python."
-        ) from exc
+        raise ImportError("VideoDecodeConfig(decoder='torchcodec') requires torchcodec and torch.") from exc
 
     path = ref.path
     if path is None:
         raise ValueError("torchcodec video decoding requires a filesystem path.")
 
-    cap = cv2.VideoCapture(str(path))
-    try:
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-    finally:
-        cap.release()
-    if total_frames <= 0 or fps <= 0:
-        raise ValueError(f"Could not determine frame count/fps for {path}")
-
     decoder = VideoDecoder(str(path))
+    total_frames = int(decoder.metadata.num_frames or len(decoder))
+    if total_frames <= 0:
+        raise ValueError(f"Could not determine the frame count of {path}")
     indices = _sample_video_indices(total_frames, config, sample_index=sample_index)
+    # frame indices, not seconds (get_frame_at takes an index); one call decodes the whole clip
+    batch = decoder.get_frames_at(indices=[int(i) for i in indices])
     frames = []
-    for idx in indices:
-        frame = decoder.get_frame_at(float(idx) / fps)
-        data = getattr(frame, "data", frame)
+    for data in batch.data:
         if isinstance(data, torch.Tensor):
             arr = data.detach().cpu().numpy()
         else:
@@ -1088,62 +1035,34 @@ def _layout_video_frames(frames: np.ndarray, layout: str) -> np.ndarray:
     raise ValueError(f"Unknown decoded video layout {layout!r}.")
 
 
-def _infer_feature(arrow_type: pa.DataType):
-    """Infer a Feature type from an Arrow data type.
-
-    Covers common scalar, integer, float, string, binary, boolean, and
-    list types. Raises ``TypeError`` for types that cannot be mapped
-    unambiguously — callers should provide explicit ``features=`` instead.
-    """
-    from .schema import Value
-
-    # Integer types
-    _INT_MAP = {
-        pa.int8(): "int8",
-        pa.int16(): "int16",
-        pa.int32(): "int32",
-        pa.int64(): "int64",
-        pa.uint8(): "uint8",
-        pa.uint16(): "uint16",
-        pa.uint32(): "uint32",
-        pa.uint64(): "uint64",
-    }
-    if arrow_type in _INT_MAP:
-        return Value(_INT_MAP[arrow_type])
-
-    # Float types
-    if pa.types.is_float16(arrow_type):
-        return Value("float16")
-    if pa.types.is_float32(arrow_type):
-        return Value("float32")
-    if pa.types.is_float64(arrow_type):
-        return Value("float64")
-
-    # Boolean
-    if pa.types.is_boolean(arrow_type):
-        return Value("bool")
-
-    # String
-    if pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type):
-        return Value("string")
-
-    # Binary
-    if pa.types.is_binary(arrow_type) or pa.types.is_large_binary(arrow_type):
-        return Value("binary")
-
-    # List → Sequence
-    if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type):
-        inner = _infer_feature(arrow_type.value_type)
-        return Sequence(inner)
-
-    raise TypeError(
-        f"Cannot infer Feature type for Arrow type {arrow_type!r}. "
-        f"Provide explicit features= to map() or add_column()."
-    )
-
-
 class StableDatasetDict(dict):
     """Dict of ``split_name -> StableDataset``."""
+
+    def materialize(
+        self,
+        spec: Mapping | None = None,
+        *,
+        path: Path | str | None = None,
+        into: Path | str | None = None,
+        inplace: bool = False,
+        **kwargs,
+    ) -> StableDatasetDict:
+        """Each split materialized (see :meth:`StableDataset.materialize`).
+
+        A new store is written at ``path/<split>``. An in-place rewrite uses ``into/<split>`` when ``into`` is given.
+        """
+        return StableDatasetDict(
+            {
+                name: ds.materialize(
+                    spec,
+                    inplace=inplace,
+                    path=None if path is None else Path(path) / name,
+                    into=None if into is None else Path(into) / name,
+                    **kwargs,
+                )
+                for name, ds in self.items()
+            }
+        )
 
     def set_video_decode(
         self,

@@ -69,12 +69,9 @@ class HASYv2(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._labels()),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         fold_name = self.config.name
         csv_internal_path = f"classification-task/{fold_name}/{split}.csv"
 

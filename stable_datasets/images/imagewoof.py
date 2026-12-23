@@ -60,12 +60,9 @@ class Imagewoof(BaseDatasetBuilder):
         return DatasetInfo(
             description="Full-resolution Imagewoof v2 with 10 classes and official train/validation splits.",
             features=Features({"image": Image(), "label": ClassLabel(names=_IMAGEWOOF_CLASSES)}),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path: str | Path, split: str) -> Iterator[tuple[str, dict[str, object]]]:
+    def _iter_examples(self, data_path: str | Path, split: str) -> Iterator[tuple[str, dict[str, object]]]:
         """Read image members in place, convert to RGB, and map directory labels."""
         with tarfile.open(data_path, "r:*") as archive:
             for member in archive:

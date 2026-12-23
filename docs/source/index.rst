@@ -42,8 +42,6 @@ If you would like to start testing or contribute to ``stable-datasets`` then ple
    :hidden:
 
    datasets/index
-   introduction/quickstart
-   introduction/showcase
    introduction/contributing
 
 .. toctree::

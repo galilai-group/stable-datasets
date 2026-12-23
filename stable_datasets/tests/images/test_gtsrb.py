@@ -35,4 +35,4 @@ def test_gtsrb_dataset():
     # Test 5: Check class names and coverage in both splits.
     assert train.features["label"].names == [str(class_id) for class_id in range(43)]
     for dataset in (train, test):
-        assert set(dataset.table.column("label").to_pylist()) == set(range(43))
+        assert set(dataset.column("label")) == set(range(43))

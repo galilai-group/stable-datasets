@@ -60,13 +60,9 @@ class Galaxy10Decal(BaseDatasetBuilder):
                     "pxscale": Value("float64"),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate examples from the HDF5 file.
 
         The h5 file contains:

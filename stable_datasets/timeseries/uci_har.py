@@ -22,7 +22,6 @@ class UCIHAR(BaseDatasetBuilder):
     """UCI HAR windows in (time, channel) order; labels are zero-based."""
 
     VERSION = Version("1.0.0")
-    SAMPLE_RATE = 50
     CHANNEL_NAMES = tuple(f"{signal}_{axis}" for signal in ("body_acc", "body_gyro", "total_acc") for axis in "xyz")
     SOURCE = DatasetSource(
         homepage="https://archive.ics.uci.edu/dataset/240/human+activity+recognition+using+smartphones",
@@ -61,13 +60,9 @@ class UCIHAR(BaseDatasetBuilder):
                     "subject_id": Value("int32"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         # The UCI download wraps the original dataset ZIP in another ZIP.
         with zipfile.ZipFile(data_path) as outer:
             with zipfile.ZipFile(io.BytesIO(outer.read("UCI HAR Dataset.zip"))) as archive:

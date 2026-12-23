@@ -94,13 +94,9 @@ class PlantDoc(BaseDatasetBuilder):
                     "label": ClassLabel(names=_CLASSES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         label_feature = self.info.features["label"]
         with zipfile.ZipFile(data_path, "r") as archive:
             for name in sorted(archive.namelist()):

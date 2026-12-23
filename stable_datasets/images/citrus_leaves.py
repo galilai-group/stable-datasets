@@ -51,13 +51,12 @@ class CitrusLeaves(BaseDatasetBuilder):
                     "label": ClassLabel(names=["Black spot", "canker", "greening", "healthy"]),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             license="CC BY 4.0",
             citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Read labeled citrus leaf images from the archive."""
         labels = {name.lower(): index for index, name in enumerate(self.info.features["label"].names)}
 

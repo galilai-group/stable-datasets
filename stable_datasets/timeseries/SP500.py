@@ -5,13 +5,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-from stable_datasets.core.schema import (
-    DatasetInfo,
-    DatasetSource,
-    Features,
-    Value,
-    Version,
-)
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, Features, Value, Version
 from stable_datasets.core.splits import Split, SplitGenerator
 from stable_datasets.core.utils import BaseDatasetBuilder, download
 
@@ -54,8 +48,6 @@ class SP500(BaseDatasetBuilder):
                     "volume": Value("int64"),
                 }
             ),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -100,7 +92,7 @@ class SP500(BaseDatasetBuilder):
             Split.TEST,
         ]
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Yield raw daily observations in chronological splits."""
 
         df = pd.read_csv(data_path, parse_dates=["date"])

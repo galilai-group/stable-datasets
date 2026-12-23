@@ -49,12 +49,9 @@ class SVHN(BaseDatasetBuilder):
                     "label": ClassLabel(names=[str(i) for i in range(10)]),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate examples from the MAT file."""
         mat = sio.loadmat(str(data_path), squeeze_me=True)
 

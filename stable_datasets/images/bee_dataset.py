@@ -6,17 +6,8 @@ import zipfile
 
 from PIL import Image as PILImage
 
-from stable_datasets.core.schema import (
-    DatasetInfo,
-    DatasetSource,
-    DownloadInfo,
-    Features,
-    Value,
-    Version,
-)
-from stable_datasets.core.schema import (
-    Image as ImageFeature,
-)
+from stable_datasets.core.schema import DatasetInfo, DatasetSource, DownloadInfo, Features, Value, Version
+from stable_datasets.core.schema import Image as ImageFeature
 from stable_datasets.core.utils import BaseDatasetBuilder
 
 
@@ -73,13 +64,9 @@ class BeeDataset(BaseDatasetBuilder):
                     **{label: Value("int32") for label in _LABELS},
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
-            license=self.SOURCE["license"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Yield images and their multi-label annotations from the ZIP archive."""
         if split != "train":
             raise ValueError(f"Unknown BeeDataset split: {split!r}")

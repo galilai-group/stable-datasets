@@ -63,9 +63,6 @@ class FSDKaggle2018(BaseDatasetBuilder):
                     "usage": Value("string"),
                 }
             ),
-            supervised_keys=("series", "label"),
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
     def _split_generators(self):
@@ -76,9 +73,9 @@ class FSDKaggle2018(BaseDatasetBuilder):
 
         train_audio, test_audio, meta = bulk_download(
             [
-                self._normalize_download_info(source["assets"]["train_audio"], asset_name="train_audio"),
-                self._normalize_download_info(source["assets"]["test_audio"], asset_name="test_audio"),
-                self._normalize_download_info(source["assets"]["meta"], asset_name="meta"),
+                source["assets"]["train_audio"],
+                source["assets"]["test_audio"],
+                source["assets"]["meta"],
             ],
             dest_folder=download_dir,
         )
@@ -93,10 +90,7 @@ class FSDKaggle2018(BaseDatasetBuilder):
             ),
         ]
 
-    def _candidate_splits(self) -> list:
-        return [Split.TRAIN, Split.TEST]
-
-    def _generate_examples(self, audio_path, meta_path, split):
+    def _iter_examples(self, audio_path, meta_path, split):
         metadata = _load_metadata(meta_path)
         label_to_id = {
             name: idx for idx, name in enumerate(sorted({row["label"] for rows in metadata.values() for row in rows}))

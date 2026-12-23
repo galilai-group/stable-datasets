@@ -66,13 +66,12 @@ class SignLanguageMNIST(BaseDatasetBuilder):
                     "label": ClassLabel(names=self.LETTERS),
                 }
             ),
-            supervised_keys=("image", "label"),
             homepage=self.SOURCE["homepage"],
             license=self.SOURCE["license"],
             citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Read the official Kaggle CSV from the dataset ZIP."""
 
         if split not in self.CSV_FILES:

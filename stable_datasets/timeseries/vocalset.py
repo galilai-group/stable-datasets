@@ -35,12 +35,9 @@ class VocalSet(BaseDatasetBuilder):
                     "filename": Value("string"),
                 }
             ),
-            supervised_keys=None,
-            homepage=self.SOURCE["homepage"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         del split
         with zipfile.ZipFile(data_path) as archive:
             for filename in sorted(archive.namelist()):

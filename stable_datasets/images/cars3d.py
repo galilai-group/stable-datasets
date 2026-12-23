@@ -46,13 +46,9 @@ class Cars3D(BaseDatasetBuilder):
                     "label": Sequence(Value("int32")),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         with tarfile.open(data_path, "r:gz") as tar:
             tar.extractall(path=os.path.dirname(data_path))
 

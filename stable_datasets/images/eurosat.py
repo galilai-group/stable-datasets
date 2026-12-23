@@ -53,13 +53,9 @@ class EuroSAT(BaseDatasetBuilder):
                     "label": ClassLabel(names=self._labels()),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
-            license=self.SOURCE["license"],
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         class_names = self.info.features["label"].names
         label_mapping = {name: idx for idx, name in enumerate(class_names)}
 

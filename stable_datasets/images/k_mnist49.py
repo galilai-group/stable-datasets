@@ -1,11 +1,7 @@
 import numpy as np
 
 from stable_datasets.core.schema import ClassLabel, DatasetInfo, DatasetSource, DownloadInfo, Features, Image, Version
-from stable_datasets.core.utils import (
-    BaseDatasetBuilder,
-    _default_dest_folder,
-    bulk_download,
-)
+from stable_datasets.core.utils import BaseDatasetBuilder, _default_dest_folder, bulk_download
 
 
 # Romanized names of the 49 classes, in label-index order of the official
@@ -69,13 +65,10 @@ class KMNIST49(BaseDatasetBuilder):
                     "label": ClassLabel(names=_K49_CLASS_NAMES),
                 }
             ),
-            supervised_keys=("image", "label"),
-            homepage=self.SOURCE["homepage"],
             license="CC BY-SA 4.0",
-            citation=self.SOURCE["citation"],
         )
 
-    def _generate_examples(self, data_path, split):
+    def _iter_examples(self, data_path, split):
         """Generate examples from the image and label npz archives."""
         images = np.load(data_path)["arr_0"]
 
