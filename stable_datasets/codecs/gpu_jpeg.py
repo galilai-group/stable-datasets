@@ -1475,7 +1475,12 @@ def decode_canvas(
     """
     import torch
 
-    cp = prepared if prepared is not None else prepare_canvas(plan, records, buf, piece_start, dct_scales)
+    is_tensor = isinstance(buf, torch.Tensor)
+    if prepared is not None:
+        cp = prepared
+    else:
+        buf_np = buf.numpy() if is_tensor else np.ascontiguousarray(buf, dtype=np.uint8)
+        cp = prepare_canvas(plan, records, buf_np, piece_start, dct_scales)
     n, canvas_h, canvas_w, canvas_c = cp.shape
     with torch.cuda.stream(stream) if stream is not None else nullcontext():
         canvas = torch.zeros(cp.shape, dtype=torch.uint8, device=device)
@@ -1489,10 +1494,15 @@ def decode_canvas(
                 full_shapes=cp.full_shapes,
             )
 
-        host_buf = np.ascontiguousarray(buf, dtype=np.uint8)
-        d_buf = torch.zeros(len(host_buf) + 16, dtype=torch.uint8, device=device)
-        if len(host_buf) > 0:
-            d_buf[: len(host_buf)].copy_(torch.from_numpy(host_buf), non_blocking=True)
+        if is_tensor and buf.dtype == torch.uint8 and buf.is_contiguous():
+            host_t = buf.reshape(-1)
+        else:
+            host_t = torch.from_numpy(np.ascontiguousarray(buf, dtype=np.uint8).reshape(-1))
+        n_bytes = int(host_t.numel())
+        d_buf = torch.empty(n_bytes + 16, dtype=torch.uint8, device=device)
+        if n_bytes > 0:
+            d_buf[:n_bytes].copy_(host_t, non_blocking=True)
+        d_buf[n_bytes:].zero_()
 
         stride_y = canvas_w * canvas_c
         stride_x = canvas_c

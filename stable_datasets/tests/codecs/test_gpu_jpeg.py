@@ -179,3 +179,44 @@ def test_decode_buffer_whole_frames():
     for j, g in zip(blobs, got):
         want = simplejpeg.decode_jpeg(j.tobytes(), colorspace="RGB", fastdct=False, fastupsample=True)
         assert np.array_equal(g.permute(1, 2, 0).cpu().numpy(), want)
+
+
+def test_decode_canvas_accepts_pinned_uint8_tensor():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    pytest.importorskip("triton")
+    from stable_datasets.codecs.gpu_jpeg import CanvasGroup, CanvasPlan, decode_canvas
+
+    (j, seg), *_ = restart_coded(frames(1, h=64, w=64), quality=90)
+    hdr = header(j.tobytes())
+    off = mcu_offsets(j, seg, hdr["sos_end"])
+    lengths = np.diff(np.append(off, len(j))).astype(np.int64)
+    rows, cols = hdr["mcus"]
+    mh, mw = 64 // rows, 64 // cols
+    mcus = np.arange(rows * cols, dtype=np.int64)
+    out_off = (mcus // cols) * mh * 64 * 3 + (mcus % cols) * mw * 3
+    group = CanvasGroup(
+        key=j[: hdr["sos_end"]].tobytes(),
+        header=j[: hdr["sos_end"]].tobytes(),
+        scale=1,
+        mh_s=mh,
+        mw_s=mw,
+        ch=3,
+        buf_off=off.astype(np.int64),
+        buf_len=lengths,
+        out_off=out_off,
+    )
+    plan = CanvasPlan(
+        shape=(1, 64, 64, 3),
+        origins=np.zeros((1, 2), np.int64),
+        boxes=np.array([[0, 0, 64, 64]], np.int64),
+        channels=np.array([3], np.int64),
+        scales=np.array([1], np.int32),
+        full_shapes=np.array([[64, 64]], np.int64),
+        groups=(group,),
+    )
+    want = decode_canvas(None, None, j, None, device="cuda", prepared=plan)
+    buf_pin = torch.from_numpy(j.copy()).pin_memory()
+    got = decode_canvas(None, None, buf_pin, None, device="cuda", prepared=plan)
+    assert torch.equal(got.canvas, want.canvas)

@@ -75,6 +75,7 @@ class SeriesPack:
         pad_value: float | int = 0,
         pin: bool = False,
         share: bool = False,
+        out=None,
     ):
         """``(B, length, *trailing)`` windows, row ``i`` holding steps ``[starts[i], starts[i] + length)`` of ``rows[i]``
         (short rows end in ``pad_value``), and the :class:`ReadStats`.
@@ -82,7 +83,8 @@ class SeriesPack:
         ``boxes`` = ``(sample, t0, t1)`` reads only those step ranges of each row (a sparse window: the rest of the
         window is zeros); without it each row's whole window is read. ``pin``
         reads into page-locked memory, for a host-to-device copy in this process. ``share`` reads, inside a DataLoader
-        worker, into shared memory, for a window that is handed to the main process as it is.
+        worker, into shared memory, for a window that is handed to the main process as it is. ``out`` is an optional
+        pre-allocated contiguous tensor of shape ``(B, length, *trailing)`` and the pack's dtype to read into in place.
         """
         import torch
 
@@ -101,7 +103,12 @@ class SeriesPack:
 
         shape = (n, int(length), *self.trailing)
         dtype = torch.from_numpy(np.empty(0, self.dtype)).dtype
-        out = handoff_empty(shape, dtype, pin=pin, share=share)
+        if out is None:
+            out = handoff_empty(shape, dtype, pin=pin, share=share)
+        elif tuple(out.shape) != shape or out.dtype != dtype or not out.is_contiguous():
+            raise ValueError(
+                f"out must be a contiguous {dtype} tensor of shape {shape}, got {tuple(out.shape)} {out.dtype}"
+            )
         if (hi - lo < length).any():
             out.fill_(pad_value)
         elif len(t0) > n:

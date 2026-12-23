@@ -285,7 +285,8 @@ def fast_decode_h264_cuda(
             fix="re-encode the videos to one coded size and the supported H.264 subset (see stable_datasets.codecs.gpu_h264)",
             stacklevel=3,
         )
-        return fast_decode_h264_cpu(plan, planner, buf, piece_start)
+        cpu_buf = np.asarray(buf, np.uint8) if buf is not None else buf
+        return fast_decode_h264_cpu(plan, planner, cpu_buf, piece_start)
     return _canvas_of(plan, planner, canvas)
 
 
@@ -345,20 +346,48 @@ def _frame_plan(plan, planner, piece_start):
     return ep, SimpleNamespace(meta=meta_e), np.concatenate([np.repeat(start[:n], frames), start[n:]])
 
 
+def _jpeg_clip_geometry(plan, planner):
+    n = len(plan.clip)
+    meta = planner.records.meta
+    mh = np.asarray(meta["mcu_h"])[plan.record]
+    mw = np.asarray(meta["mcu_w"])[plan.record]
+    boxes = plan.spatial_boxes
+    origins = np.stack([boxes[:, 0] // mh * mh, boxes[:, 1] // mw * mw], 1)
+    channels = np.full(n, 3, np.int64)
+    scales = np.ones(n, np.int32)
+    full_shapes = np.stack([np.asarray(meta["h"])[plan.record], np.asarray(meta["w"])[plan.record]], 1).astype(
+        np.int64
+    )
+    return origins, boxes.copy(), channels, scales, full_shapes
+
+
 @dataclass(frozen=True)
 class JpegClipBatch:
     """The CPU half of a clip batch's GPU decode, built in a loader worker: the canvas plan of its (clip, frame) images
-    (not a ``CanvasPlan`` of the clips: the view stage must not take it for one)."""
+    plus clip-level geometry for packing view launches."""
 
     frames: CanvasPlan
+    origins: np.ndarray | None = None
+    boxes: np.ndarray | None = None
+    channels: np.ndarray | None = None
+    scales: np.ndarray | None = None
+    full_shapes: np.ndarray | None = None
 
     def to_tensors(self) -> JpegClipBatch:
-        return JpegClipBatch(self.frames.to_tensors())
+        return replace(self, frames=self.frames.to_tensors())
 
 
 def _prepare_jpeg_frames(plan, planner, buf, piece_start) -> JpegClipBatch:
     ep, records, start = _frame_plan(plan, planner, piece_start)
-    return JpegClipBatch(prepare_canvas(ep, records, buf, start))
+    origins, boxes, channels, scales, full_shapes = _jpeg_clip_geometry(plan, planner)
+    return JpegClipBatch(
+        prepare_canvas(ep, records, buf, start),
+        origins=origins,
+        boxes=boxes,
+        channels=channels,
+        scales=scales,
+        full_shapes=full_shapes,
+    )
 
 
 def _fast_decode_jpeg(plan, planner, buf, piece_start, decoder, prepared=None, **kwargs) -> DecodedCanvas:
@@ -369,19 +398,23 @@ def _fast_decode_jpeg(plan, planner, buf, piece_start, decoder, prepared=None, *
     else:
         got = decoder(None, None, buf, None, prepared=prepared.frames, **kwargs)
     pixels = got.canvas.reshape(n, frames, *got.canvas.shape[1:])
-    meta = planner.records.meta
-    mh = np.asarray(meta["mcu_h"])[plan.record]
-    mw = np.asarray(meta["mcu_w"])[plan.record]
-    boxes = plan.spatial_boxes
+    if prepared is not None and prepared.origins is not None:
+        origins, boxes, channels, scales, full_shapes = (
+            prepared.origins,
+            prepared.boxes,
+            prepared.channels,
+            prepared.scales,
+            prepared.full_shapes,
+        )
+    else:
+        origins, boxes, channels, scales, full_shapes = _jpeg_clip_geometry(plan, planner)
     return DecodedCanvas(
         canvas=pixels,
-        origins=np.stack([boxes[:, 0] // mh * mh, boxes[:, 1] // mw * mw], 1),
-        boxes=boxes.copy(),
-        channels=np.full(n, 3, np.int64),
-        dct_scales=np.ones(n, np.int32),
-        full_shapes=np.stack([np.asarray(meta["h"])[plan.record], np.asarray(meta["w"])[plan.record]], 1).astype(
-            np.int64
-        ),
+        origins=origins,
+        boxes=boxes,
+        channels=channels,
+        dct_scales=scales,
+        full_shapes=full_shapes,
     )
 
 

@@ -464,23 +464,27 @@ def decode_batch(
 
     codec = codec if codec is not None else get(plan.codec)
     binding = DecodeBinding(codec, records)
-    buf = np.asarray(raw_bytes, np.uint8)
     starts = piece_starts(plan)
+
+    def _as_np():
+        return np.asarray(raw_bytes, np.uint8)
+
     if reference:
         if prepared is not None:
             raise TypeError("reference=True decodes from the plan; it does not take prepared=")
-        return reference_decode(plan, binding, buf, starts)
+        return reference_decode(plan, binding, _as_np(), starts)
 
-    def _call(fn, dev: str):
+    def _call(fn, dev: str, buf_arg):
         if prepared is None:
-            return fn(plan, binding, buf, starts, device=dev)
-        return fn(plan, binding, buf, starts, device=dev, prepared=prepared)
+            return fn(plan, binding, buf_arg, starts, device=dev)
+        return fn(plan, binding, buf_arg, starts, device=dev, prepared=prepared)
 
     dev = normalize_device(device)
     sig = codec_signature(codec)
     entry = lookup_decode(codec.name, sig, dev)
     if entry is not None and entry.is_available():
-        return _call(entry.fn, dev)
+        buf_arg = raw_bytes if (dev == "cuda" and prepared is not None) else _as_np()
+        return _call(entry.fn, dev, buf_arg)
     if dev != "cpu":
         cpu = lookup_decode(codec.name, sig, "cpu")
         if cpu is not None and cpu.is_available():
@@ -491,7 +495,7 @@ def decode_batch(
                 f"no {dev} decoder for {codec.name!r} {sig!r}: decoding this batch on the CPU",
                 stacklevel=2,
             )
-            return _call(cpu.fn, "cpu")
+            return _call(cpu.fn, "cpu", _as_np())
     if prepared is not None:
         raise TypeError(f"no decoder for {codec.name!r} {sig!r} accepts prepared=")
-    return reference_decode(plan, binding, buf, starts)
+    return reference_decode(plan, binding, _as_np(), starts)
